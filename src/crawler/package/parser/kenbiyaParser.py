@@ -1134,6 +1134,8 @@ class KenbiyaParserBase(ParserBase):
     def _parsePropertyName(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
         name = specs.get("物件名", "") or specs.get("名称", "")
+        if name and "物件に対して情報提供会社が付けた名称を表示" in name:
+            name = ""
         if not name:
             title = response.find("title")
             if title:
