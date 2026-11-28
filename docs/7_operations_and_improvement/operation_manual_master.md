@@ -192,3 +192,8 @@ python src/crawler/scripts/ops/run_ttl_expired_recrawl.py --ensure-local-prod-in
 - インスタンスメモリ（`ml_pipeline_memory = "2Gi"`）をスケールアップせず、プロセス内ピーク RAM を根本削減する。
 - **Step 2/5 再学習**: `DEFAULT_MAX_TRAINING_ITEMS` を 25,000 件へ適正化し、`RandomForestRegressor` のデフォルトグリッドを `n_estimators=60, max_depth=12, min_samples_leaf=8` へ軽量化、`CatBoostRegressor` に `allow_writing_files=False` を設定するとともに、最終種別（単一種別サブプロセス実行時は初回）の特徴量チャンク消費直後に `eval_map` / `duplicate_urls` キャッシュを即時解放（`clear()` + `gc.collect()`）し、CV 各 Fold 終了時にもモデルと分割データを即時解放する。
 - **Step 3/5 バルク評価**: 一次推論（`bulk_predict_first_stage*`）で不要な二次モデル（`second_stage`）をロードしないようにし、`run_bulk_evaluation` で物件種別ごとにモデルを実行・種別切替時にモデルキャッシュを明示解放することで、常駐モデル数を「1種別・1ステージ」に限定する。
+
+## オートヒール陳腐化レコード・過去Slackログのゾンビ再オープン防止と健美家物件名ツールチップ除外 (Issue #1444..#1807)
+- `auto_heal_parsers.py` の `fetch_all_slack_channel_messages` において、Slack `conversations.history` API に `oldest`（デフォルト直近72時間 = `time.time() - 3 * 86400`）を明示指定し、数週間〜数ヶ月前の解消済みSlackアラートが繰り返し最新異常として再抽出されるゾンビ再オープンを根本防止する。
+- `auto_heal_parsers.py` の `scan_anomalies_and_generate_instructions` において、`PropertyEvaluation.objects.filter(needs_parser_fix=True, is_published=True)` に `analyzed_at__gte=three_days_ago` を付与し、修正・隔離前の古い評価レコードが永遠に `auto_heal_instruction.json` へ再掲され続ける現象を解消する。
+- `KenbiyaParserBase._parsePropertyName` において、健美家HTML内のヘルプツールチップ文言（例: `物件に対して情報提供会社が付けた名称を表示。`）が物件名として誤抽出された場合にこれを除外し、`<title>` 要素から正しい物件名をフォールバック抽出する。
