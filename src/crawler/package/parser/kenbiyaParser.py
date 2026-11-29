@@ -441,7 +441,20 @@ class KenbiyaParserBase(ParserBase):
                 )
                 await asyncio.sleep(sleep_duration)
                 sleep_duration = cls.get_active_rotation_remaining_seconds()
+            await cls._sleep_recovery_resume_jitter(url)
         return True
+
+    @classmethod
+    async def _sleep_recovery_resume_jitter(cls, url: str) -> None:
+        """IPローテーション復帰時に複数プロセスが一斉にウォームアップ・一覧取得しないようランダム遅延を入れる。"""
+        max_jitter = cls._env_float("KENBIYA_RECOVERY_RESUME_JITTER_MAX", 45.0)
+        if max_jitter <= 0:
+            return
+        jitter_sec = random.uniform(5.0, max(5.0, max_jitter))
+        logging.info(
+            f"[Kenbiya503Recovery] Staggering post-rotation resume by {jitter_sec:.1f}s ({url})"
+        )
+        await asyncio.sleep(jitter_sec)
 
     @classmethod
     def _disconnect_pppoe_on_503(cls, url: str) -> None:
@@ -562,7 +575,7 @@ class KenbiyaParserBase(ParserBase):
         rotated_at = float(state.get("ip_rotated_at") or 0.0)
         last_seen = float(getattr(KenbiyaParserBase, "_last_seen_ip_rotated_at", 0.0))
         if rotated_at > last_seen:
-            KenbiyaParserBase._waf_cookies = {}
+            cls._invalidate_waf_cookies()
             KenbiyaParserBase._last_seen_ip_rotated_at = rotated_at
             return True
         return False
@@ -906,8 +919,15 @@ class KenbiyaParserBase(ParserBase):
         resp = await cffi_session.get(url, **req_kwargs)
         return resp.status_code, resp.content
 
-    async def _handle_stale_tokyo_fallback(self, url: str, attempt: int) -> None:
+    async def _handle_stale_tokyo_fallback(
+        self, url: str, attempt: int, *, is_last_attempt: bool = False
+    ) -> None:
         KenbiyaParserBase._invalidate_waf_cookies()
+        if is_last_attempt:
+            logging.warning(
+                f"[KENBIYA_WAF_FALLBACK] Stale Tokyo Page 1 fallback persisted on final attempt for {url}; skipping redundant PPPoE rotation."
+            )
+            return
         if attempt >= 1:
             logging.warning(
                 f"[KENBIYA_WAF_FALLBACK] Stale Tokyo Page 1 fallback persisted after cookie refresh for {url}; triggering PPPoE IP rotation."
@@ -919,11 +939,19 @@ class KenbiyaParserBase(ParserBase):
         )
 
     async def _handle_curl_cffi_response(
-        self, last_status: int, raw_bytes: bytes, url: str, attempt: int = 0
+        self,
+        last_status: int,
+        raw_bytes: bytes,
+        url: str,
+        attempt: int = 0,
+        *,
+        is_last_attempt: bool = False,
     ) -> bytes | None:
         if last_status == 200:
             if self._is_stale_tokyo_fallback(url, raw_bytes):
-                await self._handle_stale_tokyo_fallback(url, attempt)
+                await self._handle_stale_tokyo_fallback(
+                    url, attempt, is_last_attempt=is_last_attempt
+                )
                 return None
             self.consecutive_timeouts = 0
             return raw_bytes
@@ -988,7 +1016,8 @@ class KenbiyaParserBase(ParserBase):
             and os.getenv("KENBIYA_USE_CURL_CFFI", "true").lower() in ("true", "1")
             and importlib.util.find_spec("curl_cffi") is not None
         )
-        for attempt in range(max_timeouts):
+        max_attempts = max_timeouts + int(use_curl_cffi)
+        for attempt in range(max_attempts):
             headers["User-Agent"] = self._get_next_user_agent()
             await self._throttle_before_request(url)
             try:
@@ -997,7 +1026,11 @@ class KenbiyaParserBase(ParserBase):
                         url, headers, proxy_url
                     )
                     content = await self._handle_curl_cffi_response(
-                        last_status, raw_bytes, url, attempt=attempt
+                        last_status,
+                        raw_bytes,
+                        url,
+                        attempt=attempt,
+                        is_last_attempt=(attempt == max_attempts - 1),
                     )
                 else:
                     last_status, content = await self._get_with_aiohttp(

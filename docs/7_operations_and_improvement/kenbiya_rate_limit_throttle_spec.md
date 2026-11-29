@@ -62,3 +62,9 @@
 
 ## Issue #1912: 2本目 PPPoE（`KENBIYA_DETAIL_PROXY`）による詳細ページ経路・Cookie 完全分離
 - `src/crawler/package/parser/kenbiyaParser.py`: 環境変数 `KENBIYA_DETAIL_PROXY`（例: `http://192.168.8.1:8882` / GL-MT3000 上の `pppoe2` バインド `tinyproxy`）が設定されている場合、詳細ページ（`/re_`）の通信は一覧用セッション・一覧用 WAF Cookie（`_waf_cookies`）とは完全に分離された専用 `curl_cffi` セッション（`_detail_cffi_session`）および `KENBIYA_DETAIL_PROXY` 経由で実行する。これにより一覧（`wan_pppoe`）と詳細（`pppoe2`）の IP・TCP セッション・Cookie を完全に分離する。
+
+## Issue #1915: IP ローテーション後の `curl_cffi` セッション再生成・最終試行の冗長ローテーション抑止・復帰ジッター分散
+- `src/crawler/package/parser/kenbiyaParser.py`:
+  - `_sync_ip_rotation_cookie_invalidation()` で `_waf_cookies = {}` の直接代入ではなく `cls._invalidate_waf_cookies()` を呼び出し、`_waf_cookie_version` を確実にインクリメントして `_get_or_create_cffi_session()` に旧 `curl_cffi` セッションを破棄・再生成させる。
+  - `_getContent()` の最大試行回数を `max_timeouts + 1` とし、最終試行（`is_last_attempt=True`）では `_handle_stale_tokyo_fallback()` による冗長な 600 秒 PPPoE ローテーションをスキップすることで、すべての IP ローテーション後に必ず新 IP でのリクエスト試行を保証する。
+  - `_handle_503_with_pppoe_recovery()` で他プロセスのローテーション完了を待機したプロセスに対し、`_sleep_recovery_resume_jitter()` によるランダム遅延（`KENBIYA_RECOVERY_RESUME_JITTER_MAX`、既定 `45.0` 秒・下限 `5.0` 秒）を挟むことで、復帰直後の同時アクセス衝突を回避する。
