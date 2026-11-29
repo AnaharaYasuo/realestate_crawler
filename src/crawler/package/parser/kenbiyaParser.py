@@ -404,8 +404,24 @@ class KenbiyaParserBase(ParserBase):
                 cls._write_shared_state(state_path, state)
 
     @classmethod
+    def _resolve_pppoe_rotate_wait_sec(cls, url: str) -> float:
+        specific_key = (
+            "KENBIYA_DETAIL_PPPOE_ROTATE_WAIT_SEC"
+            if "/re_" in (url or "")
+            else "KENBIYA_LIST_PPPOE_ROTATE_WAIT_SEC"
+        )
+        raw = os.getenv(specific_key) or os.getenv(
+            "KENBIYA_PPPOE_ROTATE_WAIT_SEC",
+            str(int(DEFAULT_KENBIYA_PPPOE_WAIT_SECONDS)),
+        )
+        try:
+            return float(raw)
+        except ValueError:
+            return DEFAULT_KENBIYA_PPPOE_WAIT_SECONDS
+
+    @classmethod
     async def _handle_503_with_pppoe_recovery(cls, url: str) -> bool:
-        """HTTP 503受信時にプロセスを終了せず、PPPoE解放・5分待機・再接続・IP変更確認で復旧する。
+        """HTTP 503受信時にプロセスを終了せず、PPPoE解放・待機・再接続・IP変更確認で復旧する。
         復旧を実行・待機した場合はTrue（呼び出し元で同一URLをリトライ）、無効時はFalseを返す。
         """
         if not cls._is_cross_process_coordination_enabled():
@@ -415,15 +431,7 @@ class KenbiyaParserBase(ParserBase):
             "1",
         ):
             return False
-        try:
-            wait_sec = float(
-                os.getenv(
-                    "KENBIYA_PPPOE_ROTATE_WAIT_SEC",
-                    str(int(DEFAULT_KENBIYA_PPPOE_WAIT_SECONDS)),
-                )
-            )
-        except ValueError:
-            wait_sec = DEFAULT_KENBIYA_PPPOE_WAIT_SECONDS
+        wait_sec = cls._resolve_pppoe_rotate_wait_sec(url)
         state_path = cls._get_state_path_for_url(url)
         lock_path = f"{state_path}.lock"
         should_rotate = False
@@ -1025,6 +1033,31 @@ class KenbiyaParserBase(ParserBase):
             )
         return last_status, content
 
+    async def _handle_transport_error(
+        self, e: Exception, url: str, max_timeouts: int
+    ) -> None:
+        is_proxy_err = "proxy" in str(e).lower() or "curl: (7)" in str(e).lower()
+        if is_proxy_err:
+            rot_rem = self.get_active_rotation_remaining_seconds()
+            wait_sec = max(10.0, rot_rem + 5.0) if rot_rem > 0 else 10.0
+            self.consecutive_timeouts = getattr(self, "consecutive_timeouts", 0) + 1
+            if self.consecutive_timeouts >= max_timeouts + 3:
+                raise ServerDownException(
+                    f"Kenbiya proxy unresponsive after {self.consecutive_timeouts} consecutive errors: {e}"
+                )
+            logging.warning(
+                f"[KenbiyaProxyRetry] Transient proxy error ({url}); sleeping {wait_sec:.1f}s "
+                f"(attempt {self.consecutive_timeouts}/{max_timeouts + 3}): {e}"
+            )
+            await asyncio.sleep(wait_sec)
+            return
+        self.consecutive_timeouts = getattr(self, "consecutive_timeouts", 0) + 1
+        if self.consecutive_timeouts >= max_timeouts:
+            raise ServerDownException(
+                f"Kenbiya server unresponsive after {self.consecutive_timeouts} consecutive timeouts: {e}"
+            )
+        await asyncio.sleep(1)
+
     async def _getContent(self, session: aiohttp.ClientSession, url: str) -> bytes:
         headers = {
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
@@ -1076,12 +1109,7 @@ class KenbiyaParserBase(ParserBase):
             ):
                 raise
             except (aiohttp.ClientError, OSError) as e:
-                self.consecutive_timeouts = getattr(self, "consecutive_timeouts", 0) + 1
-                if self.consecutive_timeouts >= max_timeouts:
-                    raise ServerDownException(
-                        f"Kenbiya server unresponsive after {self.consecutive_timeouts} consecutive timeouts: {e}"
-                    )
-                await asyncio.sleep(1)
+                await self._handle_transport_error(e, url, max_timeouts)
         if last_status == 429:
             raise RateLimitedException(f"{RATE_LIMITED_KENBIYA_PREFIX}{url}")
         raise LoadPropertyPageException(f"Exceeded max retries for {url}")
