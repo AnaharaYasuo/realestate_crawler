@@ -527,6 +527,76 @@ def handle_crawl_task():
         close_old_connections()
 
 
+def _is_other_kenbiya_cmdline(pid: int | None, cmdline: str, my_pid: int) -> bool:
+    if pid is None or pid == my_pid:
+        return False
+    lowered = cmdline.lower()
+    return "main.py" in lowered and "kenbiya" in lowered
+
+
+def _has_other_kenbiya_processes_psutil(my_pid: int) -> bool | None:
+    try:
+        import psutil  # noqa: PLC0415
+    except ImportError:
+        return None
+    for proc in psutil.process_iter(["pid", "cmdline"]):
+        try:
+            cmdline = " ".join(proc.info.get("cmdline") or ())
+            if _is_other_kenbiya_cmdline(proc.info.get("pid"), cmdline, my_pid):
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
+def _has_other_kenbiya_processes() -> bool:
+    """自分以外に稼働中の kenbiya main.py プロセスが存在するか判定する。"""
+    my_pid = os.getpid()
+    psutil_result = _has_other_kenbiya_processes_psutil(my_pid)
+    if psutil_result is not None:
+        return psutil_result
+    try:
+        import subprocess  # noqa: PLC0415
+
+        if os.name == "nt":
+            out = subprocess.check_output(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*main.py*' -and $_.CommandLine -like '*kenbiya*' } | Select-Object -ExpandProperty ProcessId",
+                ],
+                text=True,
+                timeout=10,
+            )
+            return any(int(x.strip()) != my_pid for x in out.splitlines() if x.strip().isdigit())
+        out = subprocess.check_output(["ps", "-eo", "pid,args"], text=True, timeout=10)
+        for line in out.splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) == 2 and parts[0].isdigit() and _is_other_kenbiya_cmdline(int(parts[0]), parts[1], my_pid):
+                return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+def _release_kenbiya_pppoe_if_last_process(company: str) -> bool:
+    """最後の kenbiya プロセス終了時に wan_pppoe を切断・解放する。"""
+    if str(company or "").lower() != "kenbiya":
+        return False
+    if _has_other_kenbiya_processes():
+        return False
+    try:
+        from package.utils.router_controller import ensure_router_pppoe_disconnected  # noqa: PLC0415
+
+        logger.info("[KenbiyaExit] Last kenbiya crawler process exiting; disconnecting wan_pppoe...")
+        ensure_router_pppoe_disconnected()
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[KenbiyaExit] Failed to disconnect wan_pppoe on exit: {e}")
+        return False
+
+
 if __name__ == "__main__":
     configure_logging()
 
@@ -658,6 +728,7 @@ if __name__ == "__main__":
                         cleanup_crawler_progress(company, prop_type)
                     except Exception:
                         pass
+                    _release_kenbiya_pppoe_if_last_process(company)
                     os._exit(0)
 
                 start_stop_time_watchdog(stop_deadline, _handle_stop_time_reached)
@@ -703,6 +774,8 @@ if __name__ == "__main__":
                 except Exception as fre:  # noqa: BLE001
                     logger.warning(f"Failed to record failure telemetry: {fre}")
                 sys.exit(1)
+            finally:
+                _release_kenbiya_pppoe_if_last_process(company)
             _shutdown_local_worker_executor_nonblocking()
             try:
                 export_job_metrics(company, prop_type)
