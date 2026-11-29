@@ -370,3 +370,15 @@ def test_handle_transport_error_applies_grace_period_for_proxy_errors():
         assert parser.consecutive_timeouts == 3
         assert sleep_mock.await_count == 3
         assert sleep_mock.await_args.args[0] == 10.0
+
+
+def test_is_wait_timeout_exceeded_suppresses_drain_timeout_during_pppoe_rotation():
+    from unittest.mock import patch
+    from package.api import api as crawler_api
+
+    with patch.object(crawler_api, "_is_kenbiya_pppoe_rotation_active", return_value=True):
+        assert crawler_api._is_wait_timeout_exceeded(100.0, 350.0, 43200.0, 300.0) is False
+        assert crawler_api._is_wait_timeout_exceeded(43201.0, 350.0, 43200.0, 300.0) is True
+
+    with patch.object(crawler_api, "_is_kenbiya_pppoe_rotation_active", return_value=False):
+        assert crawler_api._is_wait_timeout_exceeded(100.0, 350.0, 43200.0, 300.0) is True

@@ -274,10 +274,25 @@ def _touch_active_progress_files() -> None:
         pass
 
 
+def _is_kenbiya_pppoe_rotation_active() -> bool:
+    """Return True if a Kenbiya list or detail PPPoE rotation is currently in progress."""
+    try:
+        from package.parser.kenbiyaParser import KenbiyaParserBase  # noqa: PLC0415
+
+        return (
+            KenbiyaParserBase.get_active_rotation_remaining_seconds("") > 0.0
+            or KenbiyaParserBase.get_active_rotation_remaining_seconds("/re_") > 0.0
+        )
+    except Exception:
+        return False
+
+
 def _is_wait_timeout_exceeded(elapsed: float, idle_elapsed: float, timeout: float, drain_timeout: float) -> bool:
     if timeout > 0 and elapsed >= timeout:
         return True
     if drain_timeout > 0 and idle_elapsed >= drain_timeout:
+        if _is_kenbiya_pppoe_rotation_active():
+            return False
         logger.warning(
             "Fire-and-forget drain timeout (%.1fs without progress) reached; proceeding to cancel and clean up remaining background tasks.",
             drain_timeout,
