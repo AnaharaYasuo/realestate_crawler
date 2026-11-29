@@ -156,11 +156,10 @@ def _record_fire_and_forget_failure(path: str, url: str, exc: BaseException) -> 
 
 
 def _get_fire_and_forget_wait_timeout() -> float:
-    try:
-        val = float(os.getenv("CRAWLER_FIRE_AND_FORGET_WAIT_TIMEOUT", "86400.0"))
-        return val if val >= 0 else 86400.0
-    except (ValueError, TypeError):
-        return 86400.0
+    from package.utils.kenbiya_config import DEFAULT_FIRE_AND_FORGET_WAIT_TIMEOUT_SEC, env_float  # noqa: PLC0415
+
+    val = env_float("CRAWLER_FIRE_AND_FORGET_WAIT_TIMEOUT", DEFAULT_FIRE_AND_FORGET_WAIT_TIMEOUT_SEC)
+    return val if val >= 0 else DEFAULT_FIRE_AND_FORGET_WAIT_TIMEOUT_SEC
 
 
 _last_fire_and_forget_progress_ts: float = 0.0
@@ -172,11 +171,10 @@ def _mark_fire_and_forget_progress() -> None:
 
 
 def _get_fire_and_forget_drain_timeout() -> float:
-    try:
-        val = float(os.getenv("CRAWLER_FIRE_AND_FORGET_DRAIN_TIMEOUT", "300.0"))
-        return val if val >= 0 else 300.0
-    except (ValueError, TypeError):
-        return 300.0
+    from package.utils.kenbiya_config import DEFAULT_FIRE_AND_FORGET_DRAIN_TIMEOUT_SEC, env_float  # noqa: PLC0415
+
+    val = env_float("CRAWLER_FIRE_AND_FORGET_DRAIN_TIMEOUT", DEFAULT_FIRE_AND_FORGET_DRAIN_TIMEOUT_SEC)
+    return val if val >= 0 else DEFAULT_FIRE_AND_FORGET_DRAIN_TIMEOUT_SEC
 
 
 def _poll_active_threads(curr: threading.Thread) -> list[Any]:

@@ -87,3 +87,6 @@
   - `_sync_ip_rotation_cookie_invalidation()` で `_waf_cookies = {}` の直接代入ではなく `cls._invalidate_waf_cookies()` を呼び出し、`_waf_cookie_version` を確実にインクリメントして `_get_or_create_cffi_session()` に旧 `curl_cffi` セッションを破棄・再生成させる。
   - `_getContent()` の最大試行回数を `max_timeouts + 1` とし、最終試行（`is_last_attempt=True`）では `_handle_stale_tokyo_fallback()` による冗長な 600 秒 PPPoE ローテーションをスキップすることで、すべての IP ローテーション後に必ず新 IP でのリクエスト試行を保証する。
   - `_handle_503_with_pppoe_recovery()` で他プロセスのローテーション完了を待機したプロセスに対し、`_sleep_recovery_resume_jitter()` によるランダム遅延（`KENBIYA_RECOVERY_RESUME_JITTER_MAX`、既定 `45.0` 秒・下限 `5.0` 秒）を挟むことで、復帰直後の同時アクセス衝突を回避する。
+- **設定・タイムアウト・解決関数の集約（`src/crawler/package/utils/kenbiya_config.py`）**:
+  - `kenbiyaParser.py`・`router_controller.py`・`kenbiya.py`・`main.py`・`api.py` に散逸していた環境変数読み込みヘルパー（`env_str` / `env_bool` / `env_int` / `env_float`）、タイムアウト定数（HTTP 15s / Playwright 20s / WAF Warmup 30s / LuCI 15s / Proxy Probe 5s / PPPoE Connect 30s / File Lock 5s / Fire-and-Forget Wait・Drain）、およびプロキシ・インターフェース・PPPoE 待機秒数の解決関数を `kenbiya_config.py` へ単一ソースとして集約する。
+  - デフォルトの PPPoE インターフェース割り当ては、一覧側 `wan_pp2`（BB.excite・即時IP変更）、詳細側 `wan_pp1`（楽天ひかり）とする。
