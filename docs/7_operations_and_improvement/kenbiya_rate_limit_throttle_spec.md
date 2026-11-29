@@ -90,3 +90,6 @@
 - **設定・タイムアウト・解決関数の集約（`src/crawler/package/utils/kenbiya_config.py`）**:
   - `kenbiyaParser.py`・`router_controller.py`・`kenbiya.py`・`main.py`・`api.py` に散逸していた環境変数読み込みヘルパー（`env_str` / `env_bool` / `env_int` / `env_float`）、タイムアウト定数（HTTP 15s / Playwright 20s / WAF Warmup 30s / LuCI 15s / Proxy Probe 5s / PPPoE Connect 30s / File Lock 5s / Fire-and-Forget Wait・Drain）、およびプロキシ・インターフェース・PPPoE 待機秒数の解決関数を `kenbiya_config.py` へ単一ソースとして集約する。
   - デフォルトの PPPoE インターフェース割り当ては、一覧側 `wan_pp2`（BB.excite・即時IP変更）、詳細側 `wan_pp1`（楽天ひかり）とする。
+- **連続タイムアウト / プロキシエラー時の自動 PPPoE 復旧**:
+  - `_handle_transport_error()` で `proxy` / `curl: (7)` / `curl: (28)` が 2 回以上連続した場合、WAF tarpit / 回線不調とみなして `_handle_503_with_pppoe_recovery(url)` を起動し、IP ローテーションで復旧する。
+  - `_getContent()` の `curl_cffi` 使用時リトライ上限は `max_timeouts + 3` とし、PPPoE 復旧後の再試行回数を確保する。

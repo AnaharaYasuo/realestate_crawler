@@ -363,14 +363,27 @@ def test_handle_transport_error_applies_grace_period_for_proxy_errors():
     proxy_exc = OSError("curl: (7) Failed to connect to www.kenbiya.com:443 over proxy 192.168.8.1")
     timeout_exc = OSError("curl: (28) Operation timed out after 15003 milliseconds with 0 bytes received")
 
-    with patch.object(KenbiyaMansionParser, "get_active_rotation_remaining_seconds", return_value=0.0), patch(
+    with patch.object(KenbiyaMansionParser, "get_active_rotation_remaining_seconds", return_value=0.0), patch.object(
+        KenbiyaMansionParser, "_handle_503_with_pppoe_recovery", new_callable=AsyncMock, return_value=False
+    ) as recovery_mock, patch(
         "asyncio.sleep", new_callable=AsyncMock
     ) as sleep_mock:
         for exc in (proxy_exc, timeout_exc, timeout_exc):
             asyncio.run(parser._handle_transport_error(exc, "https://www.kenbiya.com/pp1/s/tokyo/n-2/", 3))
         assert parser.consecutive_timeouts == 3
+        assert recovery_mock.await_count == 2
         assert sleep_mock.await_count == 3
         assert sleep_mock.await_args.args[0] == 10.0
+
+    parser.consecutive_timeouts = 1
+    with patch.object(KenbiyaMansionParser, "get_active_rotation_remaining_seconds", return_value=0.0), patch.object(
+        KenbiyaMansionParser, "_handle_503_with_pppoe_recovery", new_callable=AsyncMock, return_value=True
+    ) as recovery_mock, patch(
+        "asyncio.sleep", new_callable=AsyncMock
+    ) as sleep_mock:
+        asyncio.run(parser._handle_transport_error(timeout_exc, "https://www.kenbiya.com/pp1/s/tokyo/n-2/", 3))
+        assert recovery_mock.await_count == 1
+        assert sleep_mock.await_count == 0
 
 
 def test_is_wait_timeout_exceeded_suppresses_drain_timeout_during_pppoe_rotation():
