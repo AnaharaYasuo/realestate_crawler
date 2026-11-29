@@ -216,3 +216,17 @@ def test_sync_ip_rotation_invalidates_stale_waf_cookies():
     assert KenbiyaParserBase._sync_ip_rotation_cookie_invalidation({"ip_rotated_at": 2000.0}) is True
     assert KenbiyaParserBase._waf_cookies == {}
     assert KenbiyaParserBase._last_seen_ip_rotated_at == 2000.0
+
+
+def test_resolve_detail_proxy_url_isolates_detail_from_list(monkeypatch):
+    monkeypatch.setenv("KENBIYA_DETAIL_PROXY", "http://192.168.8.1:8882")
+    assert KenbiyaParserBase._resolve_detail_proxy_url("https://www.kenbiya.com/pp1/s/tokyo/n-2/") is None
+    assert (
+        KenbiyaParserBase._resolve_detail_proxy_url("https://www.kenbiya.com/pp1/s/tokyo/minato-ku/re_12345abc/")
+        == "http://192.168.8.1:8882"
+    )
+    monkeypatch.delenv("KENBIYA_DETAIL_PROXY", raising=False)
+    assert (
+        KenbiyaParserBase._resolve_detail_proxy_url("https://www.kenbiya.com/pp1/s/tokyo/minato-ku/re_12345abc/")
+        is None
+    )
