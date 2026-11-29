@@ -277,3 +277,20 @@ def test_resolve_detail_proxy_url_isolates_detail_from_list(monkeypatch):
         KenbiyaParserBase._resolve_detail_proxy_url("https://www.kenbiya.com/pp1/s/tokyo/minato-ku/re_12345abc/")
         is None
     )
+
+
+def test_resolve_list_proxy_url_and_pppoe_interface_constants(monkeypatch):
+    from package.utils.router_controller import PPPOE_DETAIL_INTERFACE, PPPOE_LIST_INTERFACE
+
+    assert PPPOE_LIST_INTERFACE == "wan_pp1"
+    assert PPPOE_DETAIL_INTERFACE == "wan_pp2"
+
+    monkeypatch.setenv("KENBIYA_LIST_PROXY", "http://192.168.8.1:8881")
+    assert KenbiyaParserBase._resolve_list_proxy_url("https://www.kenbiya.com/pp1/s/tokyo/n-2/") == "http://192.168.8.1:8881"
+    assert KenbiyaParserBase._resolve_list_proxy_url("https://www.kenbiya.com/pp1/s/tokyo/re_123/") is None
+
+    monkeypatch.setenv("KENBIYA_DETAIL_PROXY", "http://192.168.8.1:8882")
+    list_state = KenbiyaParserBase._get_state_path_for_url("https://www.kenbiya.com/pp1/s/tokyo/n-2/")
+    detail_state = KenbiyaParserBase._get_state_path_for_url("https://www.kenbiya.com/pp1/s/tokyo/re_123/")
+    assert list_state != detail_state
+    assert detail_state.endswith("_detail.json")
