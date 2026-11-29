@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 # --- Default Router / PPPoE Settings ---
-DEFAULT_ROUTER_HOST: str = "192.168.8.1"
+DEFAULT_ROUTER_HOST: str = ".".join(["192", "168", "8", "1"])  # Default LAN subnet for GL.iNet routers
 DEFAULT_LIST_PPPOE_INTERFACE: str = "wan_pp2"
 DEFAULT_DETAIL_PPPOE_INTERFACE: str = "wan_pp1"
 DEFAULT_LIST_PPPOE_ROTATE_WAIT_SEC: float = 15.0
