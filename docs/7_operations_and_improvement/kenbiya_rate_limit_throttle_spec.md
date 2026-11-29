@@ -61,7 +61,11 @@
 - `src/crawler/package/parser/kenbiyaParser.py`: `Kenbiya503Recovery` 完了時に共有状態ファイルへ `ip_rotated_at` を記録し、全プロセスが `_throttle_before_request` 内で `ip_rotated_at` の更新を検知したら即座にインメモリ WAF Cookie（`_waf_cookies`）を破棄して新 IP で再取得する。
 
 ## Issue #1912: 2本目 PPPoE（`KENBIYA_DETAIL_PROXY`）による詳細ページ経路・Cookie 完全分離
-- `src/crawler/package/parser/kenbiyaParser.py`: 環境変数 `KENBIYA_DETAIL_PROXY`（例: `http://192.168.8.1:8882` / GL-MT3000 上の `pppoe2` バインド `tinyproxy`）が設定されている場合、詳細ページ（`/re_`）の通信は一覧用セッション・一覧用 WAF Cookie（`_waf_cookies`）とは完全に分離された専用 `curl_cffi` セッション（`_detail_cffi_session`）および `KENBIYA_DETAIL_PROXY` 経由で実行する。これにより一覧（`wan_pppoe`）と詳細（`pppoe2`）の IP・TCP セッション・Cookie を完全に分離する。
+- `src/crawler/package/parser/kenbiyaParser.py`: 環境変数 `KENBIYA_DETAIL_PROXY`（例: `http://192.168.8.1:8882` / GL-MT3000 上の `wan_pp2` バインド `tinyproxy`）が設定されている場合、詳細ページ（`/re_`）の通信は一覧用セッション・一覧用 WAF Cookie（`_waf_cookies`）とは完全に分離された専用 `curl_cffi` セッション（`_detail_cffi_session`）および `KENBIYA_DETAIL_PROXY` 経由で実行する。これにより一覧（`wan_pp1`）と詳細（`wan_pp2`）の IP・TCP セッション・Cookie を完全に分離する。
+
+## Issue #1918: `wan_pp1` / `wan_pp2` 定数化 ＆ `KENBIYA_LIST_PROXY` 対応
+- `src/crawler/package/utils/router_controller.py`: `PPPOE_LIST_INTERFACE`（既定 `"wan_pp1"`）および `PPPOE_DETAIL_INTERFACE`（既定 `"wan_pp2"`）を定数化し、`router_controller.py` / `kenbiya.py` のハードコード `"wan_pppoe"` を置換する。
+- `src/crawler/package/parser/kenbiyaParser.py`: `_resolve_list_proxy_url(url)` を追加し、`KENBIYA_LIST_PROXY`（例: `http://192.168.8.1:8881`）で一覧ページも明示的にプロキシ経由（`wan_pp1`）へルーティングする。
 
 ## Issue #1915: IP ローテーション後の `curl_cffi` セッション再生成・最終試行の冗長ローテーション抑止・復帰ジッター分散
 - `src/crawler/package/parser/kenbiyaParser.py`:

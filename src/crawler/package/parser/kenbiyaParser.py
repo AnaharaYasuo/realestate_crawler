@@ -856,6 +856,14 @@ class KenbiyaParserBase(ParserBase):
         return session
 
     @staticmethod
+    def _resolve_list_proxy_url(url: str) -> str | None:
+        """一覧ページ用の専用プロキシ(1本目PPPoE: wan_pp1等)が設定されていれば返す。"""
+        if "/re_" in (url or ""):
+            return None
+        proxy = (os.getenv("KENBIYA_LIST_PROXY") or "").strip()
+        return proxy or None
+
+    @staticmethod
     def _resolve_detail_proxy_url(url: str) -> str | None:
         """詳細ページ(/re_)用の専用プロキシ(2本目PPPoE等)が設定されていれば返す。"""
         if "/re_" not in (url or ""):
@@ -909,7 +917,7 @@ class KenbiyaParserBase(ParserBase):
             if detail_proxy
             else await self._get_or_create_cffi_session(impersonate)
         )
-        effective_proxy = detail_proxy or proxy_url
+        effective_proxy = detail_proxy or self._resolve_list_proxy_url(url) or proxy_url
         req_kwargs: dict[str, Any] = {
             "headers": req_headers,
             "timeout": 15,

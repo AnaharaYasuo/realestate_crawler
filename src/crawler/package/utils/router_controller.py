@@ -16,6 +16,9 @@ import time
 logger = logging.getLogger(__name__)
 _PASSWORD_INPUT_SELECTOR = "input[type=password]"
 
+PPPOE_LIST_INTERFACE = os.getenv("GL_ROUTER_LIST_INTERFACE", "wan_pp1")
+PPPOE_DETAIL_INTERFACE = os.getenv("GL_ROUTER_DETAIL_INTERFACE", "wan_pp2")
+
 def _generate_random_mac() -> str:
     """Generate a random locally-administered unicast MAC address (02:xx:xx:xx:xx:xx)."""
     octets = [0x02] + [random.randint(0x00, 0xFF) for _ in range(5)]
@@ -25,7 +28,7 @@ def _generate_random_mac() -> str:
 def reconnect_router_pppoe(
     host: str | None = None,
     password: str | None = None,
-    interface: str = "wan_pppoe",
+    interface: str = PPPOE_LIST_INTERFACE,
     disconnect_wait_sec: float = 15.0,
     connect_timeout_sec: float = 30.0,
 ) -> dict[str, str | bool | None]:
@@ -177,7 +180,7 @@ def ensure_router_pppoe_reconnected() -> None:
 def disconnect_router_pppoe(
     host: str | None = None,
     password: str | None = None,
-    interface: str = "wan_pppoe",
+    interface: str = PPPOE_LIST_INTERFACE,
 ) -> dict:
     """Disconnect the PPPoE interface on the GL.iNet GL-MT3000 router via LuCI."""
     host = host or os.getenv("GL_ROUTER_HOST")
