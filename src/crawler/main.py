@@ -527,24 +527,34 @@ def handle_crawl_task():
         close_old_connections()
 
 
+def _is_other_kenbiya_cmdline(pid: int | None, cmdline: str, my_pid: int) -> bool:
+    if pid is None or pid == my_pid:
+        return False
+    lowered = cmdline.lower()
+    return "main.py" in lowered and "kenbiya" in lowered
+
+
+def _has_other_kenbiya_processes_psutil(my_pid: int) -> bool | None:
+    try:
+        import psutil  # noqa: PLC0415
+    except ImportError:
+        return None
+    for proc in psutil.process_iter(["pid", "cmdline"]):
+        try:
+            cmdline = " ".join(proc.info.get("cmdline") or ())
+            if _is_other_kenbiya_cmdline(proc.info.get("pid"), cmdline, my_pid):
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
 def _has_other_kenbiya_processes() -> bool:
     """自分以外に稼働中の kenbiya main.py プロセスが存在するか判定する。"""
     my_pid = os.getpid()
-    try:
-        import psutil  # noqa: PLC0415
-
-        for proc in psutil.process_iter(["pid", "cmdline"]):
-            try:
-                if proc.info.get("pid") == my_pid:
-                    continue
-                cmdline = " ".join(proc.info.get("cmdline") or ()).lower()
-                if "main.py" in cmdline and "kenbiya" in cmdline:
-                    return True
-            except Exception:  # noqa: BLE001
-                continue
-        return False
-    except ImportError:
-        pass
+    psutil_result = _has_other_kenbiya_processes_psutil(my_pid)
+    if psutil_result is not None:
+        return psutil_result
     try:
         import subprocess  # noqa: PLC0415
 
@@ -559,15 +569,12 @@ def _has_other_kenbiya_processes() -> bool:
                 text=True,
                 timeout=10,
             )
-            pids = [int(x.strip()) for x in out.splitlines() if x.strip().isdigit()]
-            return any(pid != my_pid for pid in pids)
+            return any(int(x.strip()) != my_pid for x in out.splitlines() if x.strip().isdigit())
         out = subprocess.check_output(["ps", "-eo", "pid,args"], text=True, timeout=10)
         for line in out.splitlines():
             parts = line.strip().split(None, 1)
-            if len(parts) == 2 and parts[0].isdigit() and int(parts[0]) != my_pid:
-                cmd = parts[1].lower()
-                if "main.py" in cmd and "kenbiya" in cmd:
-                    return True
+            if len(parts) == 2 and parts[0].isdigit() and _is_other_kenbiya_cmdline(int(parts[0]), parts[1], my_pid):
+                return True
     except Exception:  # noqa: BLE001
         return False
     return False
