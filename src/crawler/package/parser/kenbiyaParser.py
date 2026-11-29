@@ -1036,7 +1036,8 @@ class KenbiyaParserBase(ParserBase):
     async def _handle_transport_error(
         self, e: Exception, url: str, max_timeouts: int
     ) -> None:
-        is_proxy_err = "proxy" in str(e).lower() or "curl: (7)" in str(e).lower()
+        err_lower = str(e).lower()
+        is_proxy_err = any(tok in err_lower for tok in ("proxy", "curl: (7)", "curl: (28)"))
         if is_proxy_err:
             rot_rem = self.get_active_rotation_remaining_seconds()
             wait_sec = max(10.0, rot_rem + 5.0) if rot_rem > 0 else 10.0
