@@ -76,6 +76,9 @@
   - `_resolve_pppoe_rotate_wait_sec(url)` を追加し、一覧（`KENBIYA_LIST_PPPOE_ROTATE_WAIT_SEC`、例: BB.excite `15` 秒）と詳細（`KENBIYA_DETAIL_PPPOE_ROTATE_WAIT_SEC`、例: 楽天ひかり `600` 秒）で異なる PPPoE 切断待機時間を設定できるようにする（未設定時は従来の `KENBIYA_PPPOE_ROTATE_WAIT_SEC` へフォールバック）。
   - `_handle_transport_error(e, url, max_timeouts)` を追加し、PPPoE 再接続・`tinyproxy` 再バインド中に発生する一時的なプロキシ接続エラー（`curl: (7)` / `proxy`）では即座に `ServerDownException` とせず、10秒以上（ローテーション実行中なら残時間＋5秒）待機しつつ最大 `max_timeouts + 3` 回までリトライする。
 
+## Issue #1927: PPPoE ローテーション待機中の fire-and-forget 300秒ドレインタイムアウト抑止
+- `src/crawler/package/api/api.py`: `_is_kenbiya_pppoe_rotation_active()` を追加し、`_is_wait_timeout_exceeded()` にて一覧または詳細の PPPoE ローテーション（600秒待機等）が進行中である間は `drain_timeout`（300秒無進捗）による誤検知キャンセルを抑止する。
+
 ## Issue #1915: IP ローテーション後の `curl_cffi` セッション再生成・最終試行の冗長ローテーション抑止・復帰ジッター分散
 - `src/crawler/package/parser/kenbiyaParser.py`:
   - `_sync_ip_rotation_cookie_invalidation()` で `_waf_cookies = {}` の直接代入ではなく `cls._invalidate_waf_cookies()` を呼び出し、`_waf_cookie_version` を確実にインクリメントして `_get_or_create_cffi_session()` に旧 `curl_cffi` セッションを破棄・再生成させる。
