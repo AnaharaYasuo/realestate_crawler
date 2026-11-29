@@ -71,6 +71,11 @@
 - `src/crawler/package/utils/router_controller.py` / `src/crawler/main.py`: `ensure_proxy_pppoe_up(proxy_url, interface)` および `_ensure_kenbiya_proxies_ready(company)` を追加し、`kenbiya` 起動時に `KENBIYA_LIST_PROXY` / `KENBIYA_DETAIL_PROXY` が設定されている場合は事前疎通チェックを行い、前回終了時の切断等で不通になっていれば自動で該当 PPPoE インターフェースを再接続（`reconnect_router_pppoe`）する。
 - `src/crawler/package/parser/kenbiyaParser.py`: `_warmup_waf_cookies()` の `page.goto` を `wait_until="domcontentloaded", timeout=30000` に変更し、並列起動時の広告待ちタイムアウトによる Cookie 未取得を防止する。また `_throttle_before_request()` が他プロセスのローテーション完了待ちから復帰した際にも `_sync_ip_rotation_cookie_invalidation()` の再同期と `_sleep_recovery_resume_jitter()` を適用する。
 
+## Issue #1924: 一覧・詳細 PPPoE ローテーション待機時間分離 ＆ プロキシ一時切断リトライ猶予
+- `src/crawler/package/parser/kenbiyaParser.py`:
+  - `_resolve_pppoe_rotate_wait_sec(url)` を追加し、一覧（`KENBIYA_LIST_PPPOE_ROTATE_WAIT_SEC`、例: BB.excite `15` 秒）と詳細（`KENBIYA_DETAIL_PPPOE_ROTATE_WAIT_SEC`、例: 楽天ひかり `600` 秒）で異なる PPPoE 切断待機時間を設定できるようにする（未設定時は従来の `KENBIYA_PPPOE_ROTATE_WAIT_SEC` へフォールバック）。
+  - `_handle_transport_error(e, url, max_timeouts)` を追加し、PPPoE 再接続・`tinyproxy` 再バインド中に発生する一時的なプロキシ接続エラー（`curl: (7)` / `proxy`）では即座に `ServerDownException` とせず、10秒以上（ローテーション実行中なら残時間＋5秒）待機しつつ最大 `max_timeouts + 3` 回までリトライする。
+
 ## Issue #1915: IP ローテーション後の `curl_cffi` セッション再生成・最終試行の冗長ローテーション抑止・復帰ジッター分散
 - `src/crawler/package/parser/kenbiyaParser.py`:
   - `_sync_ip_rotation_cookie_invalidation()` で `_waf_cookies = {}` の直接代入ではなく `cls._invalidate_waf_cookies()` を呼び出し、`_waf_cookie_version` を確実にインクリメントして `_get_or_create_cffi_session()` に旧 `curl_cffi` セッションを破棄・再生成させる。
