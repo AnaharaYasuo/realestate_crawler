@@ -157,10 +157,10 @@ def _record_fire_and_forget_failure(path: str, url: str, exc: BaseException) -> 
 
 def _get_fire_and_forget_wait_timeout() -> float:
     try:
-        val = float(os.getenv("CRAWLER_FIRE_AND_FORGET_WAIT_TIMEOUT", "43200.0"))
-        return val if val >= 0 else 43200.0
+        val = float(os.getenv("CRAWLER_FIRE_AND_FORGET_WAIT_TIMEOUT", "86400.0"))
+        return val if val >= 0 else 86400.0
     except (ValueError, TypeError):
-        return 43200.0
+        return 86400.0
 
 
 _last_fire_and_forget_progress_ts: float = 0.0
@@ -2939,9 +2939,20 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
         except Exception:
             logger.exception("ML/Image screening error for %s", item.pageUrl)
 
-    async def _handle_saved_property(self, item):
+    async def _save_with_db_recovery(self, item):
         try:
             await self._save_property_and_price_history(item)
+        except OperationalError as db_err:
+            from django.db import connection as dj_connection
+            from package.api.differential import _recover_db_connection
+
+            if not await sync_to_async(_recover_db_connection)(dj_connection, db_err):
+                raise
+            await self._save_property_and_price_history(item)
+
+    async def _handle_saved_property(self, item):
+        try:
+            await self._save_with_db_recovery(item)
             if os.getenv("ENABLE_INLINE_ML_EVALUATION", "false").lower() in ("true", "1"):
                 await self._perform_inline_ml_evaluation(item)
             self._check_crawler_limit()

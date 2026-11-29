@@ -547,6 +547,26 @@ class LocalProdInfraContext:
             raise
         return self
 
+    @staticmethod
+    def _has_other_active_crawler_processes() -> bool:
+        """Return True if another local crawler process is currently running."""
+        try:
+            import psutil  # noqa: PLC0415
+        except Exception:  # noqa: BLE001
+            return False
+        my_pid = os.getpid()
+        crawler_markers = ("src/crawler/main.py", "src\\crawler\\main.py", "run_all_crawlers.py", "run_pipeline.py")
+        for proc in psutil.process_iter(["pid", "cmdline"]):
+            try:
+                if proc.info.get("pid") == my_pid:
+                    continue
+                cmdline = " ".join(proc.info.get("cmdline") or ())
+                if any(marker in cmdline for marker in crawler_markers):
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+        return False
+
     def __exit__(
         self,
         exc_type: type[BaseException] | None,
@@ -559,8 +579,13 @@ class LocalProdInfraContext:
         except Exception:  # noqa: BLE001
             logger.debug("Ignored error closing DB connection on exit.")
         if self.started_tunnel:
-            logger.info("[LocalProdInfra] Closing self-started IAP tunnel...")
-            self._terminate_tunnel()
+            if self._has_other_active_crawler_processes():
+                logger.info(
+                    "[LocalProdInfra] Keeping self-started IAP tunnel alive because other crawler processes are active."
+                )
+            else:
+                logger.info("[LocalProdInfra] Closing self-started IAP tunnel...")
+                self._terminate_tunnel()
         if self.stop_if_idle_on_exit and (self.started_proxysql or self.force_stop_proxysql_on_exit):
             logger.info(
                 "[LocalProdInfra] Running safe stop check for ProxySQL (skip_traffic_check=%s)...",
