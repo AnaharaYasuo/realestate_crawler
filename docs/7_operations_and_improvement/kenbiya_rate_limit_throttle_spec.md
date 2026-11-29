@@ -56,3 +56,6 @@
 
 ## Issue #1902: 健美家最終プロセス終了時の `wan_pppoe` 自動切断・解放
 - `src/crawler/main.py`: `_release_kenbiya_pppoe_if_last_process(company)` を実装し、`company == "kenbiya"` のクロール終了時（正常終了・例外終了・停止時刻カットオフのすべて）に他の `kenbiya` クローラープロセスが稼働していない場合のみ `ensure_router_pppoe_disconnected()` を呼び出して `wan_pppoe` を切断・解放する。これにより次回開始時の無駄な待機なしにフレッシュな IP で開始できる。
+
+## Issue #1909: IP ローテーション後の全プロセス WAF Cookie 強制破棄
+- `src/crawler/package/parser/kenbiyaParser.py`: `Kenbiya503Recovery` 完了時に共有状態ファイルへ `ip_rotated_at` を記録し、全プロセスが `_throttle_before_request` 内で `ip_rotated_at` の更新を検知したら即座にインメモリ WAF Cookie（`_waf_cookies`）を破棄して新 IP で再取得する。
