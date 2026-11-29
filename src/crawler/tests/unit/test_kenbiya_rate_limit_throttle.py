@@ -206,16 +206,63 @@ def test_release_kenbiya_pppoe_if_last_process():
 
 def test_sync_ip_rotation_invalidates_stale_waf_cookies():
     KenbiyaParserBase._waf_cookies = {"cf_clearance": "old-ip-cookie"}
+    KenbiyaParserBase._waf_cookies_fetched_at = 999.0
+    initial_version = KenbiyaParserBase._waf_cookie_version
     KenbiyaParserBase._last_seen_ip_rotated_at = 1000.0
 
-    # Same timestamp -> keep cookies
+    # Same timestamp -> keep cookies and version
     assert KenbiyaParserBase._sync_ip_rotation_cookie_invalidation({"ip_rotated_at": 1000.0}) is False
     assert KenbiyaParserBase._waf_cookies == {"cf_clearance": "old-ip-cookie"}
+    assert KenbiyaParserBase._waf_cookie_version == initial_version
 
-    # Newer IP rotation timestamp from another process -> clear cookies
+    # Newer IP rotation timestamp from another process -> invalidate cookies & bump version
     assert KenbiyaParserBase._sync_ip_rotation_cookie_invalidation({"ip_rotated_at": 2000.0}) is True
     assert KenbiyaParserBase._waf_cookies == {}
+    assert KenbiyaParserBase._waf_cookies_fetched_at == 0.0
+    assert KenbiyaParserBase._waf_cookie_version == initial_version + 1
     assert KenbiyaParserBase._last_seen_ip_rotated_at == 2000.0
+
+
+def test_stale_tokyo_fallback_skips_redundant_pppoe_rotation_on_final_attempt():
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    from package.parser.kenbiyaParser import KenbiyaMansionParser
+
+    parser = KenbiyaMansionParser.__new__(KenbiyaMansionParser)
+    with patch.object(
+        KenbiyaParserBase, "_handle_503_with_pppoe_recovery", new_callable=AsyncMock
+    ) as recovery_mock:
+        asyncio.run(
+            parser._handle_stale_tokyo_fallback(
+                "https://www.kenbiya.com/pp1/s/tokyo/n-2/", attempt=1, is_last_attempt=False
+            )
+        )
+        assert recovery_mock.await_count == 1
+
+        asyncio.run(
+            parser._handle_stale_tokyo_fallback(
+                "https://www.kenbiya.com/pp1/s/tokyo/n-2/", attempt=3, is_last_attempt=True
+            )
+        )
+        assert recovery_mock.await_count == 1
+
+
+def test_sleep_recovery_resume_jitter_respects_env(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    monkeypatch.setenv("KENBIYA_RECOVERY_RESUME_JITTER_MAX", "0")
+    with patch("asyncio.sleep", new_callable=AsyncMock) as sleep_mock:
+        asyncio.run(KenbiyaParserBase._sleep_recovery_resume_jitter("https://www.kenbiya.com/pp1/s/tokyo/n-2/"))
+        sleep_mock.assert_not_awaited()
+
+    monkeypatch.setenv("KENBIYA_RECOVERY_RESUME_JITTER_MAX", "30")
+    with patch("asyncio.sleep", new_callable=AsyncMock) as sleep_mock:
+        asyncio.run(KenbiyaParserBase._sleep_recovery_resume_jitter("https://www.kenbiya.com/pp1/s/tokyo/n-2/"))
+        sleep_mock.assert_awaited_once()
+        delay = sleep_mock.await_args.args[0]
+        assert 5.0 <= delay <= 30.0
 
 
 def test_resolve_detail_proxy_url_isolates_detail_from_list(monkeypatch):
