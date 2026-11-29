@@ -202,3 +202,17 @@ def test_release_kenbiya_pppoe_if_last_process():
     ) as disc_mock:
         assert crawler_main._release_kenbiya_pppoe_if_last_process("kenbiya") is True
         disc_mock.assert_called_once()
+
+
+def test_sync_ip_rotation_invalidates_stale_waf_cookies():
+    KenbiyaParserBase._waf_cookies = {"cf_clearance": "old-ip-cookie"}
+    KenbiyaParserBase._last_seen_ip_rotated_at = 1000.0
+
+    # Same timestamp -> keep cookies
+    assert KenbiyaParserBase._sync_ip_rotation_cookie_invalidation({"ip_rotated_at": 1000.0}) is False
+    assert KenbiyaParserBase._waf_cookies == {"cf_clearance": "old-ip-cookie"}
+
+    # Newer IP rotation timestamp from another process -> clear cookies
+    assert KenbiyaParserBase._sync_ip_rotation_cookie_invalidation({"ip_rotated_at": 2000.0}) is True
+    assert KenbiyaParserBase._waf_cookies == {}
+    assert KenbiyaParserBase._last_seen_ip_rotated_at == 2000.0
