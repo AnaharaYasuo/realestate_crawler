@@ -225,13 +225,26 @@ def disconnect_router_pppoe(
 
 
 def ensure_router_pppoe_disconnected() -> None:
-    """Safely disconnect PPPoE at the end of local crawler execution."""
+    """Safely disconnect both list and detail PPPoE interfaces at the end of local crawler execution."""
     if not os.getenv("GL_ROUTER_PASSWORD"):
         return
-    try:
-        disconnect_router_pppoe()
-    except Exception as e:
-        logger.warning("Optional PPPoE post-flight disconnect encountered non-fatal error: %s", e)
+    interfaces = list(
+        dict.fromkeys(
+            [
+                os.getenv("GL_ROUTER_LIST_INTERFACE", PPPOE_LIST_INTERFACE),
+                os.getenv("GL_ROUTER_DETAIL_INTERFACE", PPPOE_DETAIL_INTERFACE),
+            ]
+        )
+    )
+    for iface in interfaces:
+        try:
+            disconnect_router_pppoe(interface=iface)
+        except Exception as e:
+            logger.warning(
+                "Optional PPPoE post-flight disconnect for %s encountered non-fatal error: %s",
+                iface,
+                e,
+            )
 
 
 def ensure_proxy_pppoe_up(
