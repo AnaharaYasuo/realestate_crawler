@@ -178,3 +178,27 @@ def test_kenbiya_start_base_disables_deferred_dispatch_by_default(monkeypatch):
 
     monkeypatch.setenv("KENBIYA_DEFER_DETAIL_DISPATCH", "true")
     assert start._defer_detail_dispatch_until_list_complete() is True
+
+
+def test_release_kenbiya_pppoe_if_last_process():
+    from unittest.mock import patch
+    import main as crawler_main
+
+    # Non-kenbiya should do nothing
+    with patch("package.utils.router_controller.ensure_router_pppoe_disconnected") as disc_mock:
+        assert crawler_main._release_kenbiya_pppoe_if_last_process("sumifu") is False
+        disc_mock.assert_not_called()
+
+    # Another kenbiya process running -> do not disconnect
+    with patch.object(crawler_main, "_has_other_kenbiya_processes", return_value=True), patch(
+        "package.utils.router_controller.ensure_router_pppoe_disconnected"
+    ) as disc_mock:
+        assert crawler_main._release_kenbiya_pppoe_if_last_process("kenbiya") is False
+        disc_mock.assert_not_called()
+
+    # No other kenbiya process running -> disconnect wan_pppoe
+    with patch.object(crawler_main, "_has_other_kenbiya_processes", return_value=False), patch(
+        "package.utils.router_controller.ensure_router_pppoe_disconnected"
+    ) as disc_mock:
+        assert crawler_main._release_kenbiya_pppoe_if_last_process("kenbiya") is True
+        disc_mock.assert_called_once()
