@@ -580,6 +580,26 @@ def _has_other_kenbiya_processes() -> bool:
     return False
 
 
+def _ensure_kenbiya_proxies_ready(company: str) -> None:
+    """kenbiya 起動前に KENBIYA_LIST_PROXY / KENBIYA_DETAIL_PROXY の疎通を確認し、切断中なら自動再接続する。"""
+    if str(company or "").lower() != "kenbiya":
+        return
+    if not os.getenv("GL_ROUTER_PASSWORD"):
+        return
+    try:
+        from package.utils.router_controller import ensure_proxy_pppoe_up  # noqa: PLC0415
+
+        targets = [
+            (os.getenv("KENBIYA_LIST_PROXY", "").strip(), os.getenv("GL_ROUTER_LIST_INTERFACE", "wan_pp1")),
+            (os.getenv("KENBIYA_DETAIL_PROXY", "").strip(), os.getenv("GL_ROUTER_DETAIL_INTERFACE", "wan_pp2")),
+        ]
+        for proxy_url, interface in targets:
+            if proxy_url:
+                ensure_proxy_pppoe_up(proxy_url, interface)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[KenbiyaPreflight] Failed to verify/reconnect PPPoE proxies: {e}")
+
+
 def _release_kenbiya_pppoe_if_last_process(company: str) -> bool:
     """最後の kenbiya プロセス終了時に wan_pppoe を切断・解放する。"""
     if str(company or "").lower() != "kenbiya":
@@ -732,6 +752,7 @@ if __name__ == "__main__":
                     os._exit(0)
 
                 start_stop_time_watchdog(stop_deadline, _handle_stop_time_reached)
+            _ensure_kenbiya_proxies_ready(company)
             try:
                 # If it's a co-routine function, run it with asyncio
                 if inspect.iscoroutinefunction(func):

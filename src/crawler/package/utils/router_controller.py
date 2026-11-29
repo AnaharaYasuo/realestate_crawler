@@ -225,13 +225,55 @@ def disconnect_router_pppoe(
 
 
 def ensure_router_pppoe_disconnected() -> None:
-    """Safely disconnect PPPoE at the end of local crawler execution."""
+    """Safely disconnect both list and detail PPPoE interfaces at the end of local crawler execution."""
     if not os.getenv("GL_ROUTER_PASSWORD"):
         return
+    interfaces = list(
+        dict.fromkeys(
+            [
+                os.getenv("GL_ROUTER_LIST_INTERFACE", PPPOE_LIST_INTERFACE),
+                os.getenv("GL_ROUTER_DETAIL_INTERFACE", PPPOE_DETAIL_INTERFACE),
+            ]
+        )
+    )
+    for iface in interfaces:
+        try:
+            disconnect_router_pppoe(interface=iface)
+        except Exception as e:
+            logger.warning(
+                "Optional PPPoE post-flight disconnect for %s encountered non-fatal error: %s",
+                iface,
+                e,
+            )
+
+
+def ensure_proxy_pppoe_up(
+    proxy_url: str,
+    interface: str,
+    probe_timeout_sec: float = 5.0,
+) -> bool:
+    """Verify proxy_url is reachable; if not, reconnect the backing PPPoE interface."""
+    if not proxy_url:
+        return True
+    import urllib.request  # noqa: PLC0415
+
     try:
-        disconnect_router_pppoe()
+        proxy = urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+        opener = urllib.request.build_opener(proxy)
+        with opener.open("https://api.ipify.org", timeout=probe_timeout_sec) as resp:
+            ip = resp.read().decode("utf-8", errors="ignore").strip()
+        logger.info("[RouterPreflight] Proxy %s (%s) is reachable (ip=%s)", proxy_url, interface, ip)
+        return True
     except Exception as e:
-        logger.warning("Optional PPPoE post-flight disconnect encountered non-fatal error: %s", e)
+        logger.warning(
+            "[RouterPreflight] Proxy %s (%s) unreachable (%s); reconnecting %s...",
+            proxy_url,
+            interface,
+            e,
+            interface,
+        )
+        res = reconnect_router_pppoe(interface=interface, disconnect_wait_sec=2.0)
+        return bool(res.get("success"))
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")

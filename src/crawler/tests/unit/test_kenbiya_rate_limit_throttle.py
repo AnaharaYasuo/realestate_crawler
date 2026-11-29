@@ -294,3 +294,49 @@ def test_resolve_list_proxy_url_and_pppoe_interface_constants(monkeypatch):
     detail_state = KenbiyaParserBase._get_state_path_for_url("https://www.kenbiya.com/pp1/s/tokyo/re_123/")
     assert list_state != detail_state
     assert detail_state.endswith("_detail.json")
+
+
+def test_ensure_proxy_pppoe_up_reconnects_only_when_unreachable():
+    from unittest.mock import MagicMock, patch
+    from package.utils.router_controller import ensure_proxy_pppoe_up
+
+    mock_resp = MagicMock()
+    mock_resp.__enter__.return_value.read.return_value = b"1.2.3.4"
+    mock_opener = MagicMock()
+    mock_opener.open.return_value = mock_resp
+
+    # Reachable -> should not call reconnect_router_pppoe
+    with patch("urllib.request.build_opener", return_value=mock_opener), patch(
+        "package.utils.router_controller.reconnect_router_pppoe"
+    ) as reconnect_mock:
+        assert ensure_proxy_pppoe_up("http://192.168.8.1:8881", "wan_pp1") is True
+        reconnect_mock.assert_not_called()
+
+    # Unreachable -> should call reconnect_router_pppoe(interface="wan_pp1")
+    mock_opener.open.side_effect = OSError("connection refused")
+    with patch("urllib.request.build_opener", return_value=mock_opener), patch(
+        "package.utils.router_controller.reconnect_router_pppoe",
+        return_value={"success": True},
+    ) as reconnect_mock:
+        assert ensure_proxy_pppoe_up("http://192.168.8.1:8881", "wan_pp1") is True
+        reconnect_mock.assert_called_once_with(interface="wan_pp1", disconnect_wait_sec=2.0)
+
+
+def test_ensure_kenbiya_proxies_ready_checks_configured_proxies(monkeypatch):
+    from unittest.mock import patch
+    import main as crawler_main
+
+    monkeypatch.setenv("GL_ROUTER_PASSWORD", "dummy")
+    monkeypatch.setenv("KENBIYA_LIST_PROXY", "http://192.168.8.1:8882")
+    monkeypatch.setenv("KENBIYA_DETAIL_PROXY", "http://192.168.8.1:8881")
+    monkeypatch.setenv("GL_ROUTER_LIST_INTERFACE", "wan_pp2")
+    monkeypatch.setenv("GL_ROUTER_DETAIL_INTERFACE", "wan_pp1")
+
+    with patch("package.utils.router_controller.ensure_proxy_pppoe_up", return_value=True) as up_mock:
+        crawler_main._ensure_kenbiya_proxies_ready("sumifu")
+        up_mock.assert_not_called()
+
+        crawler_main._ensure_kenbiya_proxies_ready("kenbiya")
+        assert up_mock.call_count == 2
+        up_mock.assert_any_call("http://192.168.8.1:8882", "wan_pp2")
+        up_mock.assert_any_call("http://192.168.8.1:8881", "wan_pp1")
