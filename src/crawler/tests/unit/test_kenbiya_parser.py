@@ -831,11 +831,31 @@ async def test_cffi_session_reuse_and_invalidation(monkeypatch):
 
 
 def test_fire_and_forget_wait_timeout_default_is_12_hours(monkeypatch):
-    """CRAWLER_FIRE_AND_FORGET_WAIT_TIMEOUT のデフォルトが 43200.0 秒（12時間）であることを検証"""
+    """CRAWLER_FIRE_AND_FORGET_WAIT_TIMEOUT のデフォルトが 86400.0 秒（24時間）であることを検証"""
     from package.api import api as api_mod
 
     monkeypatch.delenv("CRAWLER_FIRE_AND_FORGET_WAIT_TIMEOUT", raising=False)
-    assert api_mod._get_fire_and_forget_wait_timeout() == 43200.0
+    assert api_mod._get_fire_and_forget_wait_timeout() == 86400.0
+
+
+@pytest.mark.asyncio
+async def test_save_with_db_recovery_retries_after_proxysql_reconnect():
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from django.db import OperationalError
+    from package.api.kenbiya import ParseKenbiyaMansionDetailFuncAsync
+
+    proc = ParseKenbiyaMansionDetailFuncAsync.__new__(ParseKenbiyaMansionDetailFuncAsync)
+    item = MagicMock(pageUrl="https://www.kenbiya.com/pp1/s/tokyo/re_1/")
+    save_mock = AsyncMock(
+        side_effect=[OperationalError(2002, "Can't connect to server on '127.0.0.1' (10061)"), None]
+    )
+    proc._save_property_and_price_history = save_mock
+
+    with patch("package.api.differential._recover_db_connection", return_value=True) as recover_mock:
+        await proc._save_with_db_recovery(item)
+
+    assert save_mock.await_count == 2
+    recover_mock.assert_called_once()
 
 
 @pytest.mark.asyncio

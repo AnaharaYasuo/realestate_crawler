@@ -710,6 +710,18 @@ class TestIssue1421ColdBootAndWorkerPool:
         assert spawn_mock.call_count == 2
         second_proc.terminate.assert_called_once()
 
+    def test_exit_keeps_iap_tunnel_alive_when_other_crawlers_active(self):
+        fake_proc = MagicMock()
+        fake_proc.poll.return_value = None
+        ctx = ttl_recrawl.LocalProdInfraContext(stop_if_idle_on_exit=False, enable_tunnel_watchdog=False)
+        ctx.started_tunnel = True
+        ctx._tunnel_proc = fake_proc
+
+        with patch.object(ctx, "_has_other_active_crawler_processes", return_value=True):
+            ctx.__exit__(None, None, None)
+
+        fake_proc.terminate.assert_not_called()
+
     @pytest.mark.asyncio
     async def test_crawl_ttl_expired_targets_async_uses_bounded_worker_pool_and_shared_session(self):
         import asyncio
