@@ -79,6 +79,9 @@
 ## Issue #1927: PPPoE ローテーション待機中の fire-and-forget 300秒ドレインタイムアウト抑止
 - `src/crawler/package/api/api.py`: `_is_kenbiya_pppoe_rotation_active()` を追加し、`_is_wait_timeout_exceeded()` にて一覧または詳細の PPPoE ローテーション（600秒待機等）が進行中である間は `drain_timeout`（300秒無進捗）による誤検知キャンセルを抑止する。
 
+## Issue #1930: PPPoE ローテーション中の `curl: (28)` タイムアウトへのプロキシ再試行猶予拡張
+- `src/crawler/package/parser/kenbiyaParser.py`: `_handle_transport_error()` のプロキシ一時エラー判定に `curl: (28)`（`tinyproxy` 経由での PPPoE 再接続中ハング・15秒タイムアウト）を追加し、3回連続タイムアウトで即 `ServerDownException` 終了するのを防止する。
+
 ## Issue #1915: IP ローテーション後の `curl_cffi` セッション再生成・最終試行の冗長ローテーション抑止・復帰ジッター分散
 - `src/crawler/package/parser/kenbiyaParser.py`:
   - `_sync_ip_rotation_cookie_invalidation()` で `_waf_cookies = {}` の直接代入ではなく `cls._invalidate_waf_cookies()` を呼び出し、`_waf_cookie_version` を確実にインクリメントして `_get_or_create_cffi_session()` に旧 `curl_cffi` セッションを破棄・再生成させる。
