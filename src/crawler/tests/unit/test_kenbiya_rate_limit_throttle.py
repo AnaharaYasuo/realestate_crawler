@@ -282,8 +282,8 @@ def test_resolve_detail_proxy_url_isolates_detail_from_list(monkeypatch):
 def test_resolve_list_proxy_url_and_pppoe_interface_constants(monkeypatch):
     from package.utils.router_controller import PPPOE_DETAIL_INTERFACE, PPPOE_LIST_INTERFACE
 
-    assert PPPOE_LIST_INTERFACE == "wan_pp1"
-    assert PPPOE_DETAIL_INTERFACE == "wan_pp2"
+    assert PPPOE_LIST_INTERFACE == "wan_pp2"
+    assert PPPOE_DETAIL_INTERFACE == "wan_pp1"
 
     monkeypatch.setenv("KENBIYA_LIST_PROXY", "http://192.168.8.1:8881")
     assert KenbiyaParserBase._resolve_list_proxy_url("https://www.kenbiya.com/pp1/s/tokyo/n-2/") == "http://192.168.8.1:8881"
@@ -383,3 +383,32 @@ def test_is_wait_timeout_exceeded_suppresses_drain_timeout_during_pppoe_rotation
 
     with patch.object(crawler_api, "_is_kenbiya_pppoe_rotation_active", return_value=False):
         assert crawler_api._is_wait_timeout_exceeded(100.0, 350.0, 43200.0, 300.0) is True
+
+
+def test_kenbiya_config_centralized_defaults_and_resolvers(monkeypatch):
+    from package.utils import kenbiya_config as kc
+
+    for key in (
+        "GL_ROUTER_LIST_INTERFACE",
+        "GL_ROUTER_DETAIL_INTERFACE",
+        "KENBIYA_LIST_PROXY",
+        "KENBIYA_DETAIL_PROXY",
+        "KENBIYA_LIST_PPPOE_ROTATE_WAIT_SEC",
+        "KENBIYA_DETAIL_PPPOE_ROTATE_WAIT_SEC",
+        "KENBIYA_PPPOE_ROTATE_WAIT_SEC",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    assert kc.get_list_pppoe_interface() == "wan_pp2"
+    assert kc.get_detail_pppoe_interface() == "wan_pp1"
+    assert kc.get_all_pppoe_interfaces() == ["wan_pp2", "wan_pp1"]
+    assert kc.is_kenbiya_detail_url("https://www.kenbiya.com/pp1/s/tokyo/re_12345/") is True
+    assert kc.is_kenbiya_detail_url("https://www.kenbiya.com/pp1/s/tokyo/n-2/") is False
+    assert kc.resolve_pppoe_rotate_wait_sec("https://www.kenbiya.com/pp1/s/tokyo/n-2/") == 600.0
+
+    monkeypatch.setenv("KENBIYA_LIST_PROXY", "http://192.168.8.1:8882")
+    monkeypatch.setenv("KENBIYA_DETAIL_PROXY", "http://192.168.8.1:8881")
+    assert kc.get_proxy_interface_pairs() == [
+        ("http://192.168.8.1:8882", "wan_pp2"),
+        ("http://192.168.8.1:8881", "wan_pp1"),
+    ]

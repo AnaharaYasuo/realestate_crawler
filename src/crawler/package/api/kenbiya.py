@@ -31,21 +31,23 @@ from package.parser.kenbiyaParser import (
     KenbiyaParserBase,
     KenbiyaTochiParser,
 )
-
-DETAIL_PARALLEL_LIMIT = int(os.getenv("KENBIYA_DETAIL_PARALLEL_LIMIT", "5"))
-MIDDLE_PARALLEL_LIMIT = 1
-COOLDOWN_WORK_SECONDS = float(os.getenv("KENBIYA_COOLDOWN_WORK_SECONDS", "0"))
-COOLDOWN_REST_SECONDS = float(
-    os.getenv(
-        "KENBIYA_COOLDOWN_REST_SECONDS",
-        str(int(DEFAULT_KENBIYA_PPPOE_WAIT_SECONDS)),
-    )
+from package.utils.kenbiya_config import (
+    env_float,
+    get_kenbiya_detail_parallel_limit,
+    get_router_host,
+    get_router_password,
+    is_defer_detail_dispatch_enabled,
 )
+
+DETAIL_PARALLEL_LIMIT = get_kenbiya_detail_parallel_limit()
+MIDDLE_PARALLEL_LIMIT = 1
+COOLDOWN_WORK_SECONDS = env_float("KENBIYA_COOLDOWN_WORK_SECONDS", 0.0)
+COOLDOWN_REST_SECONDS = env_float("KENBIYA_COOLDOWN_REST_SECONDS", DEFAULT_KENBIYA_PPPOE_WAIT_SECONDS)
 
 
 def _run_router_ssh(remote_cmd: str) -> str:
-    host = os.getenv("GL_ROUTER_HOST", "").strip()
-    pwd = os.getenv("GL_ROUTER_PASSWORD", "").strip()
+    host = get_router_host()
+    pwd = get_router_password()
     if not host or not pwd:
         return ""
     suffix = ".bat" if os.name == "nt" else ".sh"
@@ -293,7 +295,7 @@ class _KenbiyaStartBase(ParseMiddlePageAsyncBase):
     """健美家一覧巡回基底クラス: 既定で一覧巡回と詳細取得を並行パイプライン実行する（KENBIYA_DEFER_DETAIL_DISPATCH=true で2フェーズ化可）。"""
 
     def _defer_detail_dispatch_until_list_complete(self) -> bool:
-        return os.getenv("KENBIYA_DEFER_DETAIL_DISPATCH", "false").lower() in ("true", "1", "yes")
+        return is_defer_detail_dispatch_enabled()
 
 
 # Mansion (/pp1/)
