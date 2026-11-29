@@ -1040,13 +1040,20 @@ class KenbiyaParserBase(ParserBase):
         err_lower = str(e).lower()
         is_proxy_err = any(tok in err_lower for tok in ("proxy", "curl: (7)", "curl: (28)"))
         if is_proxy_err:
-            rot_rem = self.get_active_rotation_remaining_seconds()
-            wait_sec = max(10.0, rot_rem + 5.0) if rot_rem > 0 else 10.0
+            rot_rem = self.get_active_rotation_remaining_seconds(url)
             self.consecutive_timeouts = getattr(self, "consecutive_timeouts", 0) + 1
             if self.consecutive_timeouts >= max_timeouts + 3:
                 raise ServerDownException(
                     f"Kenbiya proxy unresponsive after {self.consecutive_timeouts} consecutive errors: {e}"
                 )
+            if self.consecutive_timeouts >= 2 and rot_rem <= 0:
+                logging.warning(
+                    f"[KenbiyaProxyRetry] Consecutive proxy/timeout error ({url}, "
+                    f"attempt {self.consecutive_timeouts}/{max_timeouts + 3}); triggering PPPoE IP rotation: {e}"
+                )
+                if await self._handle_503_with_pppoe_recovery(url):
+                    return
+            wait_sec = max(10.0, rot_rem + 5.0) if rot_rem > 0 else 10.0
             logging.warning(
                 f"[KenbiyaProxyRetry] Transient proxy error ({url}); sleeping {wait_sec:.1f}s "
                 f"(attempt {self.consecutive_timeouts}/{max_timeouts + 3}): {e}"
@@ -1080,7 +1087,7 @@ class KenbiyaParserBase(ParserBase):
             and os.getenv("KENBIYA_USE_CURL_CFFI", "true").lower() in ("true", "1")
             and importlib.util.find_spec("curl_cffi") is not None
         )
-        max_attempts = max_timeouts + int(use_curl_cffi)
+        max_attempts = max_timeouts + (3 * int(use_curl_cffi))
         for attempt in range(max_attempts):
             headers["User-Agent"] = self._get_next_user_agent()
             await self._throttle_before_request(url)
