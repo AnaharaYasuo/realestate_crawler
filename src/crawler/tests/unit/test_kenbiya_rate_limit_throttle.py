@@ -288,3 +288,9 @@ def test_resolve_list_proxy_url_and_pppoe_interface_constants(monkeypatch):
     monkeypatch.setenv("KENBIYA_LIST_PROXY", "http://192.168.8.1:8881")
     assert KenbiyaParserBase._resolve_list_proxy_url("https://www.kenbiya.com/pp1/s/tokyo/n-2/") == "http://192.168.8.1:8881"
     assert KenbiyaParserBase._resolve_list_proxy_url("https://www.kenbiya.com/pp1/s/tokyo/re_123/") is None
+
+    monkeypatch.setenv("KENBIYA_DETAIL_PROXY", "http://192.168.8.1:8882")
+    list_state = KenbiyaParserBase._get_state_path_for_url("https://www.kenbiya.com/pp1/s/tokyo/n-2/")
+    detail_state = KenbiyaParserBase._get_state_path_for_url("https://www.kenbiya.com/pp1/s/tokyo/re_123/")
+    assert list_state != detail_state
+    assert detail_state.endswith("_detail.json")

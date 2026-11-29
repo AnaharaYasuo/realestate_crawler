@@ -256,11 +256,21 @@ class KenbiyaParserBase(ParserBase):
             logging.debug(f"Failed to write Kenbiya shared rate-limit state: {e}")
 
     @classmethod
-    def get_active_rotation_remaining_seconds(cls) -> float:
+    def _get_state_path_for_url(cls, url: str = "") -> str:
+        """詳細専用プロキシ有効時の詳細URLには独立した共有状態ファイルを返す。"""
+        base_path = cls._get_rate_limit_state_path()
+        if cls._resolve_detail_proxy_url(url):
+            if base_path.endswith(".json"):
+                return base_path[:-5] + "_detail.json"
+            return f"{base_path}_detail"
+        return base_path
+
+    @classmethod
+    def get_active_rotation_remaining_seconds(cls, url: str = "") -> float:
         """共有状態ファイル上のPPPoEローテーション残り秒数を返す（未実行・無効時は0.0）"""
         if not cls._is_cross_process_coordination_enabled():
             return 0.0
-        state_path = cls._get_rate_limit_state_path()
+        state_path = cls._get_state_path_for_url(url)
         state = cls._read_shared_state(state_path)
         remaining = state.get("rotating_until", 0.0) - time.time()
         return remaining if remaining > 0.0 else 0.0
@@ -414,7 +424,7 @@ class KenbiyaParserBase(ParserBase):
             )
         except ValueError:
             wait_sec = DEFAULT_KENBIYA_PPPOE_WAIT_SECONDS
-        state_path = cls._get_rate_limit_state_path()
+        state_path = cls._get_state_path_for_url(url)
         lock_path = f"{state_path}.lock"
         should_rotate = False
         sleep_duration = 0.0
@@ -437,10 +447,10 @@ class KenbiyaParserBase(ParserBase):
         elif sleep_duration > 0:
             while sleep_duration > 0:
                 logging.info(
-                    f"[Kenbiya503Recovery] Another process is rotating wan_pppoe; sleeping {sleep_duration:.1f}s before resuming ({url})"
+                    f"[Kenbiya503Recovery] Another process is rotating PPPoE; sleeping {sleep_duration:.1f}s before resuming ({url})"
                 )
                 await asyncio.sleep(sleep_duration)
-                sleep_duration = cls.get_active_rotation_remaining_seconds()
+                sleep_duration = cls.get_active_rotation_remaining_seconds(url)
             await cls._sleep_recovery_resume_jitter(url)
         return True
 
@@ -589,7 +599,7 @@ class KenbiyaParserBase(ParserBase):
         jitter = random.uniform(1.5, 2.5)
 
         if cls._is_cross_process_coordination_enabled():
-            state_path = cls._get_rate_limit_state_path()
+            state_path = cls._get_state_path_for_url(url)
             lock_path = f"{state_path}.lock"
             with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
                 state = cls._read_shared_state(state_path)

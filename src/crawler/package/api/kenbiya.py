@@ -81,28 +81,31 @@ def _run_router_ssh(remote_cmd: str) -> str:
             pass
 
 
-def disconnect_wan_pppoe() -> str:
-    """ルーター上のリスト用 PPPoE インターフェース（既定: wan_pp1）を切断する共通ヘルパー"""
+def disconnect_wan_pppoe(interface: str | None = None) -> str:
+    """ルーター上の指定 PPPoE インターフェース（既定: wan_pp1）を切断する共通ヘルパー"""
     from package.utils.router_controller import PPPOE_LIST_INTERFACE
 
-    return _run_router_ssh(f"ifdown {PPPOE_LIST_INTERFACE}")
+    iface = interface or PPPOE_LIST_INTERFACE
+    return _run_router_ssh(f"ifdown {iface}")
 
 
-def reconnect_wan_pppoe() -> str:
-    """ルーター上のリスト用 PPPoE インターフェース（既定: wan_pp1）を再接続し、ルーティングをリロードする共通ヘルパー"""
+def reconnect_wan_pppoe(interface: str | None = None) -> str:
+    """ルーター上の指定 PPPoE インターフェース（既定: wan_pp1）を再接続し、ルーティングをリロードする共通ヘルパー"""
     from package.utils.router_controller import PPPOE_LIST_INTERFACE
 
-    return _run_router_ssh(f"ifup {PPPOE_LIST_INTERFACE}; sleep 5; /etc/init.d/vpn-policy-routing reload")
+    iface = interface or PPPOE_LIST_INTERFACE
+    return _run_router_ssh(f"ifup {iface}; sleep 5; /etc/init.d/vpn-policy-routing reload")
 
 
-def _get_wan_pppoe_ip() -> str | None:
-    """ルーター上のリスト用 PPPoE インターフェース（既定: wan_pp1）の現在のIPv4アドレスを取得する"""
+def _get_wan_pppoe_ip(interface: str | None = None) -> str | None:
+    """ルーター上の指定 PPPoE インターフェース（既定: wan_pp1）の現在のIPv4アドレスを取得する"""
     from package.utils.router_controller import PPPOE_LIST_INTERFACE
 
+    iface = interface or PPPOE_LIST_INTERFACE
     cmd = (
-        f"ubus call network.interface.{PPPOE_LIST_INTERFACE} status 2>/dev/null "
+        f"ubus call network.interface.{iface} status 2>/dev/null "
         "| jsonfilter -e '@[\"ipv4-address\"][0].address' 2>/dev/null "
-        f"|| ip -4 -o addr show dev pppoe-{PPPOE_LIST_INTERFACE} 2>/dev/null | awk '{{print $4}}' | cut -d/ -f1"
+        f"|| ip -4 -o addr show dev pppoe-{iface} 2>/dev/null | awk '{{print $4}}' | cut -d/ -f1"
     )
     out = _run_router_ssh(cmd)
     if not out:
