@@ -361,12 +361,13 @@ def test_handle_transport_error_applies_grace_period_for_proxy_errors():
     parser = KenbiyaMansionParser.__new__(KenbiyaMansionParser)
     parser.consecutive_timeouts = 0
     proxy_exc = OSError("curl: (7) Failed to connect to www.kenbiya.com:443 over proxy 192.168.8.1")
+    timeout_exc = OSError("curl: (28) Operation timed out after 15003 milliseconds with 0 bytes received")
 
     with patch.object(KenbiyaMansionParser, "get_active_rotation_remaining_seconds", return_value=0.0), patch(
         "asyncio.sleep", new_callable=AsyncMock
     ) as sleep_mock:
-        for _ in range(3):
-            asyncio.run(parser._handle_transport_error(proxy_exc, "https://www.kenbiya.com/pp1/s/tokyo/n-2/", 3))
+        for exc in (proxy_exc, timeout_exc, timeout_exc):
+            asyncio.run(parser._handle_transport_error(exc, "https://www.kenbiya.com/pp1/s/tokyo/n-2/", 3))
         assert parser.consecutive_timeouts == 3
         assert sleep_mock.await_count == 3
         assert sleep_mock.await_args.args[0] == 10.0
