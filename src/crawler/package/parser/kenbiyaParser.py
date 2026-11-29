@@ -389,6 +389,8 @@ class KenbiyaParserBase(ParserBase):
                 state["last_request_time"] = now_wall
                 state["cooldown_window_start"] = now_wall
                 state["request_timestamps"] = []
+                state["ip_rotated_at"] = now_wall
+                KenbiyaParserBase._last_seen_ip_rotated_at = now_wall
                 cls._write_shared_state(state_path, state)
 
     @classmethod
@@ -556,6 +558,16 @@ class KenbiyaParserBase(ParserBase):
         return default_val
 
     @classmethod
+    def _sync_ip_rotation_cookie_invalidation(cls, state: dict[str, Any]) -> bool:
+        rotated_at = float(state.get("ip_rotated_at") or 0.0)
+        last_seen = float(getattr(KenbiyaParserBase, "_last_seen_ip_rotated_at", 0.0))
+        if rotated_at > last_seen:
+            KenbiyaParserBase._waf_cookies = {}
+            KenbiyaParserBase._last_seen_ip_rotated_at = rotated_at
+            return True
+        return False
+
+    @classmethod
     async def _throttle_before_request(cls, url: str = "") -> None:
         """リクエスト送信間隔を全プロセス共通のファイルロックで担保し、503サーキットブレーカーを共有する"""
         if os.getenv("KENBIYA_THROTTLE_DISABLED", "false").lower() in ("true", "1"):
@@ -568,6 +580,7 @@ class KenbiyaParserBase(ParserBase):
             lock_path = f"{state_path}.lock"
             with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
                 state = cls._read_shared_state(state_path)
+                cls._sync_ip_rotation_cookie_invalidation(state)
                 sleep_duration = cls._compute_shared_throttle_delay(
                     state, time.time(), min_interval, jitter
                 )
