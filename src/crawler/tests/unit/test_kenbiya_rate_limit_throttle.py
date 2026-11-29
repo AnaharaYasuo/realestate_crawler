@@ -340,3 +340,33 @@ def test_ensure_kenbiya_proxies_ready_checks_configured_proxies(monkeypatch):
         assert up_mock.call_count == 2
         up_mock.assert_any_call("http://192.168.8.1:8882", "wan_pp2")
         up_mock.assert_any_call("http://192.168.8.1:8881", "wan_pp1")
+
+
+def test_resolve_pppoe_rotate_wait_sec_splits_list_and_detail(monkeypatch):
+    monkeypatch.setenv("KENBIYA_LIST_PPPOE_ROTATE_WAIT_SEC", "15")
+    monkeypatch.setenv("KENBIYA_DETAIL_PPPOE_ROTATE_WAIT_SEC", "600")
+    assert KenbiyaParserBase._resolve_pppoe_rotate_wait_sec("https://www.kenbiya.com/pp1/s/tokyo/n-2/") == 15.0
+    assert KenbiyaParserBase._resolve_pppoe_rotate_wait_sec("https://www.kenbiya.com/pp1/s/tokyo/re_123/") == 600.0
+
+    monkeypatch.delenv("KENBIYA_LIST_PPPOE_ROTATE_WAIT_SEC", raising=False)
+    monkeypatch.setenv("KENBIYA_PPPOE_ROTATE_WAIT_SEC", "120")
+    assert KenbiyaParserBase._resolve_pppoe_rotate_wait_sec("https://www.kenbiya.com/pp1/s/tokyo/n-2/") == 120.0
+
+
+def test_handle_transport_error_applies_grace_period_for_proxy_errors():
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+    from package.parser.kenbiyaParser import KenbiyaMansionParser
+
+    parser = KenbiyaMansionParser.__new__(KenbiyaMansionParser)
+    parser.consecutive_timeouts = 0
+    proxy_exc = OSError("curl: (7) Failed to connect to www.kenbiya.com:443 over proxy 192.168.8.1")
+
+    with patch.object(KenbiyaMansionParser, "get_active_rotation_remaining_seconds", return_value=0.0), patch(
+        "asyncio.sleep", new_callable=AsyncMock
+    ) as sleep_mock:
+        for _ in range(3):
+            asyncio.run(parser._handle_transport_error(proxy_exc, "https://www.kenbiya.com/pp1/s/tokyo/n-2/", 3))
+        assert parser.consecutive_timeouts == 3
+        assert sleep_mock.await_count == 3
+        assert sleep_mock.await_args.args[0] == 10.0
