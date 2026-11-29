@@ -53,3 +53,6 @@
 - 2026-11-28 本番稼働ログ分析により、健美家 WAF の 503 制限は一覧ページ（約 10 分ごとに発火）に集中しており、詳細ページ（`/re_`）は 4.5 時間以上連続アクセスしても 503 ゼロであることが確認された。
 - `src/crawler/package/parser/kenbiyaParser.py`: `_resolve_min_interval(url)` を導入し、一覧ページには `KENBIYA_LIST_MIN_INTERVAL`（既定 `6.0` 秒）、詳細ページ（`/re_` を含む URL）には `KENBIYA_DETAIL_MIN_INTERVAL`（既定 `0.8` 秒・控えめな緩和）を適用する。いずれも未設定かつ `KENBIYA_MIN_INTERVAL` が明示設定されている場合は `KENBIYA_MIN_INTERVAL` へフォールバックする。
 - `src/crawler/package/api/kenbiya.py`: `_KenbiyaStartBase._defer_detail_dispatch_until_list_complete()` は環境変数 `KENBIYA_DEFER_DETAIL_DISPATCH`（既定 `false`）で制御し、デフォルトで一覧巡回と詳細取得を並行パイプライン実行する。
+
+## Issue #1902: 健美家最終プロセス終了時の `wan_pppoe` 自動切断・解放
+- `src/crawler/main.py`: `_release_kenbiya_pppoe_if_last_process(company)` を実装し、`company == "kenbiya"` のクロール終了時（正常終了・例外終了・停止時刻カットオフのすべて）に他の `kenbiya` クローラープロセスが稼働していない場合のみ `ensure_router_pppoe_disconnected()` を呼び出して `wan_pppoe` を切断・解放する。これにより次回開始時の無駄な待機なしにフレッシュな IP で開始できる。
