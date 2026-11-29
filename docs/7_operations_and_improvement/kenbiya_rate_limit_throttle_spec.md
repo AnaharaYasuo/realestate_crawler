@@ -67,6 +67,10 @@
 - `src/crawler/package/utils/router_controller.py`: `PPPOE_LIST_INTERFACE`（既定 `"wan_pp1"`）および `PPPOE_DETAIL_INTERFACE`（既定 `"wan_pp2"`）を定数化し、`router_controller.py` / `kenbiya.py` のハードコード `"wan_pppoe"` を置換する。
 - `src/crawler/package/parser/kenbiyaParser.py`: `_resolve_list_proxy_url(url)` を追加し、`KENBIYA_LIST_PROXY`（例: `http://192.168.8.1:8881`）で一覧ページも明示的にプロキシ経由（`wan_pp1`）へルーティングする。さらに `_get_state_path_for_url(url)` により詳細ページ（`KENBIYA_DETAIL_PROXY` 有効時）は独立した共有状態ファイル（`*_detail.json`）および `wan_pp2` を使用し、一覧（`wan_pp1`）と詳細（`wan_pp2`）の 503 リトライ・IP ローテーションを完全に独立させる。
 
+## Issue #1921: 起動前 PPPoE プロキシ疎通自動復旧 ＆ WAF ウォームアップタイムアウト緩和 ＆ スロットル復帰時再同期
+- `src/crawler/package/utils/router_controller.py` / `src/crawler/main.py`: `ensure_proxy_pppoe_up(proxy_url, interface)` および `_ensure_kenbiya_proxies_ready(company)` を追加し、`kenbiya` 起動時に `KENBIYA_LIST_PROXY` / `KENBIYA_DETAIL_PROXY` が設定されている場合は事前疎通チェックを行い、前回終了時の切断等で不通になっていれば自動で該当 PPPoE インターフェースを再接続（`reconnect_router_pppoe`）する。
+- `src/crawler/package/parser/kenbiyaParser.py`: `_warmup_waf_cookies()` の `page.goto` を `wait_until="domcontentloaded", timeout=30000` に変更し、並列起動時の広告待ちタイムアウトによる Cookie 未取得を防止する。また `_throttle_before_request()` が他プロセスのローテーション完了待ちから復帰した際にも `_sync_ip_rotation_cookie_invalidation()` の再同期と `_sleep_recovery_resume_jitter()` を適用する。
+
 ## Issue #1915: IP ローテーション後の `curl_cffi` セッション再生成・最終試行の冗長ローテーション抑止・復帰ジッター分散
 - `src/crawler/package/parser/kenbiyaParser.py`:
   - `_sync_ip_rotation_cookie_invalidation()` で `_waf_cookies = {}` の直接代入ではなく `cls._invalidate_waf_cookies()` を呼び出し、`_waf_cookie_version` を確実にインクリメントして `_get_or_create_cffi_session()` に旧 `curl_cffi` セッションを破棄・再生成させる。

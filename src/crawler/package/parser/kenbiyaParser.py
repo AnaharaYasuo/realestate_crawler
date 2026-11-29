@@ -601,15 +601,22 @@ class KenbiyaParserBase(ParserBase):
         if cls._is_cross_process_coordination_enabled():
             state_path = cls._get_state_path_for_url(url)
             lock_path = f"{state_path}.lock"
+            waited_for_rotation = False
             with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
+                now_wall = time.time()
                 state = cls._read_shared_state(state_path)
                 cls._sync_ip_rotation_cookie_invalidation(state)
+                waited_for_rotation = float(state.get("rotating_until") or 0.0) > now_wall
                 sleep_duration = cls._compute_shared_throttle_delay(
-                    state, time.time(), min_interval, jitter
+                    state, now_wall, min_interval, jitter
                 )
                 cls._write_shared_state(state_path, state)
             if sleep_duration > 0:
                 await asyncio.sleep(sleep_duration)
+            if waited_for_rotation:
+                with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
+                    cls._sync_ip_rotation_cookie_invalidation(cls._read_shared_state(state_path))
+                await cls._sleep_recovery_resume_jitter(url)
             return
 
         with KenbiyaParserBase._request_lock:
@@ -762,7 +769,11 @@ class KenbiyaParserBase(ParserBase):
                     await page.add_init_script(
                         "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
                     )
-                    await page.goto(KENBIYA_HOME_URL, timeout=15000)
+                    await page.goto(
+                        KENBIYA_HOME_URL,
+                        wait_until="domcontentloaded",
+                        timeout=30000,
+                    )
                     ua = await page.evaluate("navigator.userAgent")
                     cookies = {c["name"]: c["value"] for c in await context.cookies()}
                     if cookies:
