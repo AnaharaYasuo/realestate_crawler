@@ -1016,7 +1016,7 @@ class KenbiyaParserBase(ParserBase):
             and os.getenv("KENBIYA_USE_CURL_CFFI", "true").lower() in ("true", "1")
             and importlib.util.find_spec("curl_cffi") is not None
         )
-        max_attempts = max_timeouts + 1
+        max_attempts = max_timeouts + 1 if use_curl_cffi else max_timeouts
         for attempt in range(max_attempts):
             headers["User-Agent"] = self._get_next_user_agent()
             await self._throttle_before_request(url)
