@@ -584,16 +584,17 @@ def _ensure_kenbiya_proxies_ready(company: str) -> None:
     """kenbiya 起動前に KENBIYA_LIST_PROXY / KENBIYA_DETAIL_PROXY の疎通を確認し、切断中なら自動再接続する。"""
     if str(company or "").lower() != "kenbiya":
         return
-    if not os.getenv("GL_ROUTER_PASSWORD"):
+    from package.utils.kenbiya_config import (  # noqa: PLC0415
+        get_proxy_interface_pairs,
+        get_router_password,
+    )
+
+    if not get_router_password():
         return
     try:
         from package.utils.router_controller import ensure_proxy_pppoe_up  # noqa: PLC0415
 
-        targets = [
-            (os.getenv("KENBIYA_LIST_PROXY", "").strip(), os.getenv("GL_ROUTER_LIST_INTERFACE", "wan_pp1")),
-            (os.getenv("KENBIYA_DETAIL_PROXY", "").strip(), os.getenv("GL_ROUTER_DETAIL_INTERFACE", "wan_pp2")),
-        ]
-        for proxy_url, interface in targets:
+        for proxy_url, interface in get_proxy_interface_pairs():
             if proxy_url:
                 ensure_proxy_pppoe_up(proxy_url, interface)
     except Exception as e:  # noqa: BLE001
