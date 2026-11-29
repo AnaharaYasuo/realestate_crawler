@@ -842,10 +842,38 @@ class KenbiyaParserBase(ParserBase):
         self._cffi_session_version = self._waf_cookie_version
         return session
 
+    @staticmethod
+    def _resolve_detail_proxy_url(url: str) -> str | None:
+        """詳細ページ(/re_)用の専用プロキシ(2本目PPPoE等)が設定されていれば返す。"""
+        if "/re_" not in (url or ""):
+            return None
+        proxy = (os.getenv("KENBIYA_DETAIL_PROXY") or "").strip()
+        return proxy or None
+
+    async def _get_or_create_detail_cffi_session(self, impersonate: str) -> Any:
+        """詳細ページ専用の独立 curl_cffi セッション（一覧用 Cookie と完全分離）を返す。"""
+        from curl_cffi.requests import AsyncSession
+
+        current_loop = asyncio.get_running_loop()
+        existing = getattr(self, "_detail_cffi_session", None)
+        if existing is not None and getattr(self, "_detail_cffi_session_loop", None) is current_loop:
+            return existing
+        if existing is not None:
+            try:
+                await existing.close()
+            except Exception as close_exc:
+                logging.debug(f"Failed to close previous detail curl_cffi session: {close_exc}")
+        session = AsyncSession(impersonate=impersonate)
+        self._detail_cffi_session = session
+        self._detail_cffi_session_loop = current_loop
+        return session
+
     async def _get_with_curl_cffi(
         self, url: str, headers: dict[str, str], proxy_url: str | None
     ) -> tuple[int, bytes]:
-        await self._warmup_waf_cookies()
+        detail_proxy = self._resolve_detail_proxy_url(url)
+        if not detail_proxy:
+            await self._warmup_waf_cookies()
         if KenbiyaParserBase._session_impersonate is None:
             KenbiyaParserBase._session_impersonate = os.getenv(
                 "KENBIYA_IMPERSONATE"
@@ -861,15 +889,20 @@ class KenbiyaParserBase(ParserBase):
         req_headers.setdefault("Referer", random.choice(self._REFERERS))
         req_headers.setdefault("DNT", "1")
         req_headers.setdefault("Upgrade-Insecure-Requests", "1")
-        if self._waf_user_agent:
+        if not detail_proxy and self._waf_user_agent:
             req_headers["User-Agent"] = self._waf_user_agent
-        cffi_session = await self._get_or_create_cffi_session(impersonate)
+        cffi_session = (
+            await self._get_or_create_detail_cffi_session(impersonate)
+            if detail_proxy
+            else await self._get_or_create_cffi_session(impersonate)
+        )
+        effective_proxy = detail_proxy or proxy_url
         req_kwargs: dict[str, Any] = {
             "headers": req_headers,
             "timeout": 15,
         }
-        if proxy_url:
-            req_kwargs["proxy"] = proxy_url
+        if effective_proxy:
+            req_kwargs["proxy"] = effective_proxy
         resp = await cffi_session.get(url, **req_kwargs)
         return resp.status_code, resp.content
 
