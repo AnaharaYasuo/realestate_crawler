@@ -425,3 +425,49 @@ def test_kenbiya_config_centralized_defaults_and_resolvers(monkeypatch):
         ("http://192.168.8.1:8882", "wan_pp2"),
         ("http://192.168.8.1:8881", "wan_pp1"),
     ]
+
+
+def test_rotate_pppoe_ip_uses_url_specific_interface(monkeypatch, tmp_path):
+    """詳細URLの503ローテーションでは詳細IF(wan_pp1)、一覧URLでは一覧IF(wan_pp2)が操作されることを検証"""
+    from unittest.mock import MagicMock, patch
+    from package.parser.kenbiyaParser import KenbiyaMansionParser
+
+    monkeypatch.setenv("KENBIYA_LIST_PROXY", "http://192.168.8.1:8882")
+    monkeypatch.setenv("KENBIYA_DETAIL_PROXY", "http://192.168.8.1:8881")
+    monkeypatch.delenv("GL_ROUTER_LIST_INTERFACE", raising=False)
+    monkeypatch.delenv("GL_ROUTER_DETAIL_INTERFACE", raising=False)
+
+    state_file = str(tmp_path / "kenbiya_state.json")
+    lock_file = f"{state_file}.lock"
+
+    disconnect_mock = MagicMock()
+    reconnect_mock = MagicMock()
+    ip_mock = MagicMock(side_effect=["1.1.1.1", "2.2.2.2", "3.3.3.3", "4.4.4.4"])
+    tunnel_mock = MagicMock()
+
+    with patch("package.api.kenbiya.disconnect_wan_pppoe", disconnect_mock), patch(
+        "package.api.kenbiya.reconnect_wan_pppoe", reconnect_mock
+    ), patch("package.api.kenbiya._get_wan_pppoe_ip", ip_mock), patch(
+        "package.api.kenbiya._ensure_proxysql_tunnel_ready", tunnel_mock
+    ):
+        asyncio.run(
+            KenbiyaMansionParser._rotate_pppoe_ip(
+                "https://www.kenbiya.com/pp8/s/tokyo/adachi-ku/re_4868618t1b/",
+                0.0,
+                state_file,
+                lock_file,
+            )
+        )
+        disconnect_mock.assert_called_with(interface="wan_pp1")
+        reconnect_mock.assert_called_with(interface="wan_pp1")
+
+        asyncio.run(
+            KenbiyaMansionParser._rotate_pppoe_ip(
+                "https://www.kenbiya.com/pp1/s/tokyo/n-101/",
+                0.0,
+                state_file,
+                lock_file,
+            )
+        )
+        disconnect_mock.assert_called_with(interface="wan_pp2")
+        reconnect_mock.assert_called_with(interface="wan_pp2")

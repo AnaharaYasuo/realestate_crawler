@@ -52,7 +52,9 @@ from package.utils.kenbiya_config import (
     env_bool,
     env_float,
     env_int,
+    get_detail_pppoe_interface,
     get_detail_proxy_url,
+    get_list_pppoe_interface,
     get_list_proxy_url,
     is_kenbiya_detail_url,
     resolve_min_interval_sec,
@@ -349,10 +351,17 @@ class KenbiyaParserBase(ParserBase):
             cls._write_shared_state(state_path, state)
 
     @classmethod
+    def _resolve_pppoe_interface_for_url(cls, url: str) -> str:
+        """URL に対応する PPPoE インターフェース（詳細専用プロキシ対象は詳細 IF、それ以外は一覧 IF）を返す。"""
+        if cls._resolve_detail_proxy_url(url):
+            return get_detail_pppoe_interface()
+        return get_list_pppoe_interface()
+
+    @classmethod
     async def _rotate_pppoe_ip(
         cls, trigger_url: str, wait_sec: float, state_path: str, lock_path: str
     ) -> None:
-        """503検知時のIPローテーション: wan_pppoeを切断し wait_sec（デフォルト600秒=10分）待機後に再接続してIP確認。
+        """503検知時のIPローテーション: 対象URLのPPPoEインターフェースを切断し wait_sec 待機後に再接続してIP確認。
         IPが変わるまで切断→待機→再接続→IP確認を繰り返す（プロセスは維持）。
         """
         try:
@@ -371,7 +380,8 @@ class KenbiyaParserBase(ParserBase):
             except ValueError:
                 max_attempts = 24
 
-            old_ip = _get_wan_pppoe_ip()
+            iface = cls._resolve_pppoe_interface_for_url(trigger_url)
+            old_ip = _get_wan_pppoe_ip(interface=iface)
             for attempt in range(1, max_attempts + 1):
                 if attempt > 1:
                     with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
@@ -384,31 +394,31 @@ class KenbiyaParserBase(ParserBase):
 
                 logging.warning(
                     f"[Kenbiya503Recovery] HTTP 503 detected ({trigger_url}); "
-                    f"attempt {attempt}/{max_attempts} (old_ip={old_ip}): "
-                    f"disconnecting wan_pppoe and sleeping {wait_sec:.0f}s..."
+                    f"attempt {attempt}/{max_attempts} (iface={iface}, old_ip={old_ip}): "
+                    f"disconnecting {iface} and sleeping {wait_sec:.0f}s..."
                 )
-                disconnect_wan_pppoe()
+                disconnect_wan_pppoe(interface=iface)
                 if wait_sec > 0:
                     await asyncio.sleep(wait_sec)
                 logging.info(
-                    f"[Kenbiya503Recovery] Reconnecting wan_pppoe and reloading routing "
+                    f"[Kenbiya503Recovery] Reconnecting {iface} and reloading routing "
                     f"(attempt {attempt}/{max_attempts})..."
                 )
-                reconnect_wan_pppoe()
-                new_ip = _get_wan_pppoe_ip()
+                reconnect_wan_pppoe(interface=iface)
+                new_ip = _get_wan_pppoe_ip(interface=iface)
                 if not old_ip or not new_ip:
                     logging.info(
-                        f"[Kenbiya503Recovery] IP check unavailable (old_ip={old_ip}, new_ip={new_ip}); resuming."
+                        f"[Kenbiya503Recovery] IP check unavailable (iface={iface}, old_ip={old_ip}, new_ip={new_ip}); resuming."
                     )
                     break
                 if new_ip != old_ip:
                     logging.info(
-                        f"[Kenbiya503Recovery] IP address changed ({old_ip} -> {new_ip}) "
+                        f"[Kenbiya503Recovery] IP address changed ({iface}: {old_ip} -> {new_ip}) "
                         f"on attempt {attempt}/{max_attempts}; resuming."
                     )
                     break
                 logging.warning(
-                    f"[Kenbiya503Recovery] IP address unchanged ({new_ip}) "
+                    f"[Kenbiya503Recovery] IP address unchanged ({iface}: {new_ip}) "
                     f"on attempt {attempt}/{max_attempts}; disconnecting again for {wait_sec:.0f}s..."
                 )
             _ensure_proxysql_tunnel_ready()
@@ -490,19 +500,20 @@ class KenbiyaParserBase(ParserBase):
 
     @classmethod
     def _disconnect_pppoe_on_503(cls, url: str) -> None:
-        """503停止時にルーターの wan_pppoe を切断する（IPローテーション・過負荷保護）"""
+        """503停止時にルーターの対象 PPPoE インターフェースを切断する（IPローテーション・過負荷保護）"""
         if env_bool("KENBIYA_503_PPPOE_DISCONNECT_DISABLED", False):
             return
         try:
             from package.api.kenbiya import disconnect_wan_pppoe
 
+            iface = cls._resolve_pppoe_interface_for_url(url)
             logging.warning(
-                f"[Kenbiya503Circuit] Disconnecting wan_pppoe due to HTTP 503 ({url})"
+                f"[Kenbiya503Circuit] Disconnecting {iface} due to HTTP 503 ({url})"
             )
-            disconnect_wan_pppoe()
+            disconnect_wan_pppoe(interface=iface)
         except Exception as exc:
             logging.warning(
-                f"[Kenbiya503Circuit] Failed to disconnect wan_pppoe on 503: {exc}"
+                f"[Kenbiya503Circuit] Failed to disconnect PPPoE interface on 503: {exc}"
             )
 
     @classmethod
