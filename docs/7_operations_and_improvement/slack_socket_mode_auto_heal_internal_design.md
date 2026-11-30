@@ -185,5 +185,13 @@ def notify_auto_heal_request(heal_targets: list[dict]):
 4. **CI 合格 ➔ `master` ➔ `production` 自動昇格 ➔ 即時再クロール**:
    - `auto-release-pr.yml` と `deploy-production.yml` により本番デプロイおよび `realestate-recrawl-anomalies-pipeline-prod` が即時起動し、データ修復まで無人で完結する。
 
+### 5.2 未抽出・必須項目欠損レコードの取りこぼし防止仕様 (Issue #1951)
+- **問題背景**: `validate_data.py` および `tag_property_integrity()` は必須項目欠損（交通アクセス所要時間未抽出・建物面積未抽出等）や価格異常を検知した際に `apply_integrity_transition()` で `needs_parser_fix=True` と `last_detail_fetched_at=now` を記録するが、`analyzed_at`（ML画像解析日時）は更新しない（新規レコードでは `None` のまま）。従来、`auto_heal_parsers.py` が `analyzed_at__gte=three_days_ago` のみで絞り込んでいたため、値が未抽出の `needs_parser_fix=True` レコードがオートヒール対象から漏れていた。
+- **抽出条件の拡張**: `auto_heal_parsers.py` の `scan_anomalies_and_generate_instructions()` は、以下の複合条件で直近3日以内の異常レコードを抽出する（3日以上前のゾンビレコード除外は維持）：
+  - `needs_parser_fix=True, is_published=True` かつ `Q(analyzed_at__gte=three_days_ago) | Q(last_detail_fetched_at__gte=three_days_ago)`
+  - `_build_target_from_eval_anomaly()` の `detected_at` は `ev.analyzed_at or ev.last_detail_fetched_at` からフォーマットする。
+- **Step 1.5 直後の Issue 同期**: `run_ml_pipeline.py` は Step 1.5 (`auto_heal_parsers.py`) 完了直後にも `sync_auto_heal_issues.py --pull-from-gcs` をベストエフォートで実行し、後続の ML 学習・推論ステップでタイムアウト等が発生した場合でも検知済み異常が確実に GitHub Issue 化されるようにする。
+
+
 
 
