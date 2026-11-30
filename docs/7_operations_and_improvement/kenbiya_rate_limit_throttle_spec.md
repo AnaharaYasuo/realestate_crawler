@@ -97,3 +97,7 @@
 - **一覧・詳細 URL 別 PPPoE インターフェース明示指定（Issue #1622-#1626）**:
   - `KenbiyaParserBase._resolve_pppoe_interface_for_url(url)` を導入し、`KENBIYA_DETAIL_PROXY` 対象の詳細 URL（`/re_`）には `get_detail_pppoe_interface()`（既定 `wan_pp1`）、一覧 URL には `get_list_pppoe_interface()`（既定 `wan_pp2`）を返す。
   - `_rotate_pppoe_ip()` および `_disconnect_pppoe_on_503()` では、`disconnect_wan_pppoe(interface=iface)` / `reconnect_wan_pppoe(interface=iface)` / `_get_wan_pppoe_ip(interface=iface)` を明示的に呼び出し、詳細側の 503 ローテーションが誤って一覧用インターフェースを切断・競合させる事象（およびそれに伴う長時間停滞・クローリング打ち切り）を根本防止する。
+- **全一覧完了後の詳細ページ `wan_pp2` 自動フェイルオーバー ＆ 接続ルート変数保持（Issue #1961）**:
+  - `kenbiya_config.py` に一覧稼働中マーカー（`register_list_crawl_active()` / `unregister_list_crawl_active()` / `is_any_list_crawl_active()`、PID 生存確認付き）と `KenbiyaRoute(proxy_url, interface, rotate_wait_sec)` / `resolve_kenbiya_route_for_url(url)` を導入する。
+  - 各プロセスは一覧クロール開始時にマーカーを登録し、一覧終了時（`_wait_for_active_fire_and_forget_threads()` 開始時および `main.py` の `finally`）にマーカーを解除する。全プロセスの一覧クロールが完了（マーカー 0 件）すると、詳細ページも自動的に高速な一覧側ルート（`wan_pp2` / `KENBIYA_LIST_PROXY` / 15 秒ローテーション）へ切り替わる。
+  - `KenbiyaParserBase` はリクエストごとに解決した `KenbiyaRoute` を `self._active_route` として変数保持し、503 検知時の切断・待機・再接続は必ず `self._active_route.interface` / `self._active_route.rotate_wait_sec` を参照して制御することで、切替境界での PPPoE インターフェース取り違えを構造的に防止する。
