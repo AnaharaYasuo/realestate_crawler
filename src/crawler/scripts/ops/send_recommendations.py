@@ -635,18 +635,18 @@ def get_valid_station_routes(prop) -> list[dict]:
     return routes
 
 _LEASEHOLD_RE = re.compile(
-    r"(?:定期借地|旧法借地|新法借地|転借地|借地権|借地|賃借権|地上権|底地)"
+    r"定期借地|旧法借地|新法借地|転借地|借地権|借地|賃借権|地上権|底地"
 )
 _LEASEHOLD_NEGATION_RE = re.compile(
-    r"(?:借地権?(?:なし|無し|ではありません|ではない|対象外|含まず))"
+    r"借地権?(?:なし|無し|ではありません|ではない|対象外|含まず)"
 )
 _NON_REBUILDABLE_RE = re.compile(
-    r"(?:再建築不可|建築不可|建替不可|建て替え不可|建替え不可|"
-    r"再建築(?:は)?できません|無道路地|未接道|"
-    r"接道義務.{0,6}(?:満たさ|不適合|なし)|43条(?:但し書き|ただし書き|2項))"
+    r"再建築不可|建築不可|建替不可|建て替え不可|建替え不可|"
+    r"再建築は?できません|無道路地|未接道|"
+    r"接道義務.{0,6}(?:満たさ|不適合|なし)|43条(?:但し書き|ただし書き|2項)"
 )
 _CAR_ACCESS_RE = re.compile(r"(?:車|自動車|マイカー)\s*\d+\s*分")
-_RURAL_ADDRESS_RE = re.compile(r"(?:[^\s都道府県]+郡|[^\s都道府県市区郡]+村)")
+_RURAL_ADDRESS_RE = re.compile(r"[^\s都道府県]+郡|[^\s都道府県市区郡]+村")
 
 
 def _collect_property_texts(prop, field_names: tuple[str, ...]) -> list[str]:

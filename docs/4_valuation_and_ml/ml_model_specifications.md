@@ -977,3 +977,17 @@ Cloud Run ジョブ（2 vCPU / 2 GiB RAM）において全種別 ML 再学習（
    - `gemini-2.5-flash`, `gemini-2.5-flash-lite`, `gemini-2.0-flash`, `gemini-2.0-flash-lite`, `gemini-1.5-flash`, `gemini-1.5-pro` が環境変数や引数から渡された場合でも、`resolve_gemini_model_chain()` により自動でスキップし、`gemini-flash-lite-latest` を先頭とする有効チェーンへ正規化する。
 4. **全7箇所の統一適用**:
    - `report_generator.py`、`unified_property_extractor.py`、`image_handler.py`、`property_type_detector.py`、`auto_heal_parsers.py`、`bulk_auto_heal_diagnose.py`、`run_daily_prediction_diagnostics.py` のすべてが共通定数および `generate_content_with_fallback()` / `resolve_gemini_model_chain()` を使用する。
+
+
+---
+
+## 割安物件ピックアップ不適格物件の除外仕様 (Issue #1941)
+
+割安物件ピックアップ（`send_recommendations.py` および `report_generator.py`）において、以下の4類型の不適格物件を**プログラムでの一次スクリーニング**および**AIでの二次スクリーニング・定性評価**の双方で確実に除外する。
+
+1. **借地権物件**: 土地権利・備考・Web本文に借地権・賃借権・地上権・定期借地・旧法借地・底地等が含まれる物件（`is_leasehold_property`）
+2. **再建築不可物件**: 接道・備考・Web本文に再建築不可・建築不可・建替不可・無道路地・未接道・43条但し書き等が含まれる物件（`is_non_rebuildable_property`）
+3. **駅距離が遠い物件**: 最寄り駅徒歩15分以上、全経路バス利用、または車移動前提（車○分等）の物件（`is_excessive_walk_minutes` / `is_bus_access_property`）
+4. **田舎・過疎エリアの物件**: 最寄り駅乗降客数1万人未満（または非公開・データなし）、および郡部・村エリアの物件（`is_depopulated_station_area` / `is_rural_area_property`）
+
+AI定性評価（`report_generator.py`）ではプロンプトに上記除外ルールおよび `exclude_from_pickup` / `exclude_reason` JSON 出力を強制し、Web本文（`site_text`）のプログラム補完判定と合わせて `send_recommendations.py` Stage 2 配信でスキップする。詳細仕様は `docs/specs/issue_1941_exclude_unsuitable_pickup_properties.md` を参照。
