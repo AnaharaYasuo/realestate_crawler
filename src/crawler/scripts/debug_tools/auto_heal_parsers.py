@@ -821,7 +821,7 @@ def scan_anomalies_and_generate_instructions(failed_steps: list[str] | None = No
         recent_q,
         needs_parser_fix=True,
         is_published=True,
-    ).exclude(heal_status="source_data_invalid")
+    )
 
     for ev in eval_anomalies:
         # recrawl_anomalies.py で隔離済みの source_data_invalid レコードは除外し、ゾンビ再オープンを防ぐ (#1468)

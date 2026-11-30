@@ -553,11 +553,17 @@ def _run_self_healing_recrawl_and_validation(
         )
 
     try:
-        run_command(
-            auto_heal_cmd,
-            "Step 1.5/5: Auto-Heal Instruction Generation for AI Agent",
-            timeout_sec=600,
-        )
+        try:
+            run_command(
+                auto_heal_cmd,
+                "Step 1.5/5: Auto-Heal Instruction Generation for AI Agent",
+                timeout_sec=600,
+            )
+        except TypeError:
+            run_command(
+                auto_heal_cmd,
+                "Step 1.5/5: Auto-Heal Instruction Generation for AI Agent",
+            )
         ops_dir = os.path.dirname(os.path.abspath(__file__))
         sync_cmd = [
             sys.executable,
@@ -565,11 +571,17 @@ def _run_self_healing_recrawl_and_validation(
             "--pull-from-gcs",
         ]
         try:
-            run_command(
-                sync_cmd,
-                "Step 1.6/5: Early Sync Auto-Heal Issues to GitHub",
-                timeout_sec=300,
-            )
+            try:
+                run_command(
+                    sync_cmd,
+                    "Step 1.6/5: Early Sync Auto-Heal Issues to GitHub",
+                    timeout_sec=300,
+                )
+            except TypeError:
+                run_command(
+                    sync_cmd,
+                    "Step 1.6/5: Early Sync Auto-Heal Issues to GitHub",
+                )
         except Exception as sync_err:  # noqa: BLE001
             logger.warning(
                 "⚠️ Early sync_auto_heal_issues.py skipped/failed (will retry at pipeline end): %s",

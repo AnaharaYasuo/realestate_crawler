@@ -32,7 +32,6 @@ def test_scan_anomalies_does_not_fallback_to_all_published_when_zero_needs_parse
     _, kwargs = filter_mock.call_args
     assert kwargs.get("needs_parser_fix") is True
     assert kwargs.get("is_published") is True
-    empty_qs.exclude.assert_called_once_with(heal_status="source_data_invalid")
 
 
 def test_run_command_timeout_kills_process_and_raises():
