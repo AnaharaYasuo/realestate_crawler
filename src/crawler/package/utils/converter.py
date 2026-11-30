@@ -17,6 +17,7 @@ def parse_price(price_str):
         return None
     
     price_work = price_str.replace(',', '').replace(' ', '')
+    price_work = re.split(r'[~～〜]', price_work)[0]
     oku = 0.0
     man = 0.0
     
