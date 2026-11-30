@@ -92,3 +92,9 @@ AIサブエージェントが修正コードをコミット・PR作成する前�
 - `realestate-ml-pipeline-prod`（`20:10 UTC` / `05:10 JST` 起動、最大 3 時間）の完了後に確実に検査できるよう、cron を `15 22 * * *`（`07:15 JST`）および `20 23 * * *`（`08:20 JST`）の 2 回構成とする。
 
 
+
+---
+
+## Issue #1965: `auto_heal_parsers.py` 全公開物件フォールバック廃止および Step 1.5 タイムアウト保護
+- `scan_anomalies_and_generate_instructions()` は `needs_parser_fix=True` かつ `is_published=True`（かつ `heal_status != "source_data_invalid"`）のレコードのみを対象とする。`needs_parser_fix=True` が 0 件のときに全公開物件へフォールバックする N+1 スキャンは禁止とする。
+- `run_ml_pipeline.py` の `run_command()` は `timeout_sec` をサポートし、Step 1.5/5 (`auto_heal_parsers.py`) には `timeout_sec=600` を設定する。Step 1.5/5 が失敗またはタイムアウトしても警告ログを出力して後続のバルクML評価・割安物件Slack通知（Step 4/5）を継続する。
