@@ -182,3 +182,11 @@
 ## ProxySQL 停止保護フック (#1724)
 - `.agents/scripts/hook_guard.py` により、エージェントによる `gcloud(\.cmd)? compute instances stop ... proxysql` の直接実行を機械的にブロックする。
 - ProxySQL を停止する場合は、先に DB 接続中のプロセスをすべて停止し、アクティブな DB 接続がゼロであることを確認した上で安全停止フローを経由すること。
+
+
+---
+
+## Python ランタイムバージョン仕様 (Issue #1948)
+
+- **標準ランタイム**: Python 3.14（`Dockerfile`: `python:3.14-slim-bookworm`、GitHub Actions CI: `python-version: '3.14'`）
+- **Django LTS 固定**: 本番 Cloud SQL が MySQL 8.0.46 であるため、Django 6.1（MySQL 8.4 以上必須）への自動引き上げを抑止し、`src/crawler/requirements.txt` にて `django==5.2.19`（LTS / MySQL 8.0 互換）を Python 3.14 でも適用する。
