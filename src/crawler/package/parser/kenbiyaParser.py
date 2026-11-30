@@ -49,6 +49,7 @@ from package.utils.kenbiya_config import (
     DEFAULT_RECOVERY_RESUME_JITTER_MIN_SEC,
     DEFAULT_WAF_COOKIE_TTL_SEC,
     DEFAULT_WAF_WARMUP_GOTO_TIMEOUT_MS,
+    KenbiyaRoute,
     env_bool,
     env_float,
     env_int,
@@ -57,6 +58,7 @@ from package.utils.kenbiya_config import (
     get_list_pppoe_interface,
     get_list_proxy_url,
     is_kenbiya_detail_url,
+    resolve_kenbiya_route_for_url,
     resolve_min_interval_sec,
     resolve_pppoe_rotate_wait_sec,
 )
@@ -359,7 +361,13 @@ class KenbiyaParserBase(ParserBase):
 
     @classmethod
     async def _rotate_pppoe_ip(
-        cls, trigger_url: str, wait_sec: float, state_path: str, lock_path: str
+        cls,
+        trigger_url: str,
+        wait_sec: float,
+        state_path: str,
+        lock_path: str,
+        *,
+        interface: str | None = None,
     ) -> None:
         """503検知時のIPローテーション: 対象URLのPPPoEインターフェースを切断し wait_sec 待機後に再接続してIP確認。
         IPが変わるまで切断→待機→再接続→IP確認を繰り返す（プロセスは維持）。
@@ -380,7 +388,7 @@ class KenbiyaParserBase(ParserBase):
             except ValueError:
                 max_attempts = 24
 
-            iface = cls._resolve_pppoe_interface_for_url(trigger_url)
+            iface = interface or cls._resolve_pppoe_interface_for_url(trigger_url)
             old_ip = _get_wan_pppoe_ip(interface=iface)
             for attempt in range(1, max_attempts + 1):
                 if attempt > 1:
@@ -444,7 +452,9 @@ class KenbiyaParserBase(ParserBase):
         return resolve_pppoe_rotate_wait_sec(url)
 
     @classmethod
-    async def _handle_503_with_pppoe_recovery(cls, url: str) -> bool:
+    async def _handle_503_with_pppoe_recovery(
+        cls, url: str, route: KenbiyaRoute | None = None
+    ) -> bool:
         """HTTP 503受信時にプロセスを終了せず、PPPoE解放・待機・再接続・IP変更確認で復旧する。
         復旧を実行・待機した場合はTrue（呼び出し元で同一URLをリトライ）、無効時はFalseを返す。
         """
@@ -452,8 +462,10 @@ class KenbiyaParserBase(ParserBase):
             return False
         if env_bool("KENBIYA_503_PPPOE_RECOVERY_DISABLED", False):
             return False
-        wait_sec = cls._resolve_pppoe_rotate_wait_sec(url)
-        state_path = cls._get_state_path_for_url(url)
+        iface = route.interface if route is not None else cls._resolve_pppoe_interface_for_url(url)
+        wait_sec = route.rotate_wait_sec if route is not None else cls._resolve_pppoe_rotate_wait_sec(url)
+        state_url = url if iface == get_detail_pppoe_interface() else ""
+        state_path = cls._get_state_path_for_url(state_url)
         lock_path = f"{state_path}.lock"
         should_rotate = False
         sleep_duration = 0.0
@@ -472,14 +484,14 @@ class KenbiyaParserBase(ParserBase):
                 cls._write_shared_state(state_path, state)
 
         if should_rotate:
-            await cls._rotate_pppoe_ip(url, wait_sec, state_path, lock_path)
+            await cls._rotate_pppoe_ip(url, wait_sec, state_path, lock_path, interface=iface)
         elif sleep_duration > 0:
             while sleep_duration > 0:
                 logging.info(
                     f"[Kenbiya503Recovery] Another process is rotating PPPoE; sleeping {sleep_duration:.1f}s before resuming ({url})"
                 )
                 await asyncio.sleep(sleep_duration)
-                sleep_duration = cls.get_active_rotation_remaining_seconds(url)
+                sleep_duration = cls.get_active_rotation_remaining_seconds(state_url)
             await cls._sleep_recovery_resume_jitter(url)
         return True
 
@@ -933,8 +945,10 @@ class KenbiyaParserBase(ParserBase):
     async def _get_with_curl_cffi(
         self, url: str, headers: dict[str, str], proxy_url: str | None
     ) -> tuple[int, bytes]:
-        detail_proxy = self._resolve_detail_proxy_url(url)
-        if not detail_proxy:
+        active_route = resolve_kenbiya_route_for_url(url)
+        self._active_route = active_route
+        is_detail_route = is_kenbiya_detail_url(url) and bool(active_route.proxy_url)
+        if not is_detail_route:
             await self._warmup_waf_cookies()
         if KenbiyaParserBase._session_impersonate is None:
             KenbiyaParserBase._session_impersonate = os.getenv(
@@ -951,14 +965,14 @@ class KenbiyaParserBase(ParserBase):
         req_headers.setdefault("Referer", random.choice(self._REFERERS))
         req_headers.setdefault("DNT", "1")
         req_headers.setdefault("Upgrade-Insecure-Requests", "1")
-        if not detail_proxy and self._waf_user_agent:
+        if not is_detail_route and self._waf_user_agent:
             req_headers["User-Agent"] = self._waf_user_agent
         cffi_session = (
             await self._get_or_create_detail_cffi_session(impersonate)
-            if detail_proxy
+            if is_detail_route
             else await self._get_or_create_cffi_session(impersonate)
         )
-        effective_proxy = detail_proxy or self._resolve_list_proxy_url(url) or proxy_url
+        effective_proxy = active_route.proxy_url or proxy_url
         req_kwargs: dict[str, Any] = {
             "headers": req_headers,
             "timeout": DEFAULT_HTTP_REQUEST_TIMEOUT_SEC,
@@ -981,7 +995,7 @@ class KenbiyaParserBase(ParserBase):
             logging.warning(
                 f"[KENBIYA_WAF_FALLBACK] Stale Tokyo Page 1 fallback persisted after cookie refresh for {url}; triggering PPPoE IP rotation."
             )
-            await self._handle_503_with_pppoe_recovery(url)
+            await self._handle_503_with_pppoe_recovery(url, route=getattr(self, "_active_route", None))
             return
         logging.warning(
             f"[KENBIYA_WAF_FALLBACK] Detected stale Tokyo Page 1 fallback for {url}; refreshing WAF cookies."
@@ -1016,7 +1030,9 @@ class KenbiyaParserBase(ParserBase):
             await asyncio.sleep(3)
             return None
         if last_status in (500, 502, 503, 504):
-            if last_status == 503 and await self._handle_503_with_pppoe_recovery(url):
+            if last_status == 503 and await self._handle_503_with_pppoe_recovery(
+                url, route=getattr(self, "_active_route", None)
+            ):
                 return None
             raise ServerBusyException(f"HTTP {last_status} for {url}")
         raise LoadPropertyPageException(f"HTTP {last_status} for {url}")
@@ -1062,7 +1078,9 @@ class KenbiyaParserBase(ParserBase):
                     f"[KenbiyaProxyRetry] Consecutive proxy/timeout error ({url}, "
                     f"attempt {self.consecutive_timeouts}/{max_timeouts + 3}); triggering PPPoE IP rotation: {e}"
                 )
-                if await self._handle_503_with_pppoe_recovery(url):
+                if await self._handle_503_with_pppoe_recovery(
+                    url, route=getattr(self, "_active_route", None)
+                ):
                     return
             wait_sec = max(10.0, rot_rem + 5.0) if rot_rem > 0 else 10.0
             logging.warning(
