@@ -398,6 +398,18 @@ def test_is_wait_timeout_exceeded_suppresses_drain_timeout_during_pppoe_rotation
         assert crawler_api._is_wait_timeout_exceeded(100.0, 350.0, 43200.0, 300.0) is True
 
 
+def test_is_pppoe_rotation_active_detects_detail_interface_rotation():
+    from unittest.mock import patch
+    from package.api import api as crawler_api
+    from package.parser.kenbiyaParser import KenbiyaParserBase
+
+    def _fake_remaining(url: str = "") -> float:
+        return 580.0 if "/re_" in url else 0.0
+
+    with patch.object(KenbiyaParserBase, "get_active_rotation_remaining_seconds", side_effect=_fake_remaining):
+        assert crawler_api._is_pppoe_rotation_active() is True
+
+
 def test_kenbiya_config_centralized_defaults_and_resolvers(monkeypatch):
     from package.utils import kenbiya_config as kc
 

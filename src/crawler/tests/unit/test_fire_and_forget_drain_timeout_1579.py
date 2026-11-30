@@ -8,13 +8,13 @@ from package.api.api import (
 
 def test_get_fire_and_forget_drain_timeout_defaults_and_env():
     with patch.dict("os.environ", {}, clear=True):
-        assert _get_fire_and_forget_drain_timeout() == 300.0
+        assert _get_fire_and_forget_drain_timeout() == 0.0
 
     with patch.dict("os.environ", {"CRAWLER_FIRE_AND_FORGET_DRAIN_TIMEOUT": "60.0"}):
         assert _get_fire_and_forget_drain_timeout() == 60.0
 
     with patch.dict("os.environ", {"CRAWLER_FIRE_AND_FORGET_DRAIN_TIMEOUT": "invalid"}):
-        assert _get_fire_and_forget_drain_timeout() == 300.0
+        assert _get_fire_and_forget_drain_timeout() == 0.0
 
 
 def test_wait_for_active_threads_applies_drain_timeout():

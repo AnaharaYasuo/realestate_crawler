@@ -78,6 +78,7 @@
 
 ## Issue #1927: PPPoE ローテーション待機中の fire-and-forget 300秒ドレインタイムアウト抑止
 - `src/crawler/package/api/api.py`: `_is_kenbiya_pppoe_rotation_active()` を追加し、`_is_wait_timeout_exceeded()` にて一覧または詳細の PPPoE ローテーション（600秒待機等）が進行中である間は `drain_timeout`（300秒無進捗）による誤検知キャンセルを抑止する。
+- **Issue #1944**: `DEFAULT_FIRE_AND_FORGET_DRAIN_TIMEOUT_SEC` を `0.0`（デフォルト無効化）とし、一覧終了後の詳細取得ドレイン待機を無進捗タイムアウトで強制打ち切りしない設計とする。あわせて `_is_pppoe_rotation_active()` も `_is_kenbiya_pppoe_rotation_active()` へ委譲し、環境変数でドレインタイムアウトを明示有効化した場合でも詳細 (`"/re_"`) ローテーション中に `last_progress_time` と `start` を確実にリセット・延長する。
 
 ## Issue #1930: PPPoE ローテーション中の `curl: (28)` タイムアウトへのプロキシ再試行猶予拡張
 - `src/crawler/package/parser/kenbiyaParser.py`: `_handle_transport_error()` のプロキシ一時エラー判定に `curl: (28)`（`tinyproxy` 経由での PPPoE 再接続中ハング・15秒タイムアウト）を追加し、3回連続タイムアウトで即 `ServerDownException` 終了するのを防止する。
