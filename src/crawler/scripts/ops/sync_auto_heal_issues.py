@@ -26,6 +26,11 @@ AUTO_HEAL_LABEL = "auto-heal"
 NEEDS_HUMAN_LABEL = "auto-heal:needs-human"
 DEFAULT_GCS_BUCKET = "realestate-images-sumifu-prod"
 DEFAULT_GCS_KEY = "auto_heal/latest_instruction.json"
+RECOMMENDATION_HEARTBEAT_GCS_KEY = "monitoring/recommendation_last_success.json"
+ML_PIPELINE_STATUS_GCS_KEY = "monitoring/ml_pipeline_last_status.json"
+BARGAIN_NOT_DELIVERED_STEP = "bargain-recommendation-not-delivered"
+BARGAIN_NOT_DELIVERED_KEY = f"pipeline:{BARGAIN_NOT_DELIVERED_STEP}"
+ML_PIPELINE_MAX_RUNNING_MINUTES = 190
 DEFAULT_MAX_ATTEMPTS = 2
 
 _KEY_MARKER_RE = re.compile(r"<!-- auto-heal-key:([^\s>]+) -->")
@@ -257,7 +262,10 @@ def group_instruction_targets(instruction: dict[str, Any]) -> dict[str, dict[str
         step_str = str(step).strip()
         if not step_str:
             continue
-        slug = _slugify_step(step_str)
+        if step_str.startswith(BARGAIN_NOT_DELIVERED_STEP):
+            slug = BARGAIN_NOT_DELIVERED_STEP
+        else:
+            slug = _slugify_step(step_str)
         key = f"pipeline:{slug}"
         groups[key] = {
             "company": "pipeline",
@@ -560,7 +568,7 @@ def record_heal_attempt(
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     reason: str | None = None,
 ) -> dict[str, Any]:
-    """Increment `auto-heal-attempts` counter on an Issue and escalate if exceeding `max_attempts`."""
+    """Increment `auto-heal-attempts` counter on an Issue without auto-escalating to human."""
     iss = gh.get_issue(number)
     body = str(iss.get("body") or "")
     match = _ATTEMPTS_MARKER_RE.search(body)
@@ -577,21 +585,8 @@ def record_heal_attempt(
     if reason:
         gh.comment_issue(
             number,
-            f"⚠️ **自動修復の試行失敗記録 (試行 {next_attempts}/{max_attempts} 回目)**\n\n- 理由: {reason}",
+            f"⚠️ **自動修復の試行失敗記録 (試行 {next_attempts} 回目)**\n\n- 理由: {reason}",
         )
-
-    if next_attempts > max_attempts:
-        escalation_reason = (
-            f"自動修復の最大試行回数（{max_attempts}回）を超過したため自動停止しました（試行 {next_attempts} 回目）。"
-        )
-        if reason:
-            escalation_reason = f"{escalation_reason}\n直前の失敗理由: {reason}"
-        escalate_issue_to_human(
-            number,
-            escalation_reason,
-            gh,
-        )
-        return {"issue_number": number, "attempts": next_attempts, "escalated": True}
 
     return {"issue_number": number, "attempts": next_attempts, "escalated": False}
 
@@ -637,7 +632,7 @@ def pull_instruction_from_gcs_direct(
     bucket_name: str = DEFAULT_GCS_BUCKET,
     blob_key: str = DEFAULT_GCS_KEY,
 ) -> dict[str, Any] | None:
-    """Fetch `auto_heal/latest_instruction.json` directly from GCS without requiring Django/DB."""
+    """Fetch JSON blob directly from GCS without requiring Django/DB."""
     from google.cloud import storage
 
     client = storage.Client()
@@ -650,6 +645,123 @@ def pull_instruction_from_gcs_direct(
     return json.loads(raw) if raw else None
 
 
+def _is_ml_pipeline_actively_running(
+    ml_status: dict[str, Any] | None,
+    now_utc: Any,
+) -> bool:
+    """ml_pipeline_last_status.json が現在正常稼働中（開始から 190 分以内）か判定する (Issue #1849)"""
+    from datetime import datetime, timedelta
+
+    if not isinstance(ml_status, dict) or ml_status.get("status") != "running":
+        return False
+    started_raw = ml_status.get("started_at_utc") or ml_status.get("updated_at_utc")
+    if not started_raw:
+        return False
+    try:
+        started_dt = datetime.fromisoformat(str(started_raw))
+        return (now_utc - started_dt) <= timedelta(minutes=ML_PIPELINE_MAX_RUNNING_MINUTES)
+    except ValueError:
+        return False
+
+
+def enrich_instruction_with_delivery_health(
+    instruction: dict[str, Any] | None,
+    *,
+    rec_heartbeat: dict[str, Any] | None,
+    ml_status: dict[str, Any] | None,
+    now_jst: Any = None,
+) -> dict[str, Any] | None:
+    """GCS 配信ハートビートと ML パイプライン状態から割安通知未配信・ML異常を検知し指示書へ合流する (Issue #1849)"""
+    from datetime import UTC, datetime, timedelta, timezone
+
+    jst_tz = timezone(timedelta(hours=9))
+    current_jst = now_jst or datetime.now(jst_tz)
+    current_utc = current_jst.astimezone(UTC)
+    today_jst = current_jst.date().isoformat()
+    yesterday_jst = (current_jst.date() - timedelta(days=1)).isoformat()
+
+    if _is_ml_pipeline_actively_running(ml_status, current_utc):
+        return instruction
+
+    rec_completed_date = rec_heartbeat.get("completed_date_jst") if isinstance(rec_heartbeat, dict) else None
+    rec_ok = isinstance(rec_heartbeat, dict) and rec_heartbeat.get("status") == "ok"
+    delivered_today = rec_ok and rec_completed_date == today_jst
+    before_delivery_window = current_jst.hour < 7
+    delivered_as_expected = delivered_today or (before_delivery_window and rec_ok and rec_completed_date == yesterday_jst)
+
+    injected_steps: list[str] = []
+    if not delivered_as_expected:
+        last_ok = (
+            rec_heartbeat.get("completed_date_jst")
+            if isinstance(rec_heartbeat, dict)
+            else "未記録"
+        )
+        rec_state = (
+            rec_heartbeat.get("status")
+            if isinstance(rec_heartbeat, dict)
+            else "missing"
+        )
+        injected_steps.append(
+            f"{BARGAIN_NOT_DELIVERED_STEP}: 当日({today_jst} JST)の割安物件通知が未配信 (最終正常日={last_ok}, status={rec_state})"
+        )
+    elif int(rec_heartbeat.get("failed_count") or 0) > 0:
+        sent_cnt = int(rec_heartbeat.get("sent_count") or 0)
+        failed_cnt = int(rec_heartbeat.get("failed_count") or 0)
+        injected_steps.append(
+            f"{BARGAIN_NOT_DELIVERED_STEP}: 当日({today_jst} JST)の割安物件通知で一部配信失敗 (sent={sent_cnt}, failed={failed_cnt})"
+        )
+
+    if isinstance(ml_status, dict) and ml_status.get("date_jst") == today_jst:
+        ml_failed_steps = [str(s).strip() for s in (ml_status.get("failed_steps") or []) if str(s).strip()]
+        injected_steps.extend(ml_failed_steps)
+        ml_state = str(ml_status.get("status") or "").lower()
+        if ml_state == "failed" and not ml_failed_steps:
+            injected_steps.append(
+                f"ml-pipeline-failed: 当日({today_jst} JST)のMLパイプラインが異常終了 (failed_steps未記録)"
+            )
+        elif ml_state == "running":
+            injected_steps.append(
+                f"ml-pipeline-timeout: 当日({today_jst} JST)のMLパイプラインが{ML_PIPELINE_MAX_RUNNING_MINUTES}分以上完了せずハング/タイムアウト"
+            )
+
+    if not injected_steps:
+        return instruction
+
+    merged: dict[str, Any] = dict(instruction) if isinstance(instruction, dict) else {
+        "generated_at": current_utc.strftime("%Y-%m-%d %H:%M:%S"),
+        "targets": [],
+        "ai_summary": "日次割安物件通知の未配信またはMLパイプライン異常を GCS ハートビート監視により自動検知しました。",
+    }
+    existing_steps = list(merged.get("failed_pipeline_steps") or [])
+    for s in injected_steps:
+        if s not in existing_steps:
+            existing_steps.append(s)
+    merged["failed_pipeline_steps"] = existing_steps
+    return merged
+
+
+def _load_gcs_enriched_instruction() -> dict[str, Any] | None:
+    bucket = os.environ.get("GCS_BUCKET_NAME", DEFAULT_GCS_BUCKET)
+    instruction = pull_instruction_from_gcs_direct(bucket_name=bucket, blob_key=DEFAULT_GCS_KEY)
+    rec_hb = pull_instruction_from_gcs_direct(bucket_name=bucket, blob_key=RECOMMENDATION_HEARTBEAT_GCS_KEY)
+    ml_st = pull_instruction_from_gcs_direct(bucket_name=bucket, blob_key=ML_PIPELINE_STATUS_GCS_KEY)
+    return enrich_instruction_with_delivery_health(
+        instruction,
+        rec_heartbeat=rec_hb,
+        ml_status=ml_st,
+    )
+
+
+def _sync_from_gcs_best_effort(gh: GhClientProtocol) -> None:
+    """Sync latest GCS telemetry into GitHub Issues before listing actionable items (Issue #1868)."""
+    try:
+        instruction = _load_gcs_enriched_instruction()
+        if instruction is not None:
+            sync_instruction_to_issues(instruction, gh, dry_run=False)
+    except Exception as exc:
+        logger.warning("Best-effort GCS telemetry sync before --list-actionable skipped: %s", exc)
+
+
 def _load_instruction_for_cli(args: argparse.Namespace) -> dict[str, Any] | None:
     if args.instruction_file:
         path = Path(args.instruction_file)
@@ -659,8 +771,7 @@ def _load_instruction_for_cli(args: argparse.Namespace) -> dict[str, Any] | None
         return json.loads(path.read_text(encoding="utf-8"))
 
     if args.pull_from_gcs:
-        bucket = os.environ.get("GCS_BUCKET_NAME", DEFAULT_GCS_BUCKET)
-        return pull_instruction_from_gcs_direct(bucket_name=bucket, blob_key=DEFAULT_GCS_KEY)
+        return _load_gcs_enriched_instruction()
 
     default_local = Path(__file__).resolve().parents[4] / "Temp" / "auto_heal_instruction.json"
     if default_local.exists():
@@ -674,6 +785,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--instruction-file", type=str, help="Path to local auto_heal_instruction.json")
     parser.add_argument("--dry-run", action="store_true", help="Preview issue sync without mutating GitHub")
     parser.add_argument("--list-actionable", action="store_true", help="Output JSON of actionable auto-heal issues")
+    parser.add_argument("--no-sync", action="store_true", help="Skip best-effort GCS sync before --list-actionable")
     parser.add_argument("--record-attempt", type=int, metavar="ISSUE_NUM", help="Increment attempt counter on issue")
     parser.add_argument("--max-attempts", type=int, default=DEFAULT_MAX_ATTEMPTS, help="Max auto-heal attempts")
     parser.add_argument("--escalate", type=int, metavar="ISSUE_NUM", help="Escalate issue to auto-heal:needs-human")
@@ -684,6 +796,8 @@ def main(argv: list[str] | None = None) -> int:
     gh = SubprocessGhClient()
 
     if args.list_actionable:
+        if not args.no_sync:
+            _sync_from_gcs_best_effort(gh)
         print(json.dumps(list_actionable_issues(gh), ensure_ascii=False))
         return 0
     if args.record_attempt:

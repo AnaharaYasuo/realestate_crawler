@@ -109,7 +109,10 @@ OOF深層残差分析により判明した大面積帯（268㎡超）の単価�
 - **旧データ欠損値防御**: 過去データに存在しない新設属性（`kaisuKouzou`、`traffic`、一部設備フラグ等）はデフォルト値・NaNで安全にフォールバックし、モデルが例外なく処理できるように保証。
 
 #### 特殊フラグ・権利関係の生のHTML全テキスト抽出仕様
-- `is_saikenchiku_fuka`: 物件の生のHTML全体（または全抽出テキスト）から「再建築不可」の文字列が存在するかを直接判定。
+- `is_saikenchiku_fuka`: 物件の生のHTML全体（または全抽出テキスト）から「再建築不可」「建築不可」「43条但書」「43条2項」「接道義務違反」（否定文脈「建築不可ではない」等を除く）および接道不適合・建築審査会同意文言が存在するかを直接判定 (Issue #1841)。
+- `is_rentou`: 「連棟」「テラスハウス」「長屋」（否定文脈を除く）を検出し、`kodate` / `apartment` の特徴量およびアンカー評価（0.65倍減価）に反映 (Issue #1841)。
+- `is_special_sale_share`: 私道・ゴミ置場等の「私道持分」を除外した物件本体の「共有持分」「持分売買」「持分のみ」「持分 a/b」を検出し、全種別の特徴量および `rights_ratio`（上限 0.40）に反映 (Issue #1841)。
+- `is_itto_building`: 「一棟」「1棟」「１棟」を検出し、`kodate` / `apartment` の特徴量へ反映 (Issue #1841)。
 - `is_shigaika_chousei`: 物件の生のHTML全体（または全抽出テキスト）から「調整区域」「市街化調整」の文字列が存在するかを直接判定。
 - `rights_ratio`: 物件の生のHTML全体（または全抽出テキスト）から「底地」「貸地」（0.20）、「定期」「定借」（0.70×残存期間比）、「借地」「賃借」（0.65）のキーを包括検索して適用。
 - `monthly_land_rent`: 物件に記録された月額地代（万円）。
@@ -864,8 +867,9 @@ $$V_{\text{DCF}} = \sum_{t=1}^{10} \frac{\text{NCF}_t}{(1 + r)^t} + \frac{TV_{10
      - **日曜**: `tochi`（土地）
      - **月〜水**: 再学習スキップ（推論・配信のみで高速運用）
    - 1回あたりの学習データ量・メモリ消費量・所要時間を約 1/4 に削減。
-3. **既存メタデータ保護と個別マージ保存**:
-   - `save_metadata` において、学習対象外の種別の既存モデル・重み（`ensemble_weights.joblib`, `smearing_factors.joblib` 等）を上書き削除せず、既存ファイルを読み込んで安全にマージ保存する。
+3. **既存メタデータ保護とリモート事前同期マージ保存 (Issue #1482, #1841)**:
+   - Cloud Run 等のエフェメラルコンテナでは起動時にローカル `model_dir` が空となるため、`run_training` は `save_metadata` の前に必ず `sync_existing_metadata_from_storage()` によりリモートストレージ（GCS `ml_models/`）から既存の共有メタデータ4点（`ensemble_weights.joblib`, `smearing_factors.joblib`, `location_encoders.joblib`, `p10_conformal.joblib`）を事前ダウンロードする。
+   - `save_metadata` は事前同期済み（または既存）の共有メタデータ4点を読み込み、今回学習した種別のキーのみを安全にマージ更新することで、単一種別ローテーション学習による他種別メタデータの消失・上書き破壊を完全に防止する。
 4. **学習プロセスの直列化とメモリ解放**:
    - 一次モデル保存後に即時 `del` ＋ `gc.collect()` を実施し、二次モデルとのメモリ二重保持を解消。
    - `train_and_compare` 内の各アルゴリズム（LightGBM ➔ XGBoost ➔ CatBoost ➔ RandomForest）学習完了ごとに `gc.collect()` を呼び出し、中間モデル・OOF配列を早期解放。
@@ -973,3 +977,17 @@ Cloud Run ジョブ（2 vCPU / 2 GiB RAM）において全種別 ML 再学習（
    - `gemini-2.5-flash`, `gemini-2.5-flash-lite`, `gemini-2.0-flash`, `gemini-2.0-flash-lite`, `gemini-1.5-flash`, `gemini-1.5-pro` が環境変数や引数から渡された場合でも、`resolve_gemini_model_chain()` により自動でスキップし、`gemini-flash-lite-latest` を先頭とする有効チェーンへ正規化する。
 4. **全7箇所の統一適用**:
    - `report_generator.py`、`unified_property_extractor.py`、`image_handler.py`、`property_type_detector.py`、`auto_heal_parsers.py`、`bulk_auto_heal_diagnose.py`、`run_daily_prediction_diagnostics.py` のすべてが共通定数および `generate_content_with_fallback()` / `resolve_gemini_model_chain()` を使用する。
+
+
+---
+
+## 割安物件ピックアップ不適格物件の除外仕様 (Issue #1941)
+
+割安物件ピックアップ（`send_recommendations.py` および `report_generator.py`）において、以下の4類型の不適格物件を**プログラムでの一次スクリーニング**および**AIでの二次スクリーニング・定性評価**の双方で確実に除外する。
+
+1. **借地権物件**: 土地権利・備考・Web本文に借地権・賃借権・地上権・定期借地・旧法借地・底地等が含まれる物件（`is_leasehold_property`）
+2. **再建築不可物件**: 接道・備考・Web本文に再建築不可・建築不可・建替不可・無道路地・未接道・43条但し書き等が含まれる物件（`is_non_rebuildable_property`）
+3. **駅距離が遠い物件**: 最寄り駅徒歩15分以上、全経路バス利用、または車移動前提（車○分等）の物件（`is_excessive_walk_minutes` / `is_bus_access_property`）
+4. **田舎・過疎エリアの物件**: 最寄り駅乗降客数1万人未満（または非公開・データなし）、および郡部・村エリアの物件（`is_depopulated_station_area` / `is_rural_area_property`）
+
+AI定性評価（`report_generator.py`）ではプロンプトに上記除外ルールおよび `exclude_from_pickup` / `exclude_reason` JSON 出力を強制し、Web本文（`site_text`）のプログラム補完判定と合わせて `send_recommendations.py` Stage 2 配信でスキップする。詳細仕様は `docs/specs/issue_1941_exclude_unsuitable_pickup_properties.md` を参照。

@@ -60,7 +60,7 @@ variable "ml_pipeline_cpu" {
 
 variable "ml_pipeline_memory" {
   type        = string
-  description = "Memory limit for ML Pipeline Cloud Run Job (Issue #809: reduced from 8Gi to 2Gi based on actual utilization <21%)"
+  description = "Memory limit for ML Pipeline Cloud Run Job (Issue #809, #1853: kept at 2Gi for cost control with in-process peak RAM reduction)"
   default     = "2Gi"
 }
 

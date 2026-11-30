@@ -163,7 +163,7 @@ jobs:
             --max-retries=0 \
             --cpu=2 \
             --memory=2Gi \
-            --task-timeout=7200s \
+            --task-timeout=10800s \
             --update-env-vars=APP_GIT_SHA=${{ github.sha }} \
             --region=asia-northeast1
 

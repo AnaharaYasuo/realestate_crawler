@@ -108,7 +108,7 @@ class TestPhase6MlValuationUpgrade:
     def test_chunked_compact_dataframe_memory_and_shape(self):
         """Issue #1517: チャンク化ストリーミングデータローダーによるメモリ圧縮の検証"""
         from package.ml.training.pipeline import _build_compact_dataframe, DEFAULT_MAX_TRAINING_ITEMS
-        assert DEFAULT_MAX_TRAINING_ITEMS == 50000
+        assert DEFAULT_MAX_TRAINING_ITEMS == 25000
 
         chunks = [
             [{'price': 3000.0, 'area': 70.0, 'prefecture': '東京都', 'city': '港区'} for _ in range(100)],
@@ -125,6 +125,7 @@ class TestPhase6MlValuationUpgrade:
         from package.ml.training.pipeline import train_property_type
         src = inspect.getsource(train_property_type)
         assert "del records" not in src
-        assert "del df, second_ensemble" in src
+        assert "del df, sample_weights" in src
+        assert "del second_ensemble" in src
 
 

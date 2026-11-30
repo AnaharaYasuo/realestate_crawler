@@ -105,7 +105,7 @@ class TestTerraformResourceRightsizing:
 
 
 class TestDeployWorkflowResourceSync:
-    """Issue #809: GitHub Actionsデプロイワークフローのリソース設定同期検証"""
+    """Issue #809, #1853: GitHub Actionsデプロイワークフローのリソース設定同期検証"""
 
     def test_deploy_production_ml_pipeline_specs(self):
         content = _read(DEPLOY_WORKFLOW_PATH)
