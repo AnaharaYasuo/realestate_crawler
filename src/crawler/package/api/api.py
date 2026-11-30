@@ -323,13 +323,8 @@ def _check_and_log_wait_progress(
 
 
 def _is_pppoe_rotation_active() -> bool:
-    """健美家等の共有PPPoEローテーション待機中かどうかを返す"""
-    try:
-        from package.parser.kenbiyaParser import KenbiyaParserBase
-
-        return KenbiyaParserBase.get_active_rotation_remaining_seconds() > 0.0
-    except Exception:
-        return False
+    """健美家等の共有PPPoEローテーション待機中かどうかを返す（一覧・詳細の両方を対象）"""
+    return _is_kenbiya_pppoe_rotation_active()
 
 
 def _wait_for_active_fire_and_forget_threads(timeout: float | None = None) -> None:
