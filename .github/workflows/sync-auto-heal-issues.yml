@@ -1,4 +1,4 @@
-﻿name: Sync Auto-Heal Issues
+name: Sync Auto-Heal Issues
 
 on:
   schedule:

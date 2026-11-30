@@ -1,4 +1,4 @@
-﻿name: Auto-Generate Swagger Spec
+name: Auto-Generate Swagger Spec
 
 on:
   pull_request:

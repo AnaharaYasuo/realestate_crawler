@@ -1,4 +1,4 @@
-﻿name: Dependabot Daily Auto-Merge & Self-Healing
+name: Dependabot Daily Auto-Merge & Self-Healing
 
 on:
   schedule:

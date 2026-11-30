@@ -35,6 +35,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir "poetry>=2.0,<3" "poetry-plugin-export>=1.8" \
     && poetry install --no-ansi --no-root \
+    && pip install --no-cache-dir --no-deps "django==5.2.19" \
     && apt-get purge -y --auto-remove build-essential pkg-config \
     && rm -rf /var/lib/apt/lists/*
 

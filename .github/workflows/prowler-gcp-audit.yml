@@ -1,8 +1,8 @@
-﻿name: Prowler GCP Security Posture Audit
+name: Prowler GCP Security Posture Audit
 
 on:
   schedule:
-    - cron: '0 0 * * 1'  # 豈朱ｱ譛域屆 09:00 JST / 00:00 UTC
+    - cron: '0 0 * * 1'  # 毎週月曜 09:00 JST / 00:00 UTC
   workflow_dispatch:
     inputs:
       severity:
