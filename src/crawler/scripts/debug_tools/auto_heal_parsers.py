@@ -814,15 +814,14 @@ def scan_anomalies_and_generate_instructions(failed_steps: list[str] | None = No
         logger.warning(f"Could not scan logs for tracebacks: {tbe}")
 
     three_days_ago = timezone.now() - timedelta(days=3)
-    # needs_parser_fix=True かつ 公開中 (is_published=True) かつ 直近3日以内に評価または詳細取得/検証された物件をスキャン (Issue #665, #1468, #1444, #1951)
+    # needs_parser_fix=True かつ 公開中 (is_published=True) かつ 直近3日以内に評価または詳細取得/検証された物件のみをスキャン
+    # 全公開物件へのフォールバックは数万件のN+1スキャン・3hタイムアウトの原因となるため禁止 (Issue #665, #1468, #1444, #1951, #1965)
     recent_q = Q(analyzed_at__gte=three_days_ago) | Q(last_detail_fetched_at__gte=three_days_ago)
     eval_anomalies = PropertyEvaluation.objects.filter(
         recent_q,
         needs_parser_fix=True,
         is_published=True,
-    )
-    if not eval_anomalies.exists():
-        eval_anomalies = PropertyEvaluation.objects.filter(recent_q, is_published=True)
+    ).exclude(heal_status="source_data_invalid")
 
     for ev in eval_anomalies:
         # recrawl_anomalies.py で隔離済みの source_data_invalid レコードは除外し、ゾンビ再オープンを防ぐ (#1468)

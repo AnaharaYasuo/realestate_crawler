@@ -366,8 +366,10 @@ def _can_stop_shared_proxysql() -> bool:
     return True
 
 
-def run_command(cmd: list[str], desc: str):
-    """リアルタイムログ付きで外部コマンドを実行"""
+def run_command(cmd: list[str], desc: str, timeout_sec: int | None = None):
+    """リアルタイムログ付きで外部コマンドを実行 (timeout_sec 超過時は強制終了, Issue #1965)"""
+    import threading
+
     logger.info(f"=== [START] {desc} ===")
     logger.info(f"Command: {' '.join(cmd)}")
     start_time = time.time()
@@ -382,14 +384,28 @@ def run_command(cmd: list[str], desc: str):
         bufsize=1,
     )
 
-    if proc.stdout is not None:
-        while True:
-            line = proc.stdout.readline()
-            if not line:
-                break
+    def _stream_stdout() -> None:
+        if proc.stdout is None:
+            return
+        for line in proc.stdout:
             print(line, end="", flush=True)
 
-    proc.wait()
+    reader = threading.Thread(target=_stream_stdout, daemon=True)
+    reader.start()
+
+    try:
+        proc.wait(timeout=timeout_sec)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        reader.join(timeout=2)
+        elapsed = time.time() - start_time
+        logger.error(
+            f"=== [TIMEOUT] {desc} (Timeout: {timeout_sec}s, Elapsed: {int(elapsed)}s) ==="
+        )
+        raise RuntimeError(f"Step '{desc}' timed out after {timeout_sec}s")
+
+    reader.join(timeout=5)
     elapsed = time.time() - start_time
 
     if proc.returncode != 0:
@@ -538,7 +554,9 @@ def _run_self_healing_recrawl_and_validation(
 
     try:
         run_command(
-            auto_heal_cmd, "Step 1.5/5: Auto-Heal Instruction Generation for AI Agent"
+            auto_heal_cmd,
+            "Step 1.5/5: Auto-Heal Instruction Generation for AI Agent",
+            timeout_sec=600,
         )
         ops_dir = os.path.dirname(os.path.abspath(__file__))
         sync_cmd = [
@@ -550,6 +568,7 @@ def _run_self_healing_recrawl_and_validation(
             run_command(
                 sync_cmd,
                 "Step 1.6/5: Early Sync Auto-Heal Issues to GitHub",
+                timeout_sec=300,
             )
         except Exception as sync_err:  # noqa: BLE001
             logger.warning(
@@ -557,10 +576,8 @@ def _run_self_healing_recrawl_and_validation(
                 sync_err,
             )
     except RuntimeError as heal_err:
-        if validation_error is None:
-            raise
         logger.warning(
-            "⚠️ Auto-heal instruction fallback also failed after validation error: %s",
+            "⚠️ Step 1.5/5 Auto-heal instruction generation failed/timed out (continuing to ML & recommendations): %s",
             heal_err,
         )
 
