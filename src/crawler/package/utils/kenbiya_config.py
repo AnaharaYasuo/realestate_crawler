@@ -2,7 +2,22 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import os
+from pathlib import Path
+import tempfile
+
+_LIST_ACTIVE_MARKER_DIR: Path = Path(tempfile.gettempdir()) / "kenbiya_list_active"
+_LIST_ACTIVE_MARKER_PREFIX: str = "kenbiya_list_active_"
+
+
+@dataclass(frozen=True)
+class KenbiyaRoute:
+    """Resolved proxy, PPPoE interface, and rotate wait seconds for a single request."""
+
+    proxy_url: str | None
+    interface: str
+    rotate_wait_sec: float
 
 # --- Default Router / PPPoE Settings ---
 DEFAULT_ROUTER_HOST: str = ".".join(["192", "168", "8", "1"])  # Default LAN subnet for GL.iNet routers
@@ -146,3 +161,81 @@ def get_kenbiya_detail_parallel_limit() -> int:
 
 def is_defer_detail_dispatch_enabled() -> bool:
     return env_bool("KENBIYA_DEFER_DETAIL_DISPATCH", False)
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        import psutil  # noqa: PLC0415
+
+        return bool(psutil.pid_exists(pid))
+    except Exception:
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+
+def register_list_crawl_active(pid: int | None = None) -> Path:
+    """Register a marker file indicating this process is actively running a Kenbiya list crawl."""
+    target_pid = pid if pid is not None else os.getpid()
+    _LIST_ACTIVE_MARKER_DIR.mkdir(parents=True, exist_ok=True)
+    marker = _LIST_ACTIVE_MARKER_DIR / f"{_LIST_ACTIVE_MARKER_PREFIX}{target_pid}.marker"
+    marker.write_text(str(target_pid), encoding="utf-8")
+    return marker
+
+
+def unregister_list_crawl_active(pid: int | None = None) -> None:
+    """Remove this process's list-crawl active marker."""
+    target_pid = pid if pid is not None else os.getpid()
+    marker = _LIST_ACTIVE_MARKER_DIR / f"{_LIST_ACTIVE_MARKER_PREFIX}{target_pid}.marker"
+    try:
+        marker.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def is_any_list_crawl_active() -> bool:
+    """Return True if any live Kenbiya process is currently running a list crawl."""
+    if not _LIST_ACTIVE_MARKER_DIR.exists():
+        return False
+    for marker in _LIST_ACTIVE_MARKER_DIR.glob(f"{_LIST_ACTIVE_MARKER_PREFIX}*.marker"):
+        stem = marker.stem
+        pid_str = stem[len(_LIST_ACTIVE_MARKER_PREFIX):]
+        try:
+            pid = int(pid_str)
+        except ValueError:
+            marker.unlink(missing_ok=True)
+            continue
+        if _is_pid_alive(pid):
+            return True
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return False
+
+
+def resolve_kenbiya_route_for_url(url: str) -> KenbiyaRoute:
+    """Resolve the active (proxy_url, interface, rotate_wait_sec) tuple for a Kenbiya request.
+
+    While any Kenbiya list crawl is active, detail URLs use the dedicated detail route (wan_pp1).
+    Once all list crawls have finished, detail URLs automatically fail over to the faster list route
+    (wan_pp2) when KENBIYA_LIST_PROXY is configured.
+    """
+    list_proxy = get_list_proxy_url()
+    detail_proxy = get_detail_proxy_url()
+    if is_kenbiya_detail_url(url) and detail_proxy:
+        if is_any_list_crawl_active() or not list_proxy:
+            return KenbiyaRoute(
+                proxy_url=detail_proxy,
+                interface=get_detail_pppoe_interface(),
+                rotate_wait_sec=resolve_pppoe_rotate_wait_sec(url),
+            )
+    return KenbiyaRoute(
+        proxy_url=list_proxy,
+        interface=get_list_pppoe_interface(),
+        rotate_wait_sec=resolve_pppoe_rotate_wait_sec(""),
+    )
