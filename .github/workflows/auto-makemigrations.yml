@@ -1,4 +1,4 @@
-name: Auto Makemigrations
+﻿name: Auto Makemigrations
 
 on:
   pull_request:
@@ -22,7 +22,7 @@ jobs:
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.14'
 
       - name: Install minimal Django dependencies
         run: |
