@@ -576,12 +576,14 @@ def is_bus_access_property(prop) -> bool:
     return bool(routes) and all(_is_bus_route(prop, i) for i in routes)
 
 def _extract_walk_minute_from_val(val: Any) -> int | None:
-    """数値または文字列から徒歩分数を抽出する"""
+    """数値または文字列から徒歩分数を抽出する（車・バス表記は除外）"""
     if val is None or val == "" or val == "-":
         return None
     if isinstance(val, (int, float)):
         return int(val)
     val_str = str(val)
+    if _CAR_ACCESS_RE.search(val_str):
+        return None
     m = re.search(r'(\d+)', val_str)
     if m:
         try:
@@ -632,16 +634,111 @@ def get_valid_station_routes(prop) -> list[dict]:
 
     return routes
 
+_LEASEHOLD_RE = re.compile(
+    r"(?:定期借地|旧法借地|新法借地|転借地|借地権|借地|賃借権|地上権|底地)"
+)
+_LEASEHOLD_NEGATION_RE = re.compile(
+    r"(?:借地権?(?:なし|無し|ではありません|ではない|対象外|含まず))"
+)
+_NON_REBUILDABLE_RE = re.compile(
+    r"(?:再建築不可|建築不可|建替不可|建て替え不可|建替え不可|"
+    r"再建築(?:は)?できません|無道路地|未接道|"
+    r"接道義務.{0,6}(?:満たさ|不適合|なし)|43条(?:但し書き|ただし書き|2項))"
+)
+_CAR_ACCESS_RE = re.compile(r"(?:車|自動車|マイカー)\s*\d+\s*分")
+_RURAL_ADDRESS_RE = re.compile(r"(?:[^\s都道府県]+郡|[^\s都道府県市区郡]+村)")
+
+
+def _collect_property_texts(prop, field_names: tuple[str, ...]) -> list[str]:
+    texts = []
+    for fname in field_names:
+        val = getattr(prop, fname, None)
+        if isinstance(val, str) and val.strip() and val.strip() != "-":
+            texts.append(val.strip())
+    return texts
+
+
+def is_leasehold_property(prop) -> bool:
+    """借地権・賃借権・地上権・底地などの借地物件を判定する (Issue #1941)。"""
+    texts = _collect_property_texts(
+        prop,
+        (
+            "tochiKenri",
+            "landRight",
+            "kenri",
+            "title",
+            "name",
+            "bukkenName",
+            "other",
+            "biko",
+            "comment",
+            "remarks",
+            "catchCopy",
+            "appealPoint",
+        ),
+    )
+    for text in texts:
+        cleaned = _LEASEHOLD_NEGATION_RE.sub("", text)
+        if _LEASEHOLD_RE.search(cleaned):
+            return True
+    return False
+
+
+def is_non_rebuildable_property(prop) -> bool:
+    """再建築不可・無道路地・未接道・43条但し書き等の物件を判定する (Issue #1941)。"""
+    texts = _collect_property_texts(
+        prop,
+        (
+            "setsudou",
+            "saikenchiku",
+            "title",
+            "name",
+            "bukkenName",
+            "other",
+            "biko",
+            "comment",
+            "remarks",
+            "catchCopy",
+            "appealPoint",
+            "hourei",
+        ),
+    )
+    return any(_NON_REBUILDABLE_RE.search(text) for text in texts)
+
+
+def is_rural_area_property(prop) -> bool:
+    """郡部・村などの田舎・過疎エリア物件を判定する (Issue #1941)。"""
+    texts = _collect_property_texts(prop, ("city", "address", "shozaichi"))
+    return any(_RURAL_ADDRESS_RE.search(text) for text in texts)
+
+
+def _has_car_only_access(prop) -> bool:
+    """徒歩分数が取得できず車移動前提（車○分等）のアクセス表記のみかを判定する (Issue #1941)。"""
+    access_texts = _collect_property_texts(
+        prop,
+        (
+            "traffic",
+            "railwayWalkMinute1Str",
+            "railwayWalkMinute2Str",
+            "railwayWalkMinute3Str",
+            "railwayWalkMinute4Str",
+            "railwayWalkMinute5Str",
+        ),
+    )
+    return any(_CAR_ACCESS_RE.search(text) for text in access_texts)
+
+
 def is_excessive_walk_minutes(prop) -> bool:
     """
-    最寄り駅から徒歩15分以上の物件か判定する (Issue #1551)。
+    最寄り駅から徒歩15分以上（または車移動前提）の物件か判定する (Issue #1551, #1941)。
     - 有効な駅徒歩情報が存在し、最短徒歩分数が MAX_RECOMMEND_WALK_MINUTES (14分) を超える（>= 15分）場合は True
     - 徒歩のみの経路が存在する場合はその最短を優先。
+    - 徒歩分数が取得できず車移動前提（車○分等）の場合は True
     - 徒歩情報が一切ない場合は除外しない（False）。
     """
     routes = get_valid_station_routes(prop)
     if not routes:
-        return False
+        return _has_car_only_access(prop)
 
     walk_mins = [
         r["walk_min"] for r in routes
@@ -652,7 +749,7 @@ def is_excessive_walk_minutes(prop) -> bool:
         walk_mins = [r["walk_min"] for r in routes if r["walk_min"] is not None]
 
     if not walk_mins:
-        return False
+        return _has_car_only_access(prop)
 
     min_walk = min(walk_mins)
     return min_walk > MAX_RECOMMEND_WALK_MINUTES
@@ -693,6 +790,21 @@ def is_depopulated_station_area(prop) -> bool:
 def _evaluate_candidate(eval_rec, prop) -> tuple:
     asking_price = getattr(prop, "price", 0)
     if not asking_price or asking_price <= 0:
+        return False, "", 0.0
+
+    # 借地権物件はピックアップ対象外 (Issue #1941)
+    if is_leasehold_property(prop):
+        logger.info(f"Skipping alert (leasehold property): {getattr(prop, 'pageUrl', '')}")
+        return False, "", 0.0
+
+    # 再建築不可物件はピックアップ対象外 (Issue #1941)
+    if is_non_rebuildable_property(prop):
+        logger.info(f"Skipping alert (non-rebuildable property): {getattr(prop, 'pageUrl', '')}")
+        return False, "", 0.0
+
+    # 郡部・村などの田舎・過疎エリアはピックアップ対象外 (Issue #1941)
+    if is_rural_area_property(prop):
+        logger.info(f"Skipping alert (rural area property): {getattr(prop, 'pageUrl', '')}")
         return False, "", 0.0
 
     # バス利用物件はピックアップ対象外 (Issue #1244)
@@ -1415,9 +1527,18 @@ def send_recommendations():
             time.sleep(2.0)
 
     sent_count = 0
+    ai_excluded_count = 0
     channel_counts: dict[str, int] = {}
     for _, eval_rec, prop, reason in top_candidates:
         cached_rep = report_cache.get(eval_rec.property_url)
+        if isinstance(cached_rep, dict) and cached_rep.get("exclude_from_pickup"):
+            ai_excluded_count += 1
+            logger.info(
+                "Skipping alert (AI pickup exclusion: %s): %s",
+                cached_rep.get("exclude_reason") or "unsuitable property",
+                eval_rec.property_url,
+            )
+            continue
         if _dispatch_single_recommendation(eval_rec, prop, reason, report_data=cached_rep):
             sent_count += 1
             metrics.record_processed(1)
@@ -1430,9 +1551,14 @@ def send_recommendations():
             metrics.record_failed(1)
 
     metrics.finish()
-    logger.info("Recommendation sending completed. Sent: %d properties.", sent_count)
+    logger.info(
+        "Recommendation sending completed. Sent: %d properties (AI excluded: %d).",
+        sent_count,
+        ai_excluded_count,
+    )
     now_utc = datetime.datetime.now(datetime.UTC)
-    dispatch_all_failed = bool(top_candidates) and sent_count == 0
+    eligible_dispatch_count = len(top_candidates) - ai_excluded_count
+    dispatch_all_failed = eligible_dispatch_count > 0 and sent_count == 0
     _record_recommendation_heartbeat(
         {
             "completed_at_utc": now_utc.isoformat(),
@@ -1441,8 +1567,9 @@ def send_recommendations():
             "scanned_count": len(candidates),
             "matched_count": len(matched_candidates),
             "selected_count": len(top_candidates),
+            "ai_excluded_count": ai_excluded_count,
             "sent_count": sent_count,
-            "failed_count": len(top_candidates) - sent_count,
+            "failed_count": eligible_dispatch_count - sent_count,
             "channel_counts": channel_counts,
         }
     )
