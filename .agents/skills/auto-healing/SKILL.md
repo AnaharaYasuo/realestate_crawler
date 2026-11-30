@@ -8,6 +8,9 @@ description: 直近のクローリング監視や全アラートSlackチャン�
 このスキルは、クローリング監視アラートや0件取得検出時（またはユーザーからの `/auto-heal` 指示時）にトリガーされ、人手を介さずに全自動でバグ修正および後修復検証を行う実行ガイドラインです。
 
 ## 実行原則（トークン節約＆効率化）
+* **根本原因優先・対症療法禁止原則 (Root-Cause First / No Symptom Patching)**:
+  - データ検証エラー・パース異常・異常値検知に対処する際、目先の検証処理をスキップ・緩和したり例外を握りつぶしたりする対症療法を厳禁とする。
+  - 必ずデータフローの上流（生HTML → パーサー → コンバータ → バリデータ → DB保存）へ遡り、不正データが発生した真の原因箇所を特定して発生源そのものを修正すること（外部サイト側の元データ欠損が一次証跡の生HTMLで確認された場合のみ、根拠を明記した上で仕様調整を許容）。
 * **証拠起点調査原則 (Evidence-First Investigation) ＆ 保存生HTML最優先利用**:
   - 自己修復調査を行う際、**必ず直近の実行ログで保存された logs/runs/<日付>/error_pages/ または GCS 上のエラー生HTML（一覧0件時の zero_count_list.html や詳細パース失敗HTML）をオフラインで読み込み、DOM構造やエラーメッセージの事実確認を行うことを絶対義務**とする。現場の生HTMLを確認せずに外部サイトへの再リクエストを推測で行ってはならない。
 * **発生頻度順（Top-50 First）優先修復 ＆ 実行契機の限定**:
@@ -31,7 +34,9 @@ description: 直近のクローリング監視や全アラートSlackチャン�
 - **【完了定義】**: 各 Issue の修復は、単体修正・PR作成時点や `master` マージ時点ではなく、**「`production` ブランチへのリリースPRマージ完了および本番デプロイ（`Deploy Production`）の成功確認」をもって初めて完了とする。**
 
 1. **対象 Issue の高速判定と全件バッチグループ化**:
-   - `python src/crawler/scripts/ops/sync_auto_heal_issues.py --list-actionable` を実行し、未解決 Issue 一覧（`issues`）を取得する。`count == 0` の場合は追加調査を行わず即座に完了報告して終了する（トークン消費最小化）。
+   - `python src/crawler/scripts/ops/sync_auto_heal_issues.py --list-actionable` を実行し、未解決 Issue 一覧（`issues`）を取得する。
+   - **【GCS 最新テレメトリ自動同期（cron 遅延対策）】**: `--list-actionable` はデフォルトで実行前に GCS（`auto_heal/latest_instruction.json`, `monitoring/recommendation_last_success.json`, `monitoring/ml_pipeline_last_status.json`）から最新テレメトリを同期して GitHub Issue へ反映する（同期のみ抑止したい場合は `--no-sync`）。これにより GitHub Actions のスケジュール cron 遅延があっても、当日の割安物件通知未配信・一部配信失敗・MLパイプライン異常（OOM / タイムアウト / 失敗）を確実に取りこぼさずオートヒール対象とする。
+   - `count == 0` の場合は追加調査を行わず即座に完了報告して終了する（トークン消費最小化）。
    - `count > 0` の場合、リストされた未着手の全 Issue をまとめて 1 つの修復ブランチで一括処理する。
 2. **調査・事実確認先行原則 ＆ 試行回数記録（サーキットブレーカー誤作動の完全防止）**:
    - **【着手前インクリメントの絶対禁止】**: コード変更やエラー再現確認を行う前の段階で、機械的に `sync_auto_heal_issues.py --record-attempt <N>` を実行してはならない。未調査のまま試行回数のみを消費し、上限（2回）超過によって誤った `auto-heal:needs-human` エスカレーションを引き起こすことを完全に防ぐ。

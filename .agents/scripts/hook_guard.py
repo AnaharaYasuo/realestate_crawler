@@ -53,6 +53,67 @@ def _check_branch_creation_guard(cmd: str) -> dict | None:
     return None
 
 
+def _resolve_push_cwd(cmd: str) -> str | None:
+    m = re.search(r"(?:Set-Location|cd)\s+['\"]?([^;'\"\s]+)['\"]?", cmd, re.IGNORECASE)
+    if m and os.path.isdir(m.group(1)):
+        return m.group(1)
+    m2 = re.search(r"\bgit\s+-C\s+['\"]?([^;'\"\s]+)['\"]?", cmd)
+    if m2 and os.path.isdir(m2.group(1)):
+        return m2.group(1)
+    return None
+
+
+def _load_static_audit_module():
+    import importlib.util
+
+    audit_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static_audit_gate.py")
+    spec = importlib.util.spec_from_file_location("static_audit_gate", audit_path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _check_push_cognitive_complexity(cmd: str) -> dict | None:
+    """Shift-left SonarCloud S3776 cognitive complexity check before git push."""
+    cwd = _resolve_push_cwd(cmd) or os.getcwd()
+    try:
+        out = subprocess.check_output(
+            ["git", "diff", "--name-only", "origin/master...HEAD"],
+            cwd=cwd,
+            text=True,
+            timeout=5,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        return None
+    py_files = [
+        os.path.join(cwd, f.strip())
+        for f in out.splitlines()
+        if f.strip().endswith(".py") and "/tests/" not in f.replace("\\", "/")
+    ]
+    if not py_files:
+        return None
+    try:
+        mod = _load_static_audit_module()
+        if mod is None:
+            return None
+        violations: list[str] = []
+        for path in py_files:
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8", errors="ignore") as fh:
+                    violations.extend(mod.audit_cognitive_complexity(fh.read(), filename=path))
+        if violations:
+            return {
+                "decision": "deny",
+                "reason": "SonarCloud S3776 cognitive complexity guard (>15) blocked git push:\n" + "\n".join(violations[:5]),
+            }
+    except Exception:
+        return None
+    return None
+
+
 def _check_issue_pr_and_push_guard(cmd: str) -> dict | None:
     branch_verdict = _check_branch_creation_guard(cmd)
     if branch_verdict is not None:
@@ -95,8 +156,29 @@ def _check_issue_pr_and_push_guard(cmd: str) -> dict | None:
                         "decision": "deny",
                         "reason": "Principle 4 (SDD) violation: PR to master must include a 7-domain SSOT specification update (docs/1_... through docs/7_.../*.md).",
                     }
+                has_src_code = any(f.startswith("src/") and not _is_test_file_path(f) for f in changed)
+                has_unit_test = any(re.match(r"^src/crawler/tests/.*\.py$", f) for f in changed)
+                if has_src_code and not has_unit_test:
+                    return {
+                        "decision": "deny",
+                        "reason": "Principle 4 (TDD) violation: PR modifying src/ must include unit test addition/update under src/crawler/tests/**/*.py.",
+                    }
             except (subprocess.SubprocessError, OSError):
                 open_prs = ""
+        if not is_release_pr and title_match and not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                issue_body = subprocess.check_output(
+                    ["gh", "issue", "view", title_match.group(1), "--json", "body", "--jq", ".body"],
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                )
+                if not re.search(r"- \[[ xX]\]", issue_body or ""):
+                    return {
+                        "decision": "deny",
+                        "reason": f"Principle 4 violation: Issue #{title_match.group(1)} does not define any Acceptance Criteria checkboxes ('- [ ]' or '- [x]').",
+                    }
+            except (subprocess.SubprocessError, OSError):
+                pass
 
     push_match = re.search(
         r"\bgit\s+(?:-C\s+\S+\s+)?push\s+(?:-[a-zA-Z-]+\s+)*origin\s+(?!--delete\b|-d\b|:)([A-Za-z0-9._/-]+)",
@@ -109,6 +191,9 @@ def _check_issue_pr_and_push_guard(cmd: str) -> dict | None:
                 "decision": "deny",
                 "reason": f"Principle 4 violation: Pushing branch '{branch}' without a GitHub Issue number in the branch name is forbidden.",
             }
+        complexity_verdict = _check_push_cognitive_complexity(cmd)
+        if complexity_verdict:
+            return complexity_verdict
     return None
 
 

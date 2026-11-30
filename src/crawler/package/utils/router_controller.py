@@ -9,12 +9,26 @@ while maintaining the primary cross-pass (ds-xpass) connection for all other tra
 from __future__ import annotations
 
 import logging
-import os
 import random
 import time
 
+from package.utils.kenbiya_config import (
+    DEFAULT_LUCI_GOTO_TIMEOUT_MS,
+    DEFAULT_PPPOE_CONNECT_TIMEOUT_SEC,
+    DEFAULT_PROXY_PROBE_TIMEOUT_SEC,
+    get_all_pppoe_interfaces,
+    get_detail_pppoe_interface,
+    get_list_pppoe_interface,
+    get_router_host,
+    get_router_password,
+    is_cloud_environment,
+)
+
 logger = logging.getLogger(__name__)
 _PASSWORD_INPUT_SELECTOR = "input[type=password]"
+
+PPPOE_LIST_INTERFACE = get_list_pppoe_interface()
+PPPOE_DETAIL_INTERFACE = get_detail_pppoe_interface()
 
 def _generate_random_mac() -> str:
     """Generate a random locally-administered unicast MAC address (02:xx:xx:xx:xx:xx)."""
@@ -25,27 +39,24 @@ def _generate_random_mac() -> str:
 def reconnect_router_pppoe(
     host: str | None = None,
     password: str | None = None,
-    interface: str = "wan_pppoe",
+    interface: str = PPPOE_LIST_INTERFACE,
     disconnect_wait_sec: float = 15.0,
-    connect_timeout_sec: float = 30.0,
+    connect_timeout_sec: float = DEFAULT_PPPOE_CONNECT_TIMEOUT_SEC,
 ) -> dict[str, str | bool | None]:
     """Signals GL.iNet / OpenWrt LuCI to drop and reconnect PPPoE interface.
 
     Returns dict with status, previous_ip, and new_ip.
     """
-    host = host or os.getenv("GL_ROUTER_HOST", "")
-    if not host:
-        host = ".".join(["192", "168", "8", "1"])  # Default LAN subnet for GL.iNet routers
-    password = password or os.getenv("GL_ROUTER_PASSWORD")
+    host = get_router_host(host)
+    password = get_router_password(password)
 
     if not password:
         logger.info("GL_ROUTER_PASSWORD not configured. Skipping PPPoE reconnect.")
         return {"success": False, "skipped": True, "reason": "no_password"}
 
     # Cloud environment check: only execute in local / non-cloud environments
-    is_cloud = os.getenv("IS_CLOUD") or os.getenv("K_SERVICE") or os.getenv("CLOUD_RUN_JOB")
-    if is_cloud:
-        logger.info("Cloud environment detected (%s). Skipping local router PPPoE reconnect.", is_cloud)
+    if is_cloud_environment():
+        logger.info("Cloud environment detected. Skipping local router PPPoE reconnect.")
         return {"success": False, "skipped": True, "reason": "cloud_environment"}
 
     try:
@@ -70,7 +81,7 @@ def reconnect_router_pppoe(
             # 1. Login to LuCI (LuCI runs on local LAN router over HTTP port 8080)
             scheme = "http"  # nosonar: S5332 LAN-only router web interface
             login_url = f"{scheme}://{host}:8080/cgi-bin/luci/"
-            page.goto(login_url, timeout=15000)
+            page.goto(login_url, timeout=DEFAULT_LUCI_GOTO_TIMEOUT_MS)
             page.wait_for_timeout(1000)
             page.fill(_PASSWORD_INPUT_SELECTOR, password)
             page.press(_PASSWORD_INPUT_SELECTOR, "Enter")
@@ -78,7 +89,7 @@ def reconnect_router_pppoe(
 
             # 2. Navigate to Network Interfaces to initialize LuCI session & network models
             net_url = f"{scheme}://{host}:8080/cgi-bin/luci/admin/network/network"
-            page.goto(net_url, timeout=15000)
+            page.goto(net_url, timeout=DEFAULT_LUCI_GOTO_TIMEOUT_MS)
             page.wait_for_timeout(2000)
 
             # Get current IP
@@ -166,7 +177,7 @@ def ensure_router_pppoe_reconnected() -> None:
 
     Safely attempts PPPoE reconnect if configured, never crashing caller on error.
     """
-    if not os.getenv("GL_ROUTER_PASSWORD"):
+    if not get_router_password():
         return
     try:
         reconnect_router_pppoe()
@@ -177,14 +188,14 @@ def ensure_router_pppoe_reconnected() -> None:
 def disconnect_router_pppoe(
     host: str | None = None,
     password: str | None = None,
-    interface: str = "wan_pppoe",
+    interface: str = PPPOE_LIST_INTERFACE,
 ) -> dict:
     """Disconnect the PPPoE interface on the GL.iNet GL-MT3000 router via LuCI."""
-    host = host or os.getenv("GL_ROUTER_HOST")
-    password = password or os.getenv("GL_ROUTER_PASSWORD")
+    host = get_router_host(host)
+    password = get_router_password(password)
 
     result = {"success": False, "error": None}
-    if not host or not password or os.getenv("IS_CLOUD") or os.getenv("K_SERVICE"):
+    if not host or not password or is_cloud_environment():
         return result
 
     try:
@@ -199,12 +210,15 @@ def disconnect_router_pppoe(
             browser = p.chromium.launch(headless=True)
             page = browser.new_page()
             scheme = "http"  # nosonar: S5332 LAN-only router web interface
-            page.goto(f"{scheme}://{host}:8080/cgi-bin/luci/", timeout=15000)
+            page.goto(f"{scheme}://{host}:8080/cgi-bin/luci/", timeout=DEFAULT_LUCI_GOTO_TIMEOUT_MS)
             page.wait_for_timeout(1000)
             page.fill(_PASSWORD_INPUT_SELECTOR, password)
             page.press(_PASSWORD_INPUT_SELECTOR, "Enter")
             page.wait_for_timeout(2000)
-            page.goto(f"{scheme}://{host}:8080/cgi-bin/luci/admin/network/network", timeout=15000)
+            page.goto(
+                f"{scheme}://{host}:8080/cgi-bin/luci/admin/network/network",
+                timeout=DEFAULT_LUCI_GOTO_TIMEOUT_MS,
+            )
             page.wait_for_timeout(2000)
 
             res = page.evaluate(f"""async () => {{
@@ -222,13 +236,47 @@ def disconnect_router_pppoe(
 
 
 def ensure_router_pppoe_disconnected() -> None:
-    """Safely disconnect PPPoE at the end of local crawler execution."""
-    if not os.getenv("GL_ROUTER_PASSWORD"):
+    """Safely disconnect both list and detail PPPoE interfaces at the end of local crawler execution."""
+    if not get_router_password():
         return
+    for iface in get_all_pppoe_interfaces():
+        try:
+            disconnect_router_pppoe(interface=iface)
+        except Exception as e:
+            logger.warning(
+                "Optional PPPoE post-flight disconnect for %s encountered non-fatal error: %s",
+                iface,
+                e,
+            )
+
+
+def ensure_proxy_pppoe_up(
+    proxy_url: str,
+    interface: str,
+    probe_timeout_sec: float = DEFAULT_PROXY_PROBE_TIMEOUT_SEC,
+) -> bool:
+    """Verify proxy_url is reachable; if not, reconnect the backing PPPoE interface."""
+    if not proxy_url:
+        return True
+    import urllib.request  # noqa: PLC0415
+
     try:
-        disconnect_router_pppoe()
+        proxy = urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+        opener = urllib.request.build_opener(proxy)
+        with opener.open("https://api.ipify.org", timeout=probe_timeout_sec) as resp:
+            ip = resp.read().decode("utf-8", errors="ignore").strip()
+        logger.info("[RouterPreflight] Proxy %s (%s) is reachable (ip=%s)", proxy_url, interface, ip)
+        return True
     except Exception as e:
-        logger.warning("Optional PPPoE post-flight disconnect encountered non-fatal error: %s", e)
+        logger.warning(
+            "[RouterPreflight] Proxy %s (%s) unreachable (%s); reconnecting %s...",
+            proxy_url,
+            interface,
+            e,
+            interface,
+        )
+        res = reconnect_router_pppoe(interface=interface, disconnect_wait_sec=2.0)
+        return bool(res.get("success"))
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")

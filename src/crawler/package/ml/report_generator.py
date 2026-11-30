@@ -48,6 +48,56 @@ MAX_RAW_BYTES = 2 * 1024 * 1024  # 2MB 応答上限 (CodeRabbit 指摘)
 ALLOWED_RATINGS = {"AAA", "AA", "A", "B"}
 STATUS_LABELS = {"空室", "更地", "満室", "稼働中", "未入居", "新築"}
 
+_SITE_LEASEHOLD_RE = re.compile(
+    r"定期借地|旧法借地|新法借地|転借地|借地権|借地|賃借権|地上権|底地"
+)
+_SITE_LEASEHOLD_NEGATION_RE = re.compile(
+    r"借地権?(?:なし|無し|ではありません|ではない|対象外|含まず)"
+)
+_SITE_NON_REBUILDABLE_RE = re.compile(
+    r"再建築不可|建築不可|建替不可|建て替え不可|建替え不可|"
+    r"再建築は?できません|無道路地|未接道|"
+    r"接道義務.{0,6}(?:満たさ|不適合|なし)|43条(?:但し書き|ただし書き|2項)"
+)
+
+
+def detect_unsuitable_text_reason(text: str | None) -> str | None:
+    """Web本文等から借地・再建築不可の明記を検出し、該当理由を返す (Issue #1941)。"""
+    if not text or not isinstance(text, str):
+        return None
+    reasons: list[str] = []
+    cleaned = _SITE_LEASEHOLD_NEGATION_RE.sub("", text)
+    if _SITE_LEASEHOLD_RE.search(cleaned):
+        reasons.append("借地権")
+    if _SITE_NON_REBUILDABLE_RE.search(text):
+        reasons.append("再建築不可")
+    if not reasons:
+        return None
+    return "Web本文に" + "・".join(reasons) + "の記載あり"
+
+
+def _apply_pickup_exclusion_guard(report_data: dict[str, Any], site_text: str) -> None:
+    """AI判定およびWeb本文補完判定に基づきピックアップ除外フラグとレーティング上限を強制する (Issue #1941)。"""
+    ai_excluded = bool(report_data.get("exclude_from_pickup"))
+    ai_reason = str(report_data.get("exclude_reason") or "").strip()
+    text_reason = detect_unsuitable_text_reason(site_text)
+
+    if ai_excluded or text_reason:
+        report_data["exclude_from_pickup"] = True
+        if ai_reason and text_reason and text_reason not in ai_reason:
+            report_data["exclude_reason"] = f"{ai_reason} / {text_reason}"
+        else:
+            report_data["exclude_reason"] = ai_reason or text_reason or "不適格物件（借地・再建築不可・駅遠・田舎）"
+        report_data["investment_rating"] = "B"
+        try:
+            score = int(float(report_data.get("capital_gain_score", 0) or 0))
+        except (TypeError, ValueError):
+            score = 0
+        report_data["capital_gain_score"] = min(score, 20)
+    else:
+        report_data["exclude_from_pickup"] = False
+        report_data["exclude_reason"] = ""
+
 
 class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     """リダイレクト先URLのSSRF・内部ネットワーク宛先検証ハンドラ"""
@@ -220,8 +270,17 @@ def _build_rag_prompt(
 
 【出力要件】
 ※公的基準地価、国交省ハザード情報、自治体マクロ、駅乗降客数、マンションレビュー過去取引事例（ある場合）の基礎データを必ず各評価項目に織り込んでください。
+※【重要：割安物件ピックアップ除外ルール (Issue #1941)】
+以下のいずれかに該当する場合（物件概要またはWeb本文に記載がある場合を含む）は、割安に見えてもピックアップ対象外として判定してください：
+  1. 借地権物件（旧法借地権・新法借地権・定期借地権・賃借権・地上権・底地等）
+  2. 再建築不可物件（建築不可・建替不可・無道路地・未接道・43条但し書き等）
+  3. 駅距離が遠い物件（最寄り駅徒歩15分以上、バス利用前提、または車移動前提）
+  4. 田舎・過疎エリアの物件（最寄り駅乗降客数1万人未満、郡部・村、需要希薄エリア）
+上記に1つでも該当する場合は、必ず `"exclude_from_pickup": true`、`"exclude_reason"` に具体的理由を記載し、`"investment_rating": "B"`、`"capital_gain_score"` は 20 以下としてください。
 必ず以下のJSONフォーマットのみを返してください。Markdownのコードブロック(```json)は含めないでください。
 {{
+  "exclude_from_pickup": false,
+  "exclude_reason": "",
   "investment_rating": "AAA" または "AA" または "A" または "B",
   "area_evaluation": "【地域要因・需給評価】自治体の人口動態、周辺賃料相場・需給メッシュデータ、ブランド力を踏まえた立地需給・賃料下支え力評価（1〜2文）。",
   "station_evaluation": "【駅力・交通アクセス評価】最寄り駅の乗降客数規模、都心アクセス性、駅徒歩分数の希少性と生活利便性（1〜2文）。",
@@ -740,5 +799,6 @@ def generate_professional_and_danchou_report(
         )
         return None
 
+    _apply_pickup_exclusion_guard(report_data, site_text)
     _persist_report(eval_rec, report_data, far_slack)
     return report_data

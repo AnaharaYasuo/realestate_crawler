@@ -156,11 +156,10 @@ def _record_fire_and_forget_failure(path: str, url: str, exc: BaseException) -> 
 
 
 def _get_fire_and_forget_wait_timeout() -> float:
-    try:
-        val = float(os.getenv("CRAWLER_FIRE_AND_FORGET_WAIT_TIMEOUT", "7200.0"))
-        return val if val >= 0 else 7200.0
-    except (ValueError, TypeError):
-        return 7200.0
+    from package.utils.kenbiya_config import DEFAULT_FIRE_AND_FORGET_WAIT_TIMEOUT_SEC, env_float  # noqa: PLC0415
+
+    val = env_float("CRAWLER_FIRE_AND_FORGET_WAIT_TIMEOUT", DEFAULT_FIRE_AND_FORGET_WAIT_TIMEOUT_SEC)
+    return val if val >= 0 else DEFAULT_FIRE_AND_FORGET_WAIT_TIMEOUT_SEC
 
 
 _last_fire_and_forget_progress_ts: float = 0.0
@@ -172,11 +171,10 @@ def _mark_fire_and_forget_progress() -> None:
 
 
 def _get_fire_and_forget_drain_timeout() -> float:
-    try:
-        val = float(os.getenv("CRAWLER_FIRE_AND_FORGET_DRAIN_TIMEOUT", "300.0"))
-        return val if val >= 0 else 300.0
-    except (ValueError, TypeError):
-        return 300.0
+    from package.utils.kenbiya_config import DEFAULT_FIRE_AND_FORGET_DRAIN_TIMEOUT_SEC, env_float  # noqa: PLC0415
+
+    val = env_float("CRAWLER_FIRE_AND_FORGET_DRAIN_TIMEOUT", DEFAULT_FIRE_AND_FORGET_DRAIN_TIMEOUT_SEC)
+    return val if val >= 0 else DEFAULT_FIRE_AND_FORGET_DRAIN_TIMEOUT_SEC
 
 
 def _poll_active_threads(curr: threading.Thread) -> list[Any]:
@@ -274,10 +272,25 @@ def _touch_active_progress_files() -> None:
         pass
 
 
+def _is_kenbiya_pppoe_rotation_active() -> bool:
+    """Return True if a Kenbiya list or detail PPPoE rotation is currently in progress."""
+    try:
+        from package.parser.kenbiyaParser import KenbiyaParserBase  # noqa: PLC0415
+
+        return (
+            KenbiyaParserBase.get_active_rotation_remaining_seconds("") > 0.0
+            or KenbiyaParserBase.get_active_rotation_remaining_seconds("/re_") > 0.0
+        )
+    except Exception:
+        return False
+
+
 def _is_wait_timeout_exceeded(elapsed: float, idle_elapsed: float, timeout: float, drain_timeout: float) -> bool:
     if timeout > 0 and elapsed >= timeout:
         return True
     if drain_timeout > 0 and idle_elapsed >= drain_timeout:
+        if _is_kenbiya_pppoe_rotation_active():
+            return False
         logger.warning(
             "Fire-and-forget drain timeout (%.1fs without progress) reached; proceeding to cancel and clean up remaining background tasks.",
             drain_timeout,
@@ -310,13 +323,8 @@ def _check_and_log_wait_progress(
 
 
 def _is_pppoe_rotation_active() -> bool:
-    """健美家等の共有PPPoEローテーション待機中かどうかを返す"""
-    try:
-        from package.parser.kenbiyaParser import KenbiyaParserBase
-
-        return KenbiyaParserBase.get_active_rotation_remaining_seconds() > 0.0
-    except Exception:
-        return False
+    """健美家等の共有PPPoEローテーション待機中かどうかを返す（一覧・詳細の両方を対象）"""
+    return _is_kenbiya_pppoe_rotation_active()
 
 
 def _wait_for_active_fire_and_forget_threads(timeout: float | None = None) -> None:
@@ -580,7 +588,14 @@ class CrawlCooldownController:
             )
             return True
 
-    def get_wait_seconds(self, host: str, work_seconds: float, rest_seconds: float, now: float | None = None) -> float:
+    def get_wait_seconds(
+        self,
+        host: str,
+        work_seconds: float,
+        rest_seconds: float,
+        now: float | None = None,
+        shared_window_start: float | None = None,
+    ) -> float:
         if work_seconds <= 0 or rest_seconds <= 0:
             return 0.0
         current = time.monotonic() if now is None else now
@@ -594,6 +609,12 @@ class CrawlCooldownController:
                 self._pause_executed.discard(host)
                 self._window_start[host] = current
                 return 0.0
+            if shared_window_start and shared_window_start > 0.0:
+                elapsed_since_shared = time.time() - shared_window_start
+                if 0.0 <= elapsed_since_shared < work_seconds:
+                    synced_start = current - elapsed_since_shared
+                    if synced_start > self._window_start.get(host, 0.0):
+                        self._window_start[host] = synced_start
             start = self._window_start.get(host)
             if start is None:
                 self._window_start[host] = current
@@ -633,7 +654,17 @@ class CrawlCooldownController:
     ) -> None:
         was_paused = False
         while True:
-            wait_sec = self.get_wait_seconds(host, work_seconds, rest_seconds)
+            shared_start: float | None = None
+            if "kenbiya" in host:
+                try:
+                    from package.parser.kenbiyaParser import KenbiyaParserBase
+
+                    shared_start = KenbiyaParserBase.get_shared_cooldown_window_start()
+                except Exception:
+                    shared_start = None
+            wait_sec = self.get_wait_seconds(
+                host, work_seconds, rest_seconds, shared_window_start=shared_start
+            )
             if wait_sec <= 0.0:
                 if was_paused and on_resume is not None and self.claim_resume_hook(host):
                     await asyncio.to_thread(on_resume, host)
@@ -1833,10 +1864,21 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
             )
             return ""
 
+    def _defer_detail_dispatch_until_list_complete(self) -> bool:
+        """一覧ページの全件巡回完了後に詳細ページ取得を一括投入する2フェーズモードを有効にするか。"""
+        return False
+
     async def _flush_middle_page_chunk(self, chunk_buffer: list[Any], all_results: list[Any]) -> list[Any]:
         if not chunk_buffer:
             return []
         self._touch_watchdog_progress()
+        if self._defer_detail_dispatch_until_list_complete():
+            deferred = getattr(self, "_deferred_detail_items", None)
+            if deferred is None:
+                deferred = []
+                self._deferred_detail_items = deferred
+            deferred.extend(chunk_buffer)
+            return []
         record_thread_activity("middle_page_chunk_flush", current_url=str(getattr(self, "url", "")))
         page_res = await self._callApi(chunk_buffer)
         if isinstance(page_res, list):
@@ -1846,6 +1888,30 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
         del page_res
         gc.collect()
         return []
+
+    async def _flush_deferred_detail_items(self, start_url: str, all_results: list[Any]) -> None:
+        deferred = getattr(self, "_deferred_detail_items", None)
+        if not deferred:
+            return
+        total = len(deferred)
+        logger.info(
+            "[TwoPhaseCrawl] List crawl complete for %s: collected %d items; starting detail dispatch phase.",
+            start_url,
+            total,
+        )
+        self._deferred_detail_items = []
+        chunk_size = 200
+        for idx in range(0, total, chunk_size):
+            chunk = deferred[idx : idx + chunk_size]
+            self._touch_watchdog_progress()
+            record_thread_activity("middle_page_chunk_flush", current_url=str(start_url))
+            page_res = await self._callApi(chunk)
+            if isinstance(page_res, list):
+                all_results.extend(page_res)
+            elif page_res is not None:
+                all_results.append(page_res)
+            del page_res
+            gc.collect()
 
     async def _process_middle_page_stream(self, response, current_url: str, all_results: list[Any]) -> str:
         try:
@@ -1947,6 +2013,20 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
                 return None
             raise
 
+    async def _crawl_start_urls(self, session: aiohttp.ClientSession, primary_url: Any, all_results: list[Any]) -> None:
+        extra_urls = getattr(self, "_extra_start_urls", ()) or ()
+        start_urls = list(primary_url) if isinstance(primary_url, (list, tuple)) else [primary_url]
+        start_urls.extend(extra_urls)
+        for start_url in start_urls:
+            await self._crawl_pages(session, start_url, all_results)
+        if self._defer_detail_dispatch_until_list_complete():
+            label = start_urls[0] if len(start_urls) == 1 else f"{len(start_urls)} areas ({start_urls[0]} ...)"
+            await self._flush_deferred_detail_items(label, all_results)
+
+    def main(self, _url, extra_urls=()):
+        self._extra_start_urls = tuple(extra_urls) if extra_urls else ()
+        return super().main(_url)
+
     async def _crawl_pages(self, session: aiohttp.ClientSession, start_url: str, all_results: list[Any]):
         current_url = start_url
         visited_urls: set[str] = set()
@@ -2000,7 +2080,7 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
             ) as session:
                 self._shared_session = session
                 try:
-                    await self._crawl_pages(session, _url, all_results)
+                    await self._crawl_start_urls(session, _url, all_results)
                     if self._detail_queue is not None:
                         await self._detail_queue.join()
                         for _ in workers:
@@ -2573,11 +2653,14 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
         liability = Decimal(int((monthly_rent * 12.0) / 10000.0 / 0.05)) if monthly_rent else None
         dcf_defaults = await sync_to_async(self._compute_inline_dcf_defaults)(item, property_type)
 
+        from package.utils.data_validator import resolve_canonical_eval_property_type
+
+        eval_ptype = resolve_canonical_eval_property_type(item, property_type)
         eval_record, _ = await sync_to_async(property_eval_cls.objects.update_or_create)(
             property_url=item.pageUrl,
             defaults={
                 "company": company,
-                "property_type": property_type,
+                "property_type": eval_ptype,
                 "property_id": item.id,
                 "first_stage_predicted_price": price_stage1,
                 "is_first_stage_passed": is_passed,
@@ -2864,9 +2947,20 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
         except Exception:
             logger.exception("ML/Image screening error for %s", item.pageUrl)
 
-    async def _handle_saved_property(self, item):
+    async def _save_with_db_recovery(self, item):
         try:
             await self._save_property_and_price_history(item)
+        except OperationalError as db_err:
+            from django.db import connection as dj_connection
+            from package.api.differential import _recover_db_connection
+
+            if not await sync_to_async(_recover_db_connection)(dj_connection, db_err):
+                raise
+            await self._save_property_and_price_history(item)
+
+    async def _handle_saved_property(self, item):
+        try:
+            await self._save_with_db_recovery(item)
             if os.getenv("ENABLE_INLINE_ML_EVALUATION", "false").lower() in ("true", "1"):
                 await self._perform_inline_ml_evaluation(item)
             self._check_crawler_limit()

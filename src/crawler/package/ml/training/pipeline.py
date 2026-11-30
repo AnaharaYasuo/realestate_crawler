@@ -15,6 +15,7 @@ from package.ml.features import FEATURE_SETS
 from package.ml.training.artifacts import (
     save_metadata,
     save_stage_models,
+    sync_existing_metadata_from_storage,
     upload_models_to_storage,
 )
 from package.ml.training.cleaning import clean_training_data
@@ -22,7 +23,6 @@ from package.ml.training.data_loader import (
     collect_model_classes_by_type,
     get_evaluation_and_duplicate_caches,
     stream_training_feature_chunks,
-    stream_training_features,
 )
 from package.ml.training.dummy_data import generate_dummy_data
 from package.ml.training.ensemble import train_and_compare
@@ -35,7 +35,7 @@ from package.utils.newrelic_helper import _read_cpu_metrics, _read_host_memory_f
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MAX_TRAINING_ITEMS = 50000
+DEFAULT_MAX_TRAINING_ITEMS = 25000
 
 
 def _downcast_chunk_columns(df: pd.DataFrame) -> pd.DataFrame:
@@ -70,8 +70,8 @@ def _build_compact_dataframe(chunk_stream: Any) -> pd.DataFrame:
             try:
                 if full_df[col].nunique() < len(full_df) * 0.5:
                     full_df[col] = full_df[col].astype("category")
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                logger.debug("Skipped category downcast for column %s: %s", col, e)
 
     return full_df
 
@@ -128,6 +128,7 @@ def train_property_type(
     allow_dummy_fallback: bool | None = None,
     all_location_encoders: dict[str, Any] | None = None,
     all_p10_conformal: dict[str, Any] | None = None,
+    on_stream_consumed: Any = None,
 ) -> dict[str, Any]:
     """単一種別のデータクレンジング、一次/二次アンサンブル学習、モデル保存を実行"""
     ptype_start = time.perf_counter()
@@ -135,6 +136,8 @@ def train_property_type(
     mem_start_mb = round(mem_start_bytes / (1024 * 1024), 1)
 
     df = _resolve_input_dataframe(features_iterator)
+    if callable(on_stream_consumed):
+        on_stream_consumed()
     initial_count = len(df)
 
     logger.info("\n=========================================")
@@ -217,6 +220,9 @@ def train_property_type(
         all_p10_conformal.setdefault(ptype, {})["second"] = (
             second_ensemble.p10_conformal_offset
         )
+    # 二次モデル学習完了後は df / sample_weights を即時解放し、2GiB RAM 環境での joblib.dump 時ピークを抑える (Issue #1853)
+    del df, sample_weights
+    gc.collect()
     save_stage_models(second_ensemble, model_dir, ptype, "second")
 
     duration = time.perf_counter() - ptype_start
@@ -250,7 +256,7 @@ def train_property_type(
         proc_cpu_pct,
     )
     sys.stdout.flush()
-    del df, second_ensemble
+    del second_ensemble
     gc.collect()
     return summary
 
@@ -308,7 +314,15 @@ def run_training(
         os.environ.get("ML_MAX_TRAINING_ITEMS", str(DEFAULT_MAX_TRAINING_ITEMS))
     )
 
-    for ptype in types_to_train:
+    def _release_eval_caches() -> None:
+        """最終種別のデータ読み込み完了後、学習ピーク前に不要キャッシュを解放 (Issue #1871)"""
+        if isinstance(eval_map, dict):
+            eval_map.clear()
+        if isinstance(duplicate_urls, (set, dict)):
+            duplicate_urls.clear()
+        gc.collect()
+
+    for idx, ptype in enumerate(types_to_train):
         stream = stream_training_feature_chunks(
             ptype,
             models_by_type,
@@ -317,6 +331,7 @@ def run_training(
             mkt_master,
             max_items=max_items,
         )
+        is_last_type = idx == len(types_to_train) - 1
         summary = train_property_type(
             ptype,
             stream,
@@ -327,6 +342,7 @@ def run_training(
             allow_dummy_fallback=allow_dummy_fallback,
             all_location_encoders=all_location_encoders,
             all_p10_conformal=all_p10_conformal,
+            on_stream_consumed=_release_eval_caches if is_last_type else None,
         )
         if summary.get("used_dummy"):
             any_dummy_used = True
@@ -335,6 +351,7 @@ def run_training(
         del stream
         gc.collect()
 
+    sync_existing_metadata_from_storage(model_dir)
     save_metadata(
         model_dir,
         all_ensemble_weights,

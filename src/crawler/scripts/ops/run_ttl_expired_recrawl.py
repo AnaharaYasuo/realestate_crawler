@@ -547,6 +547,26 @@ class LocalProdInfraContext:
             raise
         return self
 
+    @staticmethod
+    def _has_other_active_crawler_processes() -> bool:
+        """Return True if another local crawler process is currently running."""
+        try:
+            import psutil  # noqa: PLC0415
+        except Exception:  # noqa: BLE001
+            return False
+        my_pid = os.getpid()
+        crawler_markers = ("src/crawler/main.py", "src\\crawler\\main.py", "run_all_crawlers.py", "run_pipeline.py")
+        for proc in psutil.process_iter(["pid", "cmdline"]):
+            try:
+                if proc.info.get("pid") == my_pid:
+                    continue
+                cmdline = " ".join(proc.info.get("cmdline") or ())
+                if any(marker in cmdline for marker in crawler_markers):
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+        return False
+
     def __exit__(
         self,
         exc_type: type[BaseException] | None,
@@ -559,8 +579,13 @@ class LocalProdInfraContext:
         except Exception:  # noqa: BLE001
             logger.debug("Ignored error closing DB connection on exit.")
         if self.started_tunnel:
-            logger.info("[LocalProdInfra] Closing self-started IAP tunnel...")
-            self._terminate_tunnel()
+            if self._has_other_active_crawler_processes():
+                logger.info(
+                    "[LocalProdInfra] Keeping self-started IAP tunnel alive because other crawler processes are active."
+                )
+            else:
+                logger.info("[LocalProdInfra] Closing self-started IAP tunnel...")
+                self._terminate_tunnel()
         if self.stop_if_idle_on_exit and (self.started_proxysql or self.force_stop_proxysql_on_exit):
             logger.info(
                 "[LocalProdInfra] Running safe stop check for ProxySQL (skip_traffic_check=%s)...",
@@ -1263,6 +1288,9 @@ def _apply_eval_entry_mutation(
     item = entry.item
     detected_comp = ParseDetailPageAsyncBase._detect_company_name(item) or comp
     detected_ptype = PropertyTypeDetector.detect_from_object(item) or ptype
+    from package.utils.data_validator import resolve_canonical_eval_property_type
+
+    eval_ptype = resolve_canonical_eval_property_type(item, detected_ptype)
     is_valid, reasons = PropertyDataValidator.validate_property(item, detected_ptype)
     prop_id = int(getattr(item, "id", 0) or entry.target.property_id or 0)
 
@@ -1270,7 +1298,7 @@ def _apply_eval_entry_mutation(
         eval_rec = PropertyEvaluation(
             property_url=item.pageUrl,
             company=detected_comp,
-            property_type=detected_ptype,
+            property_type=eval_ptype,
             property_id=prop_id,
             is_published=True,
             needs_parser_fix=not is_valid,
@@ -1287,8 +1315,8 @@ def _apply_eval_entry_mutation(
             eval_rec.property_id = prop_id
         if detected_comp != "unknown" and eval_rec.company != detected_comp:
             eval_rec.company = detected_comp
-        if detected_ptype != "unknown" and eval_rec.property_type != detected_ptype:
-            eval_rec.property_type = detected_ptype
+        if eval_ptype != "unknown" and eval_rec.property_type != eval_ptype:
+            eval_rec.property_type = eval_ptype
         apply_integrity_transition(eval_rec, is_valid=is_valid, reasons=reasons, git_sha=cur_sha, now=now_ts)
         eval_updates[int(eval_rec.pk)] = eval_rec
 

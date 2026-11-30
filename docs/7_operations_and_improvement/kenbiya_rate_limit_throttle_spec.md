@@ -44,3 +44,56 @@
 
 ## マルチイベントループ対応 (Issue #1646)
 - `KenbiyaParserBase._request_lock` を `asyncio.Lock()` から `threading.Lock()` へ変更し、異なるイベントループから呼ばれた際の `RuntimeError: ... is bound to a different event loop` を防止する。
+
+## 予防的60分クールダウンの既定無効化と差分クエリ時のProxySQL自動復旧 (Issue #1890)
+- `src/crawler/package/api/kenbiya.py`: `KENBIYA_COOLDOWN_WORK_SECONDS` のデフォルトを `3600` から `0` に変更し、`COOLDOWN_WORK_SECONDS <= 0` の場合は `_KenbiyaDetailBase._get_cooldown_config()` が `None` を返すようにする。これにより、503 が発生していない安定稼働中に 60 分ごとに不要な 10 分停止を行わずスループットを維持する（実際の 503 検知時は `[Kenbiya503Recovery]` による自動 IP ローテーションが引き続き機能する）。
+- `src/crawler/package/api/differential.py`: `_query_existing_records_sync` で `OperationalError` / `DatabaseError`（`2013`, `2006`, `2003`, `10061`, `lost connection`, `server has gone away`, `can't connect`）を検知した際、`_ensure_proxysql_tunnel_ready()` を呼び出して `proxysql-instance-prod` VM および IAP トンネルを自動復旧してからリトライする。
+
+## Issue #1894: 一覧・詳細レート制限分離 ＆ 2フェーズ遅延ディスパッチ既定無効化
+- 2026-11-28 本番稼働ログ分析により、健美家 WAF の 503 制限は一覧ページ（約 10 分ごとに発火）に集中しており、詳細ページ（`/re_`）は 4.5 時間以上連続アクセスしても 503 ゼロであることが確認された。
+- `src/crawler/package/parser/kenbiyaParser.py`: `_resolve_min_interval(url)` を導入し、一覧ページには `KENBIYA_LIST_MIN_INTERVAL`（既定 `6.0` 秒）、詳細ページ（`/re_` を含む URL）には `KENBIYA_DETAIL_MIN_INTERVAL`（既定 `0.8` 秒・控えめな緩和）を適用する。いずれも未設定かつ `KENBIYA_MIN_INTERVAL` が明示設定されている場合は `KENBIYA_MIN_INTERVAL` へフォールバックする。
+- `src/crawler/package/api/kenbiya.py`: `_KenbiyaStartBase._defer_detail_dispatch_until_list_complete()` は環境変数 `KENBIYA_DEFER_DETAIL_DISPATCH`（既定 `false`）で制御し、デフォルトで一覧巡回と詳細取得を並行パイプライン実行する。
+
+## Issue #1902: 健美家最終プロセス終了時の `wan_pppoe` 自動切断・解放
+- `src/crawler/main.py`: `_release_kenbiya_pppoe_if_last_process(company)` を実装し、`company == "kenbiya"` のクロール終了時（正常終了・例外終了・停止時刻カットオフのすべて）に他の `kenbiya` クローラープロセスが稼働していない場合のみ `ensure_router_pppoe_disconnected()` を呼び出して `wan_pppoe` を切断・解放する。これにより次回開始時の無駄な待機なしにフレッシュな IP で開始できる。
+
+## Issue #1909: IP ローテーション後の全プロセス WAF Cookie 強制破棄
+- `src/crawler/package/parser/kenbiyaParser.py`: `Kenbiya503Recovery` 完了時に共有状態ファイルへ `ip_rotated_at` を記録し、全プロセスが `_throttle_before_request` 内で `ip_rotated_at` の更新を検知したら即座にインメモリ WAF Cookie（`_waf_cookies`）を破棄して新 IP で再取得する。
+
+## Issue #1912: 2本目 PPPoE（`KENBIYA_DETAIL_PROXY`）による詳細ページ経路・Cookie 完全分離
+- `src/crawler/package/parser/kenbiyaParser.py`: 環境変数 `KENBIYA_DETAIL_PROXY`（例: `http://192.168.8.1:8882` / GL-MT3000 上の `wan_pp2` バインド `tinyproxy`）が設定されている場合、詳細ページ（`/re_`）の通信は一覧用セッション・一覧用 WAF Cookie（`_waf_cookies`）とは完全に分離された専用 `curl_cffi` セッション（`_detail_cffi_session`）および `KENBIYA_DETAIL_PROXY` 経由で実行する。これにより一覧（`wan_pp1`）と詳細（`wan_pp2`）の IP・TCP セッション・Cookie を完全に分離する。
+
+## Issue #1918: `wan_pp1` / `wan_pp2` 定数化 ＆ `KENBIYA_LIST_PROXY` 対応 ＆ 一覧・詳細 503 リトライ完全独立
+- `src/crawler/package/utils/router_controller.py`: `PPPOE_LIST_INTERFACE`（既定 `"wan_pp1"`）および `PPPOE_DETAIL_INTERFACE`（既定 `"wan_pp2"`）を定数化し、`router_controller.py` / `kenbiya.py` のハードコード `"wan_pppoe"` を置換する。
+- `src/crawler/package/parser/kenbiyaParser.py`: `_resolve_list_proxy_url(url)` を追加し、`KENBIYA_LIST_PROXY`（例: `http://192.168.8.1:8881`）で一覧ページも明示的にプロキシ経由（`wan_pp1`）へルーティングする。さらに `_get_state_path_for_url(url)` により詳細ページ（`KENBIYA_DETAIL_PROXY` 有効時）は独立した共有状態ファイル（`*_detail.json`）および `wan_pp2` を使用し、一覧（`wan_pp1`）と詳細（`wan_pp2`）の 503 リトライ・IP ローテーションを完全に独立させる。
+
+## Issue #1921: 起動前 PPPoE プロキシ疎通自動復旧 ＆ WAF ウォームアップタイムアウト緩和 ＆ スロットル復帰時再同期
+- `src/crawler/package/utils/router_controller.py` / `src/crawler/main.py`: `ensure_proxy_pppoe_up(proxy_url, interface)` および `_ensure_kenbiya_proxies_ready(company)` を追加し、`kenbiya` 起動時に `KENBIYA_LIST_PROXY` / `KENBIYA_DETAIL_PROXY` が設定されている場合は事前疎通チェックを行い、前回終了時の切断等で不通になっていれば自動で該当 PPPoE インターフェースを再接続（`reconnect_router_pppoe`）する。
+- `src/crawler/package/parser/kenbiyaParser.py`: `_warmup_waf_cookies()` の `page.goto` を `wait_until="domcontentloaded", timeout=30000` に変更し、並列起動時の広告待ちタイムアウトによる Cookie 未取得を防止する。また `_throttle_before_request()` が他プロセスのローテーション完了待ちから復帰した際にも `_sync_ip_rotation_cookie_invalidation()` の再同期と `_sleep_recovery_resume_jitter()` を適用する。
+
+## Issue #1924: 一覧・詳細 PPPoE ローテーション待機時間分離 ＆ プロキシ一時切断リトライ猶予
+- `src/crawler/package/parser/kenbiyaParser.py`:
+  - `_resolve_pppoe_rotate_wait_sec(url)` を追加し、一覧（`KENBIYA_LIST_PPPOE_ROTATE_WAIT_SEC`、例: BB.excite `15` 秒）と詳細（`KENBIYA_DETAIL_PPPOE_ROTATE_WAIT_SEC`、例: 楽天ひかり `600` 秒）で異なる PPPoE 切断待機時間を設定できるようにする（未設定時は従来の `KENBIYA_PPPOE_ROTATE_WAIT_SEC` へフォールバック）。
+  - `_handle_transport_error(e, url, max_timeouts)` を追加し、PPPoE 再接続・`tinyproxy` 再バインド中に発生する一時的なプロキシ接続エラー（`curl: (7)` / `proxy`）では即座に `ServerDownException` とせず、10秒以上（ローテーション実行中なら残時間＋5秒）待機しつつ最大 `max_timeouts + 3` 回までリトライする。
+
+## Issue #1927: PPPoE ローテーション待機中の fire-and-forget 300秒ドレインタイムアウト抑止
+- `src/crawler/package/api/api.py`: `_is_kenbiya_pppoe_rotation_active()` を追加し、`_is_wait_timeout_exceeded()` にて一覧または詳細の PPPoE ローテーション（600秒待機等）が進行中である間は `drain_timeout`（300秒無進捗）による誤検知キャンセルを抑止する。
+- **Issue #1944**: `DEFAULT_FIRE_AND_FORGET_DRAIN_TIMEOUT_SEC` を `0.0`（デフォルト無効化）とし、一覧終了後の詳細取得ドレイン待機を無進捗タイムアウトで強制打ち切りしない設計とする。あわせて `_is_pppoe_rotation_active()` も `_is_kenbiya_pppoe_rotation_active()` へ委譲し、環境変数でドレインタイムアウトを明示有効化した場合でも詳細 (`"/re_"`) ローテーション中に `last_progress_time` と `start` を確実にリセット・延長する。
+
+## Issue #1930: PPPoE ローテーション中の `curl: (28)` タイムアウトへのプロキシ再試行猶予拡張
+- `src/crawler/package/parser/kenbiyaParser.py`: `_handle_transport_error()` のプロキシ一時エラー判定に `curl: (28)`（`tinyproxy` 経由での PPPoE 再接続中ハング・15秒タイムアウト）を追加し、3回連続タイムアウトで即 `ServerDownException` 終了するのを防止する。
+
+## Issue #1915: IP ローテーション後の `curl_cffi` セッション再生成・最終試行の冗長ローテーション抑止・復帰ジッター分散
+- `src/crawler/package/parser/kenbiyaParser.py`:
+  - `_sync_ip_rotation_cookie_invalidation()` で `_waf_cookies = {}` の直接代入ではなく `cls._invalidate_waf_cookies()` を呼び出し、`_waf_cookie_version` を確実にインクリメントして `_get_or_create_cffi_session()` に旧 `curl_cffi` セッションを破棄・再生成させる。
+  - `_getContent()` の最大試行回数を `max_timeouts + 1` とし、最終試行（`is_last_attempt=True`）では `_handle_stale_tokyo_fallback()` による冗長な 600 秒 PPPoE ローテーションをスキップすることで、すべての IP ローテーション後に必ず新 IP でのリクエスト試行を保証する。
+  - `_handle_503_with_pppoe_recovery()` で他プロセスのローテーション完了を待機したプロセスに対し、`_sleep_recovery_resume_jitter()` によるランダム遅延（`KENBIYA_RECOVERY_RESUME_JITTER_MAX`、既定 `45.0` 秒・下限 `5.0` 秒）を挟むことで、復帰直後の同時アクセス衝突を回避する。
+- **設定・タイムアウト・解決関数の集約（`src/crawler/package/utils/kenbiya_config.py`）**:
+  - `kenbiyaParser.py`・`router_controller.py`・`kenbiya.py`・`main.py`・`api.py` に散逸していた環境変数読み込みヘルパー（`env_str` / `env_bool` / `env_int` / `env_float`）、タイムアウト定数（HTTP 15s / Playwright 20s / WAF Warmup 30s / LuCI 15s / Proxy Probe 5s / PPPoE Connect 30s / File Lock 5s / Fire-and-Forget Wait・Drain）、およびプロキシ・インターフェース・PPPoE 待機秒数の解決関数を `kenbiya_config.py` へ単一ソースとして集約する。
+  - デフォルトの PPPoE インターフェース割り当ては、一覧側 `wan_pp2`（BB.excite・即時IP変更）、詳細側 `wan_pp1`（楽天ひかり）とする。
+- **連続タイムアウト / プロキシエラー時の自動 PPPoE 復旧**:
+  - `_handle_transport_error()` で `proxy` / `curl: (7)` / `curl: (28)` が 2 回以上連続した場合、WAF tarpit / 回線不調とみなして `_handle_503_with_pppoe_recovery(url)` を起動し、IP ローテーションで復旧する。
+  - `_getContent()` の `curl_cffi` 使用時リトライ上限は `max_timeouts + 3` とし、PPPoE 復旧後の再試行回数を確保する。
+- **一覧・詳細 URL 別 PPPoE インターフェース明示指定（Issue #1622-#1626）**:
+  - `KenbiyaParserBase._resolve_pppoe_interface_for_url(url)` を導入し、`KENBIYA_DETAIL_PROXY` 対象の詳細 URL（`/re_`）には `get_detail_pppoe_interface()`（既定 `wan_pp1`）、一覧 URL には `get_list_pppoe_interface()`（既定 `wan_pp2`）を返す。
+  - `_rotate_pppoe_ip()` および `_disconnect_pppoe_on_503()` では、`disconnect_wan_pppoe(interface=iface)` / `reconnect_wan_pppoe(interface=iface)` / `_get_wan_pppoe_ip(interface=iface)` を明示的に呼び出し、詳細側の 503 ローテーションが誤って一覧用インターフェースを切断・競合させる事象（およびそれに伴う長時間停滞・クローリング打ち切り）を根本防止する。

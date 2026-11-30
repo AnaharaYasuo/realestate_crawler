@@ -398,11 +398,11 @@ def test_list_actionable_record_attempt_circuit_breaker_and_mark_criteria_done()
     r2 = record_heal_attempt(1410, gh, max_attempts=2)
     assert r2 == {"issue_number": 1410, "attempts": 2, "escalated": False}
 
-    # 3rd attempt exceeds max_attempts=2 -> circuit breaker trips!
+    # 3rd attempt does NOT auto-escalate (auto-escalation is prohibited)
     r3 = record_heal_attempt(1410, gh, max_attempts=2)
-    assert r3 == {"issue_number": 1410, "attempts": 3, "escalated": True}
-    assert "auto-heal:needs-human" in gh.issues[1410]["labels"]
-    assert "auto-heal" not in gh.issues[1410]["labels"]
+    assert r3 == {"issue_number": 1410, "attempts": 3, "escalated": False}
+    assert "auto-heal:needs-human" not in gh.issues[1410]["labels"]
+    assert "auto-heal" in gh.issues[1410]["labels"]
 
     # Check off criteria on #1411
     mark_issue_criteria_done(1410, gh)
@@ -422,7 +422,9 @@ def test_sync_auto_heal_issues_workflow_yaml_structure():
     triggers = parsed.get("on") or parsed.get(True)
     assert "schedule" in triggers
     assert "workflow_dispatch" in triggers
-    assert any(item.get("cron") == "15 21 * * *" for item in triggers["schedule"])
+    crons = [item.get("cron") for item in triggers["schedule"]]
+    assert "15 22 * * *" in crons
+    assert "20 23 * * *" in crons
 
     perms = parsed.get("permissions", {})
     assert perms.get("issues") == "write"
@@ -740,3 +742,110 @@ def test_post_recommendation_auto_heal_trigger_in_run_ml_pipeline():
         assert "Step 4/5: Slack Notification (Hot Property Recommendation)" in executed_descriptions
         assert "Post-Recommendation Anomaly Inspection & Instruction Generation" in executed_descriptions
         assert "Post-Recommendation Auto-Heal Issue Deduplicated Sync" in executed_descriptions
+
+
+def test_enrich_delivery_health_detects_partial_delivery_failure_and_ml_crash_or_timeout():
+    """Verify Issue #1868: partial delivery failures, silent ML failures, and ML timeouts are injected."""
+    from datetime import datetime, timedelta, timezone
+    from scripts.ops.sync_auto_heal_issues import enrich_instruction_with_delivery_health
+
+    jst = timezone(timedelta(hours=9))
+    now_jst = datetime(2026, 11, 27, 7, 30, 0, tzinfo=jst)
+
+    # Case 1: Partial delivery failure (status ok but failed_count > 0) + silent ML failed (empty failed_steps)
+    merged = enrich_instruction_with_delivery_health(
+        None,
+        rec_heartbeat={
+            "completed_date_jst": "2026-11-27",
+            "status": "ok",
+            "sent_count": 10,
+            "failed_count": 2,
+        },
+        ml_status={
+            "date_jst": "2026-11-27",
+            "status": "failed",
+            "failed_steps": [],
+        },
+        now_jst=now_jst,
+    )
+    assert merged is not None
+    steps = merged["failed_pipeline_steps"]
+    assert any("一部配信失敗" in s for s in steps)
+    assert any("ml-pipeline-failed" in s for s in steps)
+
+    # Case 2: ML pipeline hung/timed out (> 190 min in running state)
+    merged_timeout = enrich_instruction_with_delivery_health(
+        None,
+        rec_heartbeat={"completed_date_jst": "2026-11-27", "status": "ok", "failed_count": 0},
+        ml_status={
+            "date_jst": "2026-11-27",
+            "status": "running",
+            "started_at_utc": "2026-11-26T18:00:00+00:00",
+        },
+        now_jst=now_jst,
+    )
+    assert merged_timeout is not None
+    assert any("ml-pipeline-timeout" in s for s in merged_timeout["failed_pipeline_steps"])
+
+
+def test_list_actionable_cli_syncs_gcs_before_listing_and_respects_no_sync(capsys):
+    """Verify Issue #1868: --list-actionable syncs GCS telemetry by default and skips when --no-sync is passed."""
+    from scripts.ops import sync_auto_heal_issues
+
+    fake_gh = FakeGhClient()
+    sample_instruction = {
+        "generated_at": "2026-11-26 22:05:43",
+        "targets": [],
+        "failed_pipeline_steps": ["Step 'Step 2/5: ML Model Re-Training [kodate]' failed with exit code -9"],
+    }
+
+    with (
+        patch.object(sync_auto_heal_issues, "SubprocessGhClient", return_value=fake_gh),
+        patch.object(sync_auto_heal_issues, "_load_gcs_enriched_instruction", return_value=sample_instruction) as mock_load,
+    ):
+        rc = sync_auto_heal_issues.main(["--list-actionable"])
+        assert rc == 0
+        mock_load.assert_called_once()
+        out = json.loads(capsys.readouterr().out)
+        assert out["count"] == 1
+        assert out["issues"][0]["key"].startswith("pipeline:")
+
+    with (
+        patch.object(sync_auto_heal_issues, "SubprocessGhClient", return_value=fake_gh),
+        patch.object(sync_auto_heal_issues, "_load_gcs_enriched_instruction", return_value=sample_instruction) as mock_load_skip,
+    ):
+        rc2 = sync_auto_heal_issues.main(["--list-actionable", "--no-sync"])
+        assert rc2 == 0
+        mock_load_skip.assert_not_called()
+        out2 = json.loads(capsys.readouterr().out)
+        assert out2["count"] == 1
+
+
+def test_enrich_delivery_health_skips_false_positive_before_0700_jst_when_yesterday_succeeded():
+    """Verify Issue #1884: before 07:00 JST delivery window, yesterday's ok heartbeat does not trigger false alert."""
+    from datetime import datetime, timedelta, timezone
+    from scripts.ops.sync_auto_heal_issues import enrich_instruction_with_delivery_health
+
+    jst = timezone(timedelta(hours=9))
+    early_morning_jst = datetime(2026, 11, 28, 3, 30, 0, tzinfo=jst)
+    base = {"generated_at": "2026-11-26 22:05:43", "targets": [], "failed_pipeline_steps": []}
+
+    # Yesterday succeeded -> no false alert before 07:00 JST
+    res_ok = enrich_instruction_with_delivery_health(
+        base,
+        rec_heartbeat={"completed_date_jst": "2026-11-27", "status": "ok", "failed_count": 0},
+        ml_status={"date_jst": "2026-11-27", "status": "succeeded", "failed_steps": []},
+        now_jst=early_morning_jst,
+    )
+    assert res_ok is not None
+    assert not res_ok.get("failed_pipeline_steps")
+
+    # Yesterday ALSO missed (2 days stale) -> still alerts even before 07:00 JST
+    res_stale = enrich_instruction_with_delivery_health(
+        base,
+        rec_heartbeat={"completed_date_jst": "2026-11-26", "status": "ok", "failed_count": 0},
+        ml_status={"date_jst": "2026-11-26", "status": "succeeded", "failed_steps": []},
+        now_jst=early_morning_jst,
+    )
+    assert res_stale is not None
+    assert any("bargain-recommendation-not-delivered" in s for s in res_stale.get("failed_pipeline_steps", []))

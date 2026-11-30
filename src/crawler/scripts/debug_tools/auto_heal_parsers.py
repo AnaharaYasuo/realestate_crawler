@@ -414,13 +414,16 @@ def parse_slack_message_to_targets(text: str, channel_name: str = "", ts: str = 
     return targets
 
 
-async def fetch_all_slack_channel_messages(limit: int = 100) -> list[tuple[str, dict]]:
+async def fetch_all_slack_channel_messages(limit: int = 100, lookback_hours: int = 72) -> list[tuple[str, dict]]:
     token = os.environ.get("SLACK_BOT_TOKEN")
     if not token or os.getenv("PYTEST_CURRENT_TEST"):
         return []
 
+    import time
+
     import aiohttp
     headers = {"Authorization": f"Bearer {token}"}
+    oldest_ts = f"{time.time() - lookback_hours * 3600:.6f}"
     all_msgs = []
     try:
         timeout = aiohttp.ClientTimeout(total=10.0)
@@ -450,7 +453,11 @@ async def fetch_all_slack_channel_messages(limit: int = 100) -> list[tuple[str, 
                     continue
                 hist_url = "https://slack.com/api/conversations.history"
                 try:
-                    async with session.get(hist_url, headers=headers, params={"channel": ch["id"], "limit": limit}) as hresp:
+                    async with session.get(
+                        hist_url,
+                        headers=headers,
+                        params={"channel": ch["id"], "limit": limit, "oldest": oldest_ts},
+                    ) as hresp:
                         if hresp.status != 200:
                             logger.warning(f"conversations.history HTTP {hresp.status} for {ch_name}")
                             continue
@@ -804,15 +811,19 @@ def scan_anomalies_and_generate_instructions(failed_steps: list[str] | None = No
         logger.warning(f"Could not scan logs for tracebacks: {tbe}")
 
     three_days_ago = timezone.now() - timedelta(days=3)
-    # needs_parser_fix=True かつ 公開中 (is_published=True) の物件をスキャン (Issue #665)
+    # needs_parser_fix=True かつ 公開中 (is_published=True) かつ 直近3日以内に評価された物件をスキャン (Issue #665, #1468, #1444)
     eval_anomalies = PropertyEvaluation.objects.filter(
         needs_parser_fix=True,
         is_published=True,
+        analyzed_at__gte=three_days_ago,
     )
     if not eval_anomalies.exists():
         eval_anomalies = PropertyEvaluation.objects.filter(analyzed_at__gte=three_days_ago, is_published=True)
 
     for ev in eval_anomalies:
+        # recrawl_anomalies.py で隔離済みの source_data_invalid レコードは除外し、ゾンビ再オープンを防ぐ (#1468)
+        if getattr(ev, "heal_status", None) == "source_data_invalid":
+            continue
         target = _build_target_from_eval_anomaly(ev)
         if target and target not in heal_targets:
             heal_targets.append(target)
