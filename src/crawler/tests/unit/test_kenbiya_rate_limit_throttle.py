@@ -410,6 +410,38 @@ def test_is_pppoe_rotation_active_detects_detail_interface_rotation():
         assert crawler_api._is_pppoe_rotation_active() is True
 
 
+def test_resolve_kenbiya_route_switches_detail_to_wan_pp2_when_no_list_active(monkeypatch, tmp_path):
+    from package.utils import kenbiya_config as kc
+
+    monkeypatch.setenv("KENBIYA_LIST_PROXY", "http://192.168.8.1:8882")
+    monkeypatch.setenv("KENBIYA_DETAIL_PROXY", "http://192.168.8.1:8881")
+    monkeypatch.setenv("GL_ROUTER_LIST_INTERFACE", "wan_pp2")
+    monkeypatch.setenv("GL_ROUTER_DETAIL_INTERFACE", "wan_pp1")
+    monkeypatch.setenv("KENBIYA_LIST_PPPOE_ROTATE_WAIT_SEC", "15")
+    monkeypatch.setenv("KENBIYA_DETAIL_PPPOE_ROTATE_WAIT_SEC", "600")
+    monkeypatch.setattr(kc, "_LIST_ACTIVE_MARKER_DIR", tmp_path)
+
+    detail_url = "https://www.kenbiya.com/pp1/s/tokyo/re_12345/"
+
+    # While a list crawl is active, detail uses wan_pp1 (600s)
+    kc.register_list_crawl_active()
+    try:
+        assert kc.is_any_list_crawl_active() is True
+        route_during_list = kc.resolve_kenbiya_route_for_url(detail_url)
+        assert route_during_list.proxy_url == "http://192.168.8.1:8881"
+        assert route_during_list.interface == "wan_pp1"
+        assert route_during_list.rotate_wait_sec == 600.0
+    finally:
+        kc.unregister_list_crawl_active()
+
+    # After all list crawls finish, detail fails over to wan_pp2 (15s)
+    assert kc.is_any_list_crawl_active() is False
+    route_after_list = kc.resolve_kenbiya_route_for_url(detail_url)
+    assert route_after_list.proxy_url == "http://192.168.8.1:8882"
+    assert route_after_list.interface == "wan_pp2"
+    assert route_after_list.rotate_wait_sec == 15.0
+
+
 def test_kenbiya_config_centralized_defaults_and_resolvers(monkeypatch):
     from package.utils import kenbiya_config as kc
 
