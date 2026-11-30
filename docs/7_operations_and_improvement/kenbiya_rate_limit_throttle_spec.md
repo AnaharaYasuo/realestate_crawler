@@ -93,3 +93,6 @@
 - **連続タイムアウト / プロキシエラー時の自動 PPPoE 復旧**:
   - `_handle_transport_error()` で `proxy` / `curl: (7)` / `curl: (28)` が 2 回以上連続した場合、WAF tarpit / 回線不調とみなして `_handle_503_with_pppoe_recovery(url)` を起動し、IP ローテーションで復旧する。
   - `_getContent()` の `curl_cffi` 使用時リトライ上限は `max_timeouts + 3` とし、PPPoE 復旧後の再試行回数を確保する。
+- **一覧・詳細 URL 別 PPPoE インターフェース明示指定（Issue #1622-#1626）**:
+  - `KenbiyaParserBase._resolve_pppoe_interface_for_url(url)` を導入し、`KENBIYA_DETAIL_PROXY` 対象の詳細 URL（`/re_`）には `get_detail_pppoe_interface()`（既定 `wan_pp1`）、一覧 URL には `get_list_pppoe_interface()`（既定 `wan_pp2`）を返す。
+  - `_rotate_pppoe_ip()` および `_disconnect_pppoe_on_503()` では、`disconnect_wan_pppoe(interface=iface)` / `reconnect_wan_pppoe(interface=iface)` / `_get_wan_pppoe_ip(interface=iface)` を明示的に呼び出し、詳細側の 503 ローテーションが誤って一覧用インターフェースを切断・競合させる事象（およびそれに伴う長時間停滞・クローリング打ち切り）を根本防止する。

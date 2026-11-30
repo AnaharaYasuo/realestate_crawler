@@ -716,7 +716,7 @@ def test_503_pppoe_rotation_repeats_until_ip_changes(tmp_path, monkeypatch):
     sleep_mock = AsyncMock()
 
     with patch.object(kenbiya_api, "_run_router_ssh", side_effect=lambda cmd: ssh_cmds.append(cmd) or ""), patch.object(
-        kenbiya_api, "_get_wan_pppoe_ip", side_effect=lambda: next(ips)
+        kenbiya_api, "_get_wan_pppoe_ip", side_effect=lambda *args, **kwargs: next(ips)
     ), patch.object(kenbiya_api, "_ensure_proxysql_tunnel_ready", return_value=True) as mock_proxysql, patch(
         "package.parser.kenbiyaParser.asyncio.sleep", sleep_mock
     ):
