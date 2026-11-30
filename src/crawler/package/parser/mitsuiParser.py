@@ -684,7 +684,7 @@ class MitsuiMansionParser(MitsuiParser, MansionParserBase):
     
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         page_url = str(getattr(item, "pageUrl", "") or "").lower()
-        if any(p in page_url for p in (self._MITSUI_TOCHI_PATH, self._MITSUI_KODATE_PATH)):
+        if not getattr(item, "_switched_from_property_type", None) and any(p in page_url for p in (self._MITSUI_TOCHI_PATH, self._MITSUI_KODATE_PATH)):
             raise SkipPropertyException(f"Non-mansion URL in MitsuiMansionParser: {page_url}")
         item = super()._parsePropertyDetailPage(item, response)
 
@@ -973,7 +973,7 @@ class MitsuiTochiParser(MitsuiParser, TochiParserBase):
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         page_url = str(getattr(item, "pageUrl", "") or "").lower()
-        if any(p in page_url for p in (self._MITSUI_MANSION_PATH, self._MITSUI_KODATE_PATH)):
+        if not getattr(item, "_switched_from_property_type", None) and any(p in page_url for p in (self._MITSUI_MANSION_PATH, self._MITSUI_KODATE_PATH)):
             raise SkipPropertyException(f"Non-tochi URL in MitsuiTochiParser: {page_url}")
         item = super()._parsePropertyDetailPage(item, response)
 
@@ -1204,7 +1204,7 @@ class MitsuiKodateParser(MitsuiParser, KodateParserBase):
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         page_url = str(getattr(item, "pageUrl", "") or "").lower().split("?", 1)[0]
-        if any(p in page_url for p in (self._MITSUI_MANSION_PATH, self._MITSUI_TOCHI_PATH)):
+        if not getattr(item, "_switched_from_property_type", None) and any(p in page_url for p in (self._MITSUI_MANSION_PATH, self._MITSUI_TOCHI_PATH)):
             raise SkipPropertyException(f"Non-kodate URL in MitsuiKodateParser: {page_url}")
         item = super()._parsePropertyDetailPage(item, response)
 
@@ -1219,6 +1219,8 @@ class MitsuiKodateParser(MitsuiParser, KodateParserBase):
             not item.tochiMenseki or item.tochiMenseki <= 0
         ):
             raise SkipPropertyException(f"MitsuiKodate missing both areas: {page_url}")
+        if getattr(item, "price", None) is not None and 0 < float(item.price) < 1_000_000:
+            raise SkipPropertyException(f"MitsuiKodate anomalous low price ({item.price}): {page_url}")
         
         item.kaisuKouzou = self._parseKaisuKouzou(response)
         item.kouzou = self._parseKouzou(response)
@@ -1727,6 +1729,12 @@ class MitsuiInvestmentKodateParser(MitsuiInvestmentParser, KodateParserBase):
         item = super()._parsePropertyDetailPage(item, response)
         if item.__class__ != self.createEntity().__class__:
             return item
+        if (
+            not getattr(item, "price", None)
+            and not getattr(item, "tochiMenseki", None)
+            and not getattr(item, "tatemonoMenseki", None)
+        ):
+            raise SkipPropertyException(f"MitsuiInvestmentKodate listing ended or empty: {page_url}")
         item.propertyType = "Kodate"
         return item
 

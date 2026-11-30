@@ -19,6 +19,12 @@ from package.utils import logging_config  # noqa: F401
 from package.utils.property_type_detector import PropertyTypeDetector
 from package.utils.url_router import UrlRouter
 from package.utils.failure_reporter import FailureReporter
+from package.utils.http_client import (
+    async_fetch_html_or_data,
+    FastAbortNonHtmlException,
+    MaxPayloadExceededException,
+    DEFAULT_HEADERS,
+)
 from package.api.differential import ListItem
 
 HTML_PARSER = "html.parser"
@@ -87,6 +93,10 @@ class ServerBusyException(SkipPropertyException):
     """Raised when the server is busy."""
 
 
+class ServiceUnavailableException(ServerBusyException):
+    """Raised when target server returns HTTP 503 Service Unavailable."""
+
+
 class SiteMaintenanceException(ServerBusyException):
     """Raised when the target website is under scheduled or emergency maintenance."""
 
@@ -97,6 +107,10 @@ class AccessBlockedException(ServerBusyException):
 
 class ParserFailureException(SkipPropertyException):
     """Raised when parsing fails due to selector mismatch or data deficiency (needs parser fix)."""
+
+
+class IncompatiblePropertyTypeException(SkipPropertyException):
+    """Raised when property type on page is fundamentally incompatible with the parser (e.g. whole building in condo parser)."""
 
 
 MAINTENANCE_KEYWORDS = (
@@ -130,19 +144,51 @@ ACCESS_BLOCKED_BODY_SPECIFIC_PHRASES = (
     "attention required! | cloudflare",
     "cf-browser-verification",
     "please complete the security check to access",
+    "token.awswaf.com",
+    "awswaf",
 )
 
 
 def _get_page_header_text(response) -> tuple[str, str]:
     title_text = ""
     h1_text = ""
-    if hasattr(response, "title") and response.title:
-        title_text = response.title.get_text().strip()
+    title_attr = getattr(response, "title", None)
+    if title_attr and hasattr(title_attr, "get_text"):
+        title_text = title_attr.get_text().strip()
     if hasattr(response, "select_one"):
         h1_el = response.select_one("h1")
-        if h1_el:
+        if h1_el and hasattr(h1_el, "get_text"):
             h1_text = h1_el.get_text().strip()
     return title_text, h1_text
+
+
+def _get_page_body_text(response) -> str:
+    body_attr = getattr(response, "body", None)
+    if body_attr and hasattr(body_attr, "get_text"):
+        return body_attr.get_text()[:4000].lower()
+    if hasattr(response, "get_text"):
+        return response.get_text()[:4000].lower()
+    if isinstance(response, str):
+        return response[:4000].lower()
+    return ""
+
+
+def _check_maintenance_presence(combined_header: str, body_text: str, name_str: str, title_text: str, h1_text: str) -> None:
+    for kw in MAINTENANCE_KEYWORDS:
+        if kw.lower() in combined_header:
+            raise SiteMaintenanceException(f"Target site{name_str} is under maintenance: {title_text} {h1_text}")
+    for kw in ("緊急メンテナンス", "現在、緊急メンテナンス", "システムメンテナンス中", "ただいまメンテナンス中"):
+        if kw in body_text:
+            raise SiteMaintenanceException(f"Target site{name_str} is under maintenance (detected in body): {kw}")
+
+
+def _check_access_blocked_presence(combined_header: str, body_text: str, name_str: str, url: str) -> None:
+    for kw in ACCESS_BLOCKED_TITLE_H1_KEYWORDS:
+        if kw in combined_header:
+            raise AccessBlockedException(f"Access blocked / challenge detected in header{name_str} ({kw}) for URL: {url}")
+    for phrase in ACCESS_BLOCKED_BODY_SPECIFIC_PHRASES:
+        if phrase in body_text:
+            raise AccessBlockedException(f"Access blocked / challenge detected in body{name_str} ({phrase}) for URL: {url}")
 
 
 def check_access_blocked_or_maintenance(response, status_code: int = 200, url: str = "", site_name: str = ""):
@@ -156,27 +202,10 @@ def check_access_blocked_or_maintenance(response, status_code: int = 200, url: s
     title_text, h1_text = _get_page_header_text(response)
     name_str = f" ({site_name})" if site_name else ""
     combined_header = f"{title_text} {h1_text}".lower()
+    body_text = _get_page_body_text(response)
 
-    # 1. メンテナンス判定 (タイトル・h1)
-    for kw in MAINTENANCE_KEYWORDS:
-        if kw.lower() in combined_header:
-            raise SiteMaintenanceException(f"Target site{name_str} is under maintenance: {title_text} {h1_text}")
-
-    # 2. アクセスブロック・CAPTCHA判定 (タイトル・h1のキーワード)
-    for kw in ACCESS_BLOCKED_TITLE_H1_KEYWORDS:
-        if kw in combined_header:
-            raise AccessBlockedException(f"Access blocked / challenge detected in header{name_str} ({kw}) for URL: {url}")
-
-    # 3. 本文固有フレーズの検査（一般的な単語の誤検知を防ぐため厳格なフレーズに限定）
-    body_text = ""
-    if hasattr(response, "body") and response.body:
-        body_text = response.body.get_text()[:4000].lower()
-    elif hasattr(response, "get_text"):
-        body_text = response.get_text()[:4000].lower()
-
-    for phrase in ACCESS_BLOCKED_BODY_SPECIFIC_PHRASES:
-        if phrase in body_text:
-            raise AccessBlockedException(f"Access blocked / challenge detected in body{name_str} ({phrase}) for URL: {url}")
+    _check_maintenance_presence(combined_header, body_text, name_str, title_text, h1_text)
+    _check_access_blocked_presence(combined_header, body_text, name_str, url)
 
 
 def check_site_maintenance(response, site_name: str = ""):
@@ -1194,6 +1223,7 @@ class ParserBase(metaclass=ABCMeta):
         "box",
         "row",
         "section",
+        "tr",
     )
     _PRICE_SELECTORS = (
         ".price",
@@ -1226,7 +1256,8 @@ class ParserBase(metaclass=ABCMeta):
             else str(parent.get("class", ""))
         )
         tag_id = str(parent.get("id", ""))
-        return f"{classes} {tag_id}".lower()
+        tag_name = getattr(parent, "name", "") or ""
+        return f"{tag_name} {classes} {tag_id}".lower()
 
     @classmethod
     def _extract_all_valid_prices(cls, text: str) -> set[int]:
@@ -1278,7 +1309,12 @@ class ParserBase(metaclass=ABCMeta):
             combined = cls._get_combined_tag_info(parent)
             if cls._is_sub_heading(combined):
                 continue
-            if any(k in combined for k in cls._CARD_KEYWORDS):
+            if any(
+                bool(re.search(rf"(?:\b|_){re.escape(k)}(?:\b|_)", combined))
+                if len(k) <= 2
+                else k in combined
+                for k in cls._CARD_KEYWORDS
+            ):
                 first_candidate = first_candidate or parent
                 if cls._has_valid_price_in_container(parent):
                     return parent
@@ -2529,7 +2565,10 @@ class ParserBase(metaclass=ABCMeta):
         "成約済みとなったか掲載が終了",
         "お探しのページは存在しないか、掲載が終了",
         "現在、掲載を停止しております",
+        "掲載を停止しております",
         "この物件は現在掲載されていません",
+        "この物件は販売を終了しております",
+        "販売を終了しております",
     )
 
     @classmethod
@@ -2661,13 +2700,20 @@ class ParserBase(metaclass=ABCMeta):
             and (detected_type != self.property_type)
         ):
             return (self, item)
+        # 同一の投資カテゴリ間（例: investment と apartment）の等価な差分はパーサー切り替えを行わない
+        if PropertyTypeDetector.is_investment(self.property_type) and PropertyTypeDetector.is_investment(detected_type):
+            return (self, item)
+        # 東急リバブルの /fudosan-toushi/ は投資用物件の正規パスのため mansion へ切り替えない
+        if "/fudosan-toushi/" in str(url) and detected_type == "mansion":
+            return (self, item)
+        log_prefix = f"[PropertyTypeSwitch] URL {url}: expected '{self.property_type}'"
         if (
             self.sectional_unit_guard_enabled
             and self.property_type == "mansion"
             and self._is_sectional_unit(specs, soup)
         ):
             logging.info(
-                f"[PropertyTypeSwitch] URL {url}: expected '{self.property_type}' -> detected '{detected_type}' skipped (sectional unit)"
+                f"{log_prefix} -> detected '{detected_type}' skipped (sectional unit)"
             )
             return (self, item)
         target_parser = UrlRouter.create_parser(
@@ -2677,10 +2723,19 @@ class ParserBase(metaclass=ABCMeta):
             specs=specs,
             property_type=detected_type,
         )
-        if not target_parser or target_parser.__class__ == self.__class__:
+        if (
+            target_parser
+            and target_parser.__class__ == self.__class__
+            and self.property_type == "kodate"
+            and detected_type == "invest_kodate"
+        ):
             return (self, item)
+        if not target_parser or target_parser.__class__ == self.__class__:
+            raise IncompatiblePropertyTypeException(
+                f"{log_prefix} but detected '{detected_type}', and no suitable parser exists."
+            )
         logging.info(
-            f"[PropertyTypeSwitch] URL {url}: expected '{self.property_type}' ({self.__class__.__name__}) -> detected '{detected_type}' ({target_parser.__class__.__name__})"
+            f"{log_prefix} ({self.__class__.__name__}) -> detected '{detected_type}' ({target_parser.__class__.__name__})"
         )
         new_item = target_parser.createEntity()
         new_item.pageUrl = url
@@ -2737,43 +2792,66 @@ class ParserBase(metaclass=ABCMeta):
             raise AccessBlockedException(
                 f"HTTP Status 403 Forbidden (Possible WAF/Bot Protection): {url}"
             )
-        if status in (500, 502, 503, 504):
+        if status == 503:
+            raise ServiceUnavailableException(
+                f"HTTP Status 503 Service Unavailable: {url}"
+            )
+        if status in (500, 502, 504):
             raise ServerBusyException(
                 f"Property page returned HTTP status {status}: {url}"
             )
         raise LoadPropertyPageException(f"HTTP Status {status}: {url}")
 
+    def _handle_client_error(
+        self, e: Exception, url: str, attempt: int, max_timeouts: int
+    ) -> None:
+        """ClientError/TimeoutError 時の連続失敗回数カウントおよび例外送出処理"""
+        if attempt == max_timeouts - 1:
+            cur_timeouts = getattr(self, "consecutive_timeouts", 0) + 1
+            self.consecutive_timeouts = cur_timeouts
+            if cur_timeouts >= max_timeouts:
+                raise ServerDownException(
+                    f"Target server is down or timing out repeatedly ({cur_timeouts} times)"
+                ) from e
+            raise LoadPropertyPageException(
+                f"Timeout after {attempt + 1} attempts for URL: {url}"
+            ) from e
+
     async def _getContent(self, session: aiohttp.ClientSession, url: str) -> bytes:
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        }
         max_timeouts = getattr(self, "MAX_CONSECUTIVE_TIMEOUTS", 3)
         req_timeout = getattr(self, "REQUEST_TIMEOUT_SEC", 15)
+        client_timeout = aiohttp.ClientTimeout(
+            total=req_timeout, connect=5, sock_read=10
+        )
         for attempt in range(max_timeouts):
             try:
-                async with session.get(
-                    url,
-                    headers=headers,
-                    timeout=aiohttp.ClientTimeout(
-                        total=req_timeout, connect=5, sock_read=10
-                    ),
-                ) as response:
-                    if response.status in (200, 202):
-                        self.consecutive_timeouts = 0
-                        return await response.read()
-                    self._validate_http_status(response.status, url)
-            except (TimeoutError, aiohttp.ClientError) as e:
+                data = await async_fetch_html_or_data(
+                    session=session,
+                    url=url,
+                    timeout_duration=client_timeout,
+                    raise_on_non_html=False,
+                    status_validator=self._validate_http_status,
+                )
+                self.consecutive_timeouts = 0
+                return data
+            except (RateLimitedException, ServiceUnavailableException) as retry_exc:
+                backoff = min(30, 2 ** (attempt + 1))
+                status_label = "429" if isinstance(retry_exc, RateLimitedException) else "503"
                 if attempt == max_timeouts - 1:
-                    cur_timeouts = getattr(self, "consecutive_timeouts", 0) + 1
-                    self.consecutive_timeouts = cur_timeouts
-                    if cur_timeouts >= max_timeouts:
-                        raise ServerDownException(
-                            f"Target server is down or timing out repeatedly ({cur_timeouts} times)"
-                        ) from e
-                    raise LoadPropertyPageException(
-                        f"Timeout after {attempt + 1} attempts for URL: {url}"
-                    ) from e
+                    logging.exception(
+                        f"HTTP {status_label} did not recover after {max_timeouts} attempts on {url}: {retry_exc}"
+                    )
+                    raise
+                logging.warning(
+                    f"HTTP {status_label} on {url} (attempt {attempt + 1}/{max_timeouts}). Backing off {backoff}s: {retry_exc}"
+                )
+                await asyncio.sleep(backoff)
+            except (TimeoutError, aiohttp.ClientError) as e:
+                self._handle_client_error(e, url, attempt, max_timeouts)
                 await asyncio.sleep(1 * (attempt + 1))
+            except MaxPayloadExceededException as e:
+                logging.warning(f"Payload limit exceeded for {url}: {e}")
+                return b""
         return b""
 
 

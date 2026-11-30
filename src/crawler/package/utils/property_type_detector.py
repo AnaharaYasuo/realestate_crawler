@@ -45,6 +45,7 @@ class PropertyTypeDetector:
     KW_ITTO_URI_MANSION = "一棟売りマンション"
     KW_ITTO_MANSION = "一棟マンション"
     KW_ITTO_URI_BUILDING = "一棟売りビル"
+    KW_ITTO = "一棟"
     KW_MANSION = "マンション"
     KW_TERRACE_HOUSE = "テラスハウス"
 
@@ -53,14 +54,14 @@ class PropertyTypeDetector:
 
     ITTO_KEYWORDS = (
         KW_ITTO_URI_APARTMENT, KW_ITTO_APARTMENT, KW_ITTO_URI_MANSION, KW_ITTO_MANSION,
-        KW_ITTO_URI_BUILDING, "一棟ビル", "一棟売り", "一棟",
+        KW_ITTO_URI_BUILDING, "一棟ビル", "一棟売り", KW_ITTO,
     )
 
     # 種別ごとの判定キーワード（複合語の優先順位を保つため順序に留意）
     APARTMENT_KEYWORDS = [
         KW_ITTO_URI_APARTMENT, KW_ITTO_APARTMENT, KW_ITTO_URI_MANSION, KW_ITTO_MANSION,
         KW_ITTO_URI_BUILDING, "一棟ビル", "収益アパート", "投資用アパート",
-        "収益物件", "一棟売り", "一棟"
+        "収益物件", "一棟売り", KW_ITTO
     ]
 
     MANSION_KEYWORDS = [
@@ -270,7 +271,16 @@ class PropertyTypeDetector:
         segments = re.split(r"[｜|]", title)
         if len(segments) <= 1:
             return title
-        kept = [seg for idx, seg in enumerate(segments) if idx == 0 or not cls._is_multi_category_seo_segment(seg)]
+        kept = [
+            seg
+            for idx, seg in enumerate(segments)
+            if idx == 0
+            or (
+                not cls._is_multi_category_seo_segment(seg)
+                and "不動産なら" not in seg
+                and "東宝ハウス" not in seg
+            )
+        ]
         return "｜".join(kept) if kept else title
 
     @classmethod
@@ -289,6 +299,12 @@ class PropertyTypeDetector:
             if kw in cleaned:
                 return kw
         return None
+
+    @staticmethod
+    def _is_explicit_mansion_without_kodate(text: str) -> bool:
+        return any(
+            mk in text for mk in ("区分マンション", "中古マンション", "新築マンション", "区分所有")
+        ) and not any(kk in text for kk in ("一戸建", "戸建"))
 
     @classmethod
     def _match_keywords(cls, text: str) -> str | None:
@@ -313,12 +329,14 @@ class PropertyTypeDetector:
             return "tochi"
 
         # 建物キーワードを先に判定（「一棟アパート 土地・建物」や単独「土地」混在時の建物優先）
-        if cls._first_keyword_hit(text, cls.APARTMENT_KEYWORDS):
+        apt_hit = cls._first_keyword_hit(text, cls.APARTMENT_KEYWORDS)
+        if apt_hit and apt_hit != cls.KW_ITTO:
             return "apartment"
-        # 建物名「テラスハウス〇〇」が「中古マンション」等と共起するケースでは明示的マンション複合語を優先
-        if any(mk in text for mk in ("区分マンション", "中古マンション", "新築マンション", "区分所有")):
-            if not any(kk in text for kk in ("一戸建", "戸建")):
-                return "mansion"
+        # 建物名「テラスハウス〇〇」「〇〇一棟」等が「中古マンション」等と共起するケースでは明示的マンション複合語を優先
+        if cls._is_explicit_mansion_without_kodate(text):
+            return "mansion"
+        if apt_hit:
+            return "apartment"
         if cls._first_keyword_hit(text, cls.KODATE_KEYWORDS):
             return "kodate"
         if cls._is_isolated_tochi(text) or cls._first_keyword_hit(text, cls.TOCHI_KEYWORDS):
@@ -369,6 +387,15 @@ class PropertyTypeDetector:
         return bool(has_land and not has_bldg and not has_senyu)
 
     @classmethod
+    def _is_kodate_from_spec_areas(cls, specs: dict[str, Any]) -> bool:
+        has_land = cls._is_positive_area_value(specs.get("土地面積") or specs.get("tochiMenseki"))
+        has_bldg = cls._is_positive_area_value(
+            specs.get("建物面積") or specs.get("tatemonoMenseki") or specs.get("延床面積")
+        )
+        has_senyu = cls._is_positive_area_value(specs.get("専有面積") or specs.get("senyuMenseki"))
+        return bool(has_land and has_bldg and not has_senyu)
+
+    @classmethod
     def _detect_from_specs(cls, specs: dict[str, Any]) -> str | None:
         """スペック表の特定キーおよび自由記述ノイズを除外した値から種別判定"""
         priority_hit = cls._detect_from_priority_spec_keys(specs)
@@ -383,6 +410,9 @@ class PropertyTypeDetector:
 
         if cls._is_pure_land_from_spec_areas(specs):
             return "tochi"
+
+        if cls._is_kodate_from_spec_areas(specs):
+            return "kodate"
 
         for k, val in specs.items():
             if cls._is_free_text_spec_key(str(k)):
@@ -437,6 +467,10 @@ class PropertyTypeDetector:
         specs_ptype = cls._detect_from_specs_rule(specs)
         if specs_ptype == "apartment":
             return cls._resolve_apartment_or_invest_kodate(clean_title)
+        url_ptype = cls._detect_from_url(url) if url else None
+        # URLが明示的な土地パス（/land/, /tochi/等）かつ建物面積・専有面積がない場合は土地を最優先判定
+        if url_ptype == "tochi" and specs and cls._is_pure_land_from_spec_areas(specs):
+            return "tochi"
         title_ptype = cls._match_keywords(clean_title) if clean_title else None
         if title_ptype:
             return title_ptype
@@ -444,7 +478,6 @@ class PropertyTypeDetector:
             return "apartment"
         if specs_ptype:
             return specs_ptype
-        url_ptype = cls._detect_from_url(url) if url else None
         if url_ptype:
             return url_ptype
         if cls._has_yield_signal(html_text):
@@ -559,7 +592,12 @@ class PropertyTypeDetector:
         if not api_key or genai is None:
             return default
 
-        _model = "gemini-2.5-flash"
+        from package.utils.gemini_rate_limiter import (
+            DEFAULT_GEMINI_PRIMARY_MODEL,
+            generate_content_with_fallback,
+        )
+
+        _model = DEFAULT_GEMINI_PRIMARY_MODEL
         try:
             http_options = types.HttpOptions(timeout=10000) if types else None
             with genai.Client(api_key=api_key, http_options=http_options) as client:
@@ -573,9 +611,10 @@ class PropertyTypeDetector:
                     "回答は小文字の種別名（mansion, kodate, tochi, apartment）の英単語1語のみを出力してください。"
                 )
                 _t0 = time.time()
-                resp = client.models.generate_content(
-                    model=_model,
-                    contents=prompt,
+                resp, _model = generate_content_with_fallback(
+                    client,
+                    prompt,
+                    primary_model=DEFAULT_GEMINI_PRIMARY_MODEL,
                 )
                 _duration_ms = (time.time() - _t0) * 1000
                 raw_ans = (getattr(resp, "text", "") or "").strip().lower()
@@ -668,8 +707,8 @@ class PropertyTypeDetector:
         if val is None:
             return False
         try:
-            cleaned = re.sub(r"[^\d.]", "", str(val))
-            return bool(cleaned and float(cleaned) > 0)
+            m = re.search(r'([\d\.]+)', str(val))
+            return bool(m and float(m.group(1)) > 0)
         except (ValueError, TypeError):
             return False
 

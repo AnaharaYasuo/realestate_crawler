@@ -4,6 +4,8 @@ import sys
 import logging
 import datetime
 import time
+import re
+from typing import Any
 from asgiref.sync import async_to_sync
 
 _cur = os.path.abspath(__file__)
@@ -22,21 +24,38 @@ from django.db import models, transaction, close_old_connections, connections
 from django.utils import timezone
 from django.apps import apps
 from package.models.evaluation import PropertyEvaluation
-from package.utils.slack import send_slack_message, send_dev_report
+from package.utils.slack import (
+    send_crawling_summary_alert,
+    send_dev_report,
+    send_slack_message,
+)
 from package.utils.batch_metrics import BatchMetrics, format_timestamp_jst
 from package.utils.db_timeouts import bound_mysql_timeouts
 from package.utils.property_type_detector import PropertyTypeDetector
+from package.utils.url_matcher import UrlMatcher
 from decimal import Decimal
 from package.ml.inference.ensemble import compute_risk_adjusted_bargain_score
 from package.ml.report_generator import generate_professional_and_danchou_report
+from package.ml.features.reference_data import query_station_volume, ensure_station_cache, _init_global_caches
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s: %(message)s')
 logger = logging.getLogger(__name__)
 
-# ディスカウント率（割安率 = (予測価格 - 売出価格) / 予測価格 * 100）の一次スクリーニング閾値 (Issue #1343)
+# ディスカウント率（割安率 = (予測価格 - 売出価格) / 予測価格 * 100）の一次スクリーニング閾値 (Issue #1343, #1509)
 # 全体傾向として予想価格が散らばり、一定数が高めに算出されがちな点、および投資物件で控えめに算出される点の双方を考慮して緩和
 # 二次スクリーニングが存在するため上限閾値は不要（下限 15.0% のみ適用、Issue #1348）
+# ただし、モデル推論の過渡的異常値や桁数取り違えによる非現実的外れ値（85%超割安: 予測が売出の6.67倍超）は安全弁として遮断 (Issue #1509)
 MIN_RECOMMEND_DISCOUNT_PCT = 15.0
+MAX_REALISTIC_DISCOUNT_PCT = 85.0
+MAX_REALISTIC_VALUATION_RATIO = 6.0
+
+# 割安物件一次スクリーニング足切り基準 (Issue #1551: 最寄り駅徒歩15分以上および1日乗降客数1万人未満の過疎駅を除外)
+MAX_RECOMMEND_WALK_MINUTES = 14
+MIN_RECOMMEND_PASSENGER_VOLUME = 10000
+
+
+JST = datetime.timezone(datetime.timedelta(hours=9))
+RECOMMENDATION_HEARTBEAT_GCS_KEY = "monitoring/recommendation_last_success.json"
 
 
 def _notify_status(msg: str) -> None:
@@ -45,12 +64,39 @@ def _notify_status(msg: str) -> None:
     except Exception as e:
         logger.warning("Failed to send recommendation status report: %s", e)
 
+
+def _notify_recommendation_alert(msg: str) -> None:
+    """割安物件通知の異常・全件配信失敗を #property_alert および #dev-agent へ通知する (Issue #1849)"""
+    try:
+        async_to_sync(send_crawling_summary_alert)(msg)
+    except Exception as e:
+        logger.warning("Failed to send recommendation alert to property_alert: %s", e)
+    _notify_status(msg)
+
+
+def _record_recommendation_heartbeat(payload: dict[str, Any]) -> bool:
+    """日次割安物件通知の配信実績ハートビートを GCS へ永続化する (Issue #1849)"""
+    try:
+        import json
+        from package.utils.storage import get_storage_manager
+
+        storage = get_storage_manager()
+        data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+        return bool(
+            storage.upload_bytes(
+                data, RECOMMENDATION_HEARTBEAT_GCS_KEY, content_type="application/json"
+            )
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Failed to persist recommendation heartbeat to GCS: %s", e)
+        return False
+
 LABEL_INVEST_APARTMENT = "一棟アパート"
 LABEL_INVEST_KODATE = "戸建（投資用）"
 
 
-def _match_model_for_company_and_ptype(all_models, company: str, ptype: str):
-    """company と ptype の組み合わせに対応する Django モデルクラスを柔軟に解決する (Issue #1343)"""
+def _match_models_for_company_and_ptype(all_models, company: str, ptype: str) -> list:
+    """company と ptype の組み合わせに対応する Django モデルクラス候補一覧を優先順で解決する (Issue #1343, #1835)"""
     ptype_variants = {
         ptype,
         ptype.replace("invest", "investment"),
@@ -62,35 +108,66 @@ def _match_model_for_company_and_ptype(all_models, company: str, ptype: str):
     elif ptype in ("investment", "investmentbuilding"):
         ptype_variants.update({"investment", "investmentapartment", "investmentbuilding"})
 
-    fallback_model = None
+    exact_models = []
+    variant_models = []
     for model in all_models:
         m_name = model.__name__.lower()
         if m_name.startswith(company):
             rest = m_name[len(company):]
             if rest == ptype or rest == ptype.replace("invest", "investment"):
-                return model
-            if rest in ptype_variants and fallback_model is None:
-                fallback_model = model
-    return fallback_model
+                exact_models.append(model)
+            elif rest in ptype_variants:
+                variant_models.append(model)
+    return exact_models + variant_models
 
 
-def _resolve_group_records(matched_model, group_recs: list, resolved: dict) -> None:
-    """単一モデルグループに対して URL 一括照会および property_id フォールバック照会を行う"""
-    urls = [r.property_url for r in group_recs if r.property_url]
+def _match_model_for_company_and_ptype(all_models, company: str, ptype: str):
+    """後方互換: 最優先の単一モデルクラスを返す"""
+    models_list = _match_models_for_company_and_ptype(all_models, company, ptype)
+    return models_list[0] if models_list else None
+
+
+def _is_matching_property_url(eval_url: str | None, prop_obj: Any) -> bool:
+    """
+    評価レコードの property_url と実物件の pageUrl が同一物件かを正規化URLで厳格に検証する (Issue #1835)。
+    別テーブルの同一連番 property_id への誤結合（例: KenbiyaInvestmentBuilding vs KenbiyaInvestmentApartment）を遮断する。
+    """
+    prop_url = getattr(prop_obj, "pageUrl", None) or getattr(prop_obj, "url", None)
+    if not isinstance(eval_url, str) or not isinstance(prop_url, str):
+        return False
+    eval_clean = eval_url.strip()
+    prop_clean = prop_url.strip()
+    if not eval_clean or not prop_clean:
+        return False
+    return eval_clean == prop_clean or UrlMatcher.is_same_url(eval_clean, prop_clean)
+
+
+def _resolve_group_records(matched_models, group_recs: list, resolved: dict) -> None:
+    """候補モデル群に対して URL 一括照会および URL 一致検証付き property_id フォールバック照会を行う"""
+    models_list = matched_models if isinstance(matched_models, (list, tuple)) else [matched_models]
     chunk_size = 500
-    for i in range(0, len(urls), chunk_size):
-        sub_urls = urls[i:i + chunk_size]
-        try:
-            for obj in matched_model.objects.filter(pageUrl__in=sub_urls):
-                resolved[obj.pageUrl] = obj
-        except Exception as e:
-            logger.warning("Error batch resolving properties for %s: %s", matched_model.__name__, e)
 
-    unresolved = [
-        r for r in group_recs
-        if r.property_url not in resolved and getattr(r, "property_id", None)
-    ]
-    if unresolved:
+    # 1. 全候補モデルに対して pageUrl 完全一致で一括照会
+    for model_cls in models_list:
+        urls = [r.property_url for r in group_recs if r.property_url and r.property_url not in resolved]
+        if not urls:
+            break
+        for i in range(0, len(urls), chunk_size):
+            sub_urls = urls[i:i + chunk_size]
+            try:
+                for obj in model_cls.objects.filter(pageUrl__in=sub_urls):
+                    resolved[obj.pageUrl] = obj
+            except Exception as e:
+                logger.warning("Error batch resolving properties for %s: %s", model_cls.__name__, e)
+
+    # 2. 追跡クエリ差異等の未解決レコードのみ、URL一致検証付きで property_id フォールバック照会
+    for model_cls in models_list:
+        unresolved = [
+            r for r in group_recs
+            if r.property_url and r.property_url not in resolved and getattr(r, "property_id", None)
+        ]
+        if not unresolved:
+            break
         id_to_urls: dict[int, list[str]] = {}
         for r in unresolved:
             id_to_urls.setdefault(int(r.property_id), []).append(r.property_url)
@@ -98,11 +175,20 @@ def _resolve_group_records(matched_model, group_recs: list, resolved: dict) -> N
         for i in range(0, len(ids), chunk_size):
             sub_ids = ids[i:i + chunk_size]
             try:
-                for obj in matched_model.objects.filter(id__in=sub_ids):
+                for obj in model_cls.objects.filter(id__in=sub_ids):
                     for u in id_to_urls.get(obj.id, []):
-                        resolved[u] = obj
+                        if _is_matching_property_url(u, obj):
+                            resolved[u] = obj
+                        else:
+                            logger.warning(
+                                "[URLMismatchGuard] Skipped property_id fallback mismatch in %s (id=%s): eval_url=%s != prop_url=%s",
+                                model_cls.__name__,
+                                obj.id,
+                                u,
+                                getattr(obj, "pageUrl", None),
+                            )
             except Exception as e:
-                logger.warning("Error batch resolving properties by id for %s: %s", matched_model.__name__, e)
+                logger.warning("Error batch resolving properties by id for %s: %s", model_cls.__name__, e)
 
 
 def batch_resolve_properties(eval_records: list) -> dict:
@@ -124,23 +210,37 @@ def batch_resolve_properties(eval_records: list) -> dict:
 
     all_models = apps.get_models()
     for (company, ptype), group_recs in model_groups.items():
-        matched_model = _match_model_for_company_and_ptype(all_models, company, ptype)
-        if matched_model:
-            _resolve_group_records(matched_model, group_recs, resolved)
+        matched_models = _match_models_for_company_and_ptype(all_models, company, ptype)
+        if matched_models:
+            _resolve_group_records(matched_models, group_recs, resolved)
     return resolved
 
 
 def get_property_record(eval_record):
-    """URLまたはproperty_idに対応する各社テーブルの物件レコードを動的かつ堅牢に取得する"""
+    """URLまたはURL一致検証付きproperty_idに対応する各社テーブルの物件レコードを動的かつ堅牢に取得する"""
     company = (eval_record.company or "").lower()
     ptype = (eval_record.property_type or "").lower().replace("_", "")
-    matched_model = _match_model_for_company_and_ptype(apps.get_models(), company, ptype)
-    if not matched_model:
+    matched_models = _match_models_for_company_and_ptype(apps.get_models(), company, ptype)
+    if not matched_models:
         return None
-    obj = matched_model.objects.filter(pageUrl=eval_record.property_url).first()
-    if obj is None and getattr(eval_record, "property_id", None):
-        obj = matched_model.objects.filter(id=eval_record.property_id).first()
-    return obj
+    for model_cls in matched_models:
+        obj = model_cls.objects.filter(pageUrl=eval_record.property_url).first()
+        if obj is not None:
+            return obj
+    if getattr(eval_record, "property_id", None):
+        for model_cls in matched_models:
+            obj = model_cls.objects.filter(id=eval_record.property_id).first()
+            if obj is not None and _is_matching_property_url(eval_record.property_url, obj):
+                return obj
+            if obj is not None:
+                logger.warning(
+                    "[URLMismatchGuard] Rejected single property_id fallback mismatch in %s (id=%s): eval_url=%s != prop_url=%s",
+                    model_cls.__name__,
+                    obj.id,
+                    eval_record.property_url,
+                    getattr(obj, "pageUrl", None),
+                )
+    return None
 
 def clean_val(val):
     if val is None:
@@ -406,7 +506,31 @@ def _evaluate_investment_candidate(eval_rec, prop=None) -> tuple:
         return False, "", 0.0
 
     # 二次スクリーニングが存在するため一次スクリーニングでの割安度上限閾値は不要 (Issue #1348)
+    # ただし、モデル推論異常やデータ欠損等による非現実的な極端外れ値は安全弁として除外 (Issue #1509)
     discount_pct = (pred_price - asking_price_man) / pred_price * 100.0
+    if discount_pct >= MAX_REALISTIC_DISCOUNT_PCT:
+        logger.warning(
+            f"Skipping investment alert (unrealistic discount outlier >= {MAX_REALISTIC_DISCOUNT_PCT}%): "
+            f"Pred {pred_price:.0f}万 vs Asking {asking_price_man:.0f}万 ({discount_pct:.1f}% discount)"
+        )
+        return False, "", 0.0
+
+    # 積算価格およびDCF理論価格の極端乖離（売出価格の6倍超）も安全弁として除外
+    sekisan_val = getattr(eval_rec, "estimated_sekisan_price", None)
+    dcf_val = getattr(eval_rec, "dcf_theoretical_price", None)
+    if sekisan_val and float(sekisan_val) > asking_price_man * MAX_REALISTIC_VALUATION_RATIO:
+        logger.warning(
+            f"Skipping investment alert (unrealistic sekisan outlier > {MAX_REALISTIC_VALUATION_RATIO}x asking): "
+            f"Sekisan {float(sekisan_val):.0f}万 vs Asking {asking_price_man:.0f}万"
+        )
+        return False, "", 0.0
+    if dcf_val and float(dcf_val) > asking_price_man * MAX_REALISTIC_VALUATION_RATIO:
+        logger.warning(
+            f"Skipping investment alert (unrealistic DCF outlier > {MAX_REALISTIC_VALUATION_RATIO}x asking): "
+            f"DCF {float(dcf_val):.0f}万 vs Asking {asking_price_man:.0f}万"
+        )
+        return False, "", 0.0
+
     if discount_pct >= MIN_RECOMMEND_DISCOUNT_PCT:
         score = eval_rec.total_investment_score or eval_rec.investment_score or 0.0
         p10_bonus, p10_disc_pct = _compute_p10_priority_bonus(eval_rec, asking_price_man, pred_price)
@@ -422,6 +546,14 @@ def _evaluate_residential_candidate(prop, asking_price_man: int, pred_price: flo
         return False, "", 0.0
     discount_pct = (pred_price - asking_price_man) / pred_price * 100.0
     # 二次スクリーニングが存在するため一次スクリーニングでの割安度上限閾値は不要 (Issue #1348)
+    # ただし、モデル推論異常やデータ欠損等による非現実的な極端外れ値は安全弁として除外 (Issue #1509)
+    if discount_pct >= MAX_REALISTIC_DISCOUNT_PCT:
+        logger.warning(
+            f"Skipping residential alert (unrealistic discount outlier >= {MAX_REALISTIC_DISCOUNT_PCT}%): "
+            f"Pred {pred_price:.0f}万 vs Asking {asking_price_man:.0f}万 ({discount_pct:.1f}% discount)"
+        )
+        return False, "", 0.0
+
     if discount_pct >= MIN_RECOMMEND_DISCOUNT_PCT:
         p10_bonus, p10_disc_pct = _compute_p10_priority_bonus(eval_rec, asking_price_man, pred_price)
         p10_tag = f" / P10下限比 {p10_disc_pct:.1f}%割安" if p10_disc_pct > 0 else ""
@@ -443,14 +575,251 @@ def is_bus_access_property(prop) -> bool:
     ]
     return bool(routes) and all(_is_bus_route(prop, i) for i in routes)
 
+def _extract_walk_minute_from_val(val: Any) -> int | None:
+    """数値または文字列から徒歩分数を抽出する（車・バス表記は除外）"""
+    if val is None or val == "" or val == "-":
+        return None
+    if isinstance(val, (int, float)):
+        return int(val)
+    val_str = str(val)
+    if _CAR_ACCESS_RE.search(val_str):
+        return None
+    m = re.search(r'(\d+)', val_str)
+    if m:
+        try:
+            return int(m.group(1))
+        except (ValueError, TypeError):
+            return None
+    return None
+
+def get_valid_station_routes(prop) -> list[dict]:
+    """
+    物件の有効な駅アクセス経路（stationNが記載されている経路）のリストを返す。
+    各要素: {"index": i, "station": str, "walk_min": int | None, "is_bus": bool}
+    """
+    routes = []
+    for i in range(1, 6):
+        st = getattr(prop, f"station{i}", None)
+        if not isinstance(st, str) or not st.strip() or st.strip() == "-":
+            continue
+        st_clean = st.strip()
+        is_bus = _is_bus_route(prop, i)
+        w_num = getattr(prop, f"railwayWalkMinute{i}", None)
+        walk_min = _extract_walk_minute_from_val(w_num)
+        if walk_min is None:
+            w_str = getattr(prop, f"railwayWalkMinute{i}Str", None)
+            walk_min = _extract_walk_minute_from_val(w_str)
+        routes.append({
+            "index": i,
+            "station": st_clean,
+            "walk_min": walk_min,
+            "is_bus": is_bus,
+        })
+
+    # station1..5に無い場合、trafficテキストからのフォールバック
+    if not routes and getattr(prop, "traffic", None):
+        raw_traffic = str(prop.traffic)
+        m_walk = re.search(r'(?:徒歩|歩)\s*(\d+)\s*分', raw_traffic)
+        w = int(m_walk.group(1)) if m_walk else None
+        # 駅名抽出
+        m_st = re.search(r'([^\s]+?駅)', raw_traffic)
+        st_name = m_st.group(1) if m_st else ""
+        if st_name or w is not None:
+            routes.append({
+                "index": 1,
+                "station": st_name,
+                "walk_min": w,
+                "is_bus": bool("バス" in raw_traffic),
+            })
+
+    return routes
+
+_LEASEHOLD_RE = re.compile(
+    r"定期借地|旧法借地|新法借地|転借地|借地権|借地|賃借権|地上権|底地"
+)
+_LEASEHOLD_NEGATION_RE = re.compile(
+    r"借地権?(?:なし|無し|ではありません|ではない|対象外|含まず)"
+)
+_NON_REBUILDABLE_RE = re.compile(
+    r"再建築不可|建築不可|建替不可|建て替え不可|建替え不可|"
+    r"再建築は?できません|無道路地|未接道|"
+    r"接道義務.{0,6}(?:満たさ|不適合|なし)|43条(?:但し書き|ただし書き|2項)"
+)
+_CAR_ACCESS_RE = re.compile(r"(?:車|自動車|マイカー)\s*\d+\s*分")
+_RURAL_ADDRESS_RE = re.compile(r"[^\s都道府県]+郡|[^\s都道府県市区郡]+村")
+
+
+def _collect_property_texts(prop, field_names: tuple[str, ...]) -> list[str]:
+    texts = []
+    for fname in field_names:
+        val = getattr(prop, fname, None)
+        if isinstance(val, str) and val.strip() and val.strip() != "-":
+            texts.append(val.strip())
+    return texts
+
+
+def is_leasehold_property(prop) -> bool:
+    """借地権・賃借権・地上権・底地などの借地物件を判定する (Issue #1941)。"""
+    texts = _collect_property_texts(
+        prop,
+        (
+            "tochiKenri",
+            "landRight",
+            "kenri",
+            "title",
+            "name",
+            "bukkenName",
+            "other",
+            "biko",
+            "comment",
+            "remarks",
+            "catchCopy",
+            "appealPoint",
+        ),
+    )
+    for text in texts:
+        cleaned = _LEASEHOLD_NEGATION_RE.sub("", text)
+        if _LEASEHOLD_RE.search(cleaned):
+            return True
+    return False
+
+
+def is_non_rebuildable_property(prop) -> bool:
+    """再建築不可・無道路地・未接道・43条但し書き等の物件を判定する (Issue #1941)。"""
+    texts = _collect_property_texts(
+        prop,
+        (
+            "setsudou",
+            "saikenchiku",
+            "title",
+            "name",
+            "bukkenName",
+            "other",
+            "biko",
+            "comment",
+            "remarks",
+            "catchCopy",
+            "appealPoint",
+            "hourei",
+        ),
+    )
+    return any(_NON_REBUILDABLE_RE.search(text) for text in texts)
+
+
+def is_rural_area_property(prop) -> bool:
+    """郡部・村などの田舎・過疎エリア物件を判定する (Issue #1941)。"""
+    texts = _collect_property_texts(prop, ("city", "address", "shozaichi"))
+    return any(_RURAL_ADDRESS_RE.search(text) for text in texts)
+
+
+def _has_car_only_access(prop) -> bool:
+    """徒歩分数が取得できず車移動前提（車○分等）のアクセス表記のみかを判定する (Issue #1941)。"""
+    access_texts = _collect_property_texts(
+        prop,
+        (
+            "traffic",
+            "railwayWalkMinute1Str",
+            "railwayWalkMinute2Str",
+            "railwayWalkMinute3Str",
+            "railwayWalkMinute4Str",
+            "railwayWalkMinute5Str",
+        ),
+    )
+    return any(_CAR_ACCESS_RE.search(text) for text in access_texts)
+
+
+def is_excessive_walk_minutes(prop) -> bool:
+    """
+    最寄り駅から徒歩15分以上（または車移動前提）の物件か判定する (Issue #1551, #1941)。
+    - 有効な駅徒歩情報が存在し、最短徒歩分数が MAX_RECOMMEND_WALK_MINUTES (14分) を超える（>= 15分）場合は True
+    - 徒歩のみの経路が存在する場合はその最短を優先。
+    - 徒歩分数が取得できず車移動前提（車○分等）の場合は True
+    - 徒歩情報が一切ない場合は除外しない（False）。
+    """
+    routes = get_valid_station_routes(prop)
+    if not routes:
+        return _has_car_only_access(prop)
+
+    walk_mins = [
+        r["walk_min"] for r in routes
+        if r["walk_min"] is not None and not r["is_bus"]
+    ]
+    if not walk_mins:
+        # バス併用経路も含めて徒歩分数を探索
+        walk_mins = [r["walk_min"] for r in routes if r["walk_min"] is not None]
+
+    if not walk_mins:
+        return _has_car_only_access(prop)
+
+    min_walk = min(walk_mins)
+    return min_walk > MAX_RECOMMEND_WALK_MINUTES
+
+def is_depopulated_station_area(prop) -> bool:
+    """
+    最寄り駅が1日の乗降客数1万人未満の過疎駅、または乗降客数データなし/非公開の駅か判定する (Issue #1551, #1565)。
+    - 有効な駅名が記載されている経路が存在しない場合は、駅自体の判定ができないため除外しない (False: Issue #1244等の互換性)
+    - 徒歩14分以内の有効な駅のうち、いずれかが1万人以上の主要駅であれば False（合格）
+    - 徒歩14分以内の有効な駅に乗降客数1万人以上の駅が存在しない場合（全駅1万人未満、またはデータ未登録・非公開のみ）は True（足切り除外）
+    """
+    routes = get_valid_station_routes(prop)
+    if not routes:
+        return False
+
+    # 徒歩14分以内の駅を優先抽出
+    accessible_routes = [
+        r for r in routes
+        if r["walk_min"] is not None and r["walk_min"] <= MAX_RECOMMEND_WALK_MINUTES and r["station"]
+    ]
+    if not accessible_routes:
+        # 徒歩分数不明または全駅遠い場合は全駅を対象
+        accessible_routes = [r for r in routes if r["station"]]
+
+    if not accessible_routes:
+        return False
+
+    # 徒歩圏内の駅の中に1日1万人以上の乗降客数が確認できる駅が1つでもあれば合格
+    for r in accessible_routes:
+        st_name = r["station"]
+        vol = query_station_volume(st_name)
+        if vol is not None and vol >= MIN_RECOMMEND_PASSENGER_VOLUME:
+            return False
+
+    # 駅名が存在するにもかかわらず、1万人以上の主要駅が1つも確認できない（過疎駅または非公開/データなし駅）場合は足切り除外
+    return True
+
 def _evaluate_candidate(eval_rec, prop) -> tuple:
     asking_price = getattr(prop, "price", 0)
     if not asking_price or asking_price <= 0:
         return False, "", 0.0
 
+    # 借地権物件はピックアップ対象外 (Issue #1941)
+    if is_leasehold_property(prop):
+        logger.info(f"Skipping alert (leasehold property): {getattr(prop, 'pageUrl', '')}")
+        return False, "", 0.0
+
+    # 再建築不可物件はピックアップ対象外 (Issue #1941)
+    if is_non_rebuildable_property(prop):
+        logger.info(f"Skipping alert (non-rebuildable property): {getattr(prop, 'pageUrl', '')}")
+        return False, "", 0.0
+
+    # 郡部・村などの田舎・過疎エリアはピックアップ対象外 (Issue #1941)
+    if is_rural_area_property(prop):
+        logger.info(f"Skipping alert (rural area property): {getattr(prop, 'pageUrl', '')}")
+        return False, "", 0.0
+
     # バス利用物件はピックアップ対象外 (Issue #1244)
     if is_bus_access_property(prop):
         logger.info(f"Skipping alert (bus access property): {getattr(prop, 'pageUrl', '')}")
+        return False, "", 0.0
+
+    # 最寄り駅徒歩15分以上の物件は足切り除外 (Issue #1551)
+    if is_excessive_walk_minutes(prop):
+        logger.info(f"Skipping alert (excessive walk minutes >= 15min): {getattr(prop, 'pageUrl', '')}")
+        return False, "", 0.0
+
+    # 1日の乗降客数1万人未満の過疎駅エリアは足切り除外 (Issue #1551)
+    if is_depopulated_station_area(prop):
+        logger.info(f"Skipping alert (depopulated station area < 10,000 passengers/day): {getattr(prop, 'pageUrl', '')}")
         return False, "", 0.0
 
     if is_investment_type(eval_rec.property_type):
@@ -806,6 +1175,22 @@ def _build_recommendation_msg(eval_rec, prop, reason: str, p_name: str, report_d
     return msg
 
 def _dispatch_single_recommendation(eval_rec, prop, reason: str, report_data: dict | None = None) -> bool:
+    eval_url = getattr(eval_rec, "property_url", None)
+    prop_url = getattr(prop, "pageUrl", None) or getattr(prop, "url", None)
+    if (
+        isinstance(eval_url, str)
+        and isinstance(prop_url, str)
+        and eval_url.strip()
+        and prop_url.strip()
+        and not _is_matching_property_url(eval_url, prop)
+    ):
+        logger.error(
+            "[URLMismatchGuard] Blocked mismatched Slack recommendation: eval_url=%s != prop_url=%s",
+            eval_url,
+            prop_url,
+        )
+        return False
+
     p_name = clean_val(getattr(prop, "propertyName", "不明な物件名"))
     msg = _build_recommendation_msg(eval_rec, prop, reason, p_name, report_data=report_data)
     channel_id = _get_target_slack_channel(eval_rec, prop, p_name)
@@ -830,21 +1215,62 @@ def _dispatch_single_recommendation(eval_rec, prop, reason: str, report_data: di
         return True
     return False
 
+RECOMMENDATION_LOOKBACK_DAYS = 30
+
+
+def _execute_candidate_query_with_retry(qs_factory, label: str, max_attempts: int = 3) -> list:
+    """候補クエリ実行時の MySQL Error 2013 / 一時的切断に対して接続リセット＆リトライを行う (Issue #1887)"""
+    from django.db import InterfaceError, OperationalError
+
+    for attempt in range(max_attempts):
+        try:
+            return list(qs_factory())
+        except (OperationalError, InterfaceError) as exc:
+            logger.warning(
+                "Candidate query failed for %s (attempt %d/%d): %s",
+                label,
+                attempt + 1,
+                max_attempts,
+                exc,
+            )
+            close_old_connections()
+            connections.close_all()
+            bound_mysql_timeouts()
+            if attempt == max_attempts - 1:
+                logger.error(
+                    "Giving up candidate query for %s after %d attempts; continuing with remaining types.",
+                    label,
+                    max_attempts,
+                )
+                return []
+            time.sleep(1.5 * (attempt + 1))
+    return []
+
+
 def _fetch_recommendation_candidates(limit: int = 3000):
     """
-    全種別の候補をバランスよく取得する (Issue #1087, #1343)
+    全種別の候補をバランスよく取得する (Issue #1087, #1343, #1887)
     住居系（マンション、戸建て、土地）と投資系（区分、一棟、戸建て）のそれぞれについて
     一次スクリーニング合格済み・非重複の最新公開物件を並行してロードし、不合格・未算出レコードによる枠の圧迫を防ぐ。
     """
     from django.db.models import Q
-    base_qs = PropertyEvaluation.objects.filter(
-        is_slack_notified=False,
-        is_published=True,
-        needs_recrawl=False,
-        duplicate_of__isnull=True,
-    ).exclude(
-        Q(is_first_stage_passed=False) | Q(first_stage_predicted_price=0)
-    )
+
+    lookback_cutoff = timezone.now() - datetime.timedelta(days=RECOMMENDATION_LOOKBACK_DAYS)
+
+    def _build_base_qs():
+        return PropertyEvaluation.objects.filter(
+            is_slack_notified=False,
+            is_published=True,
+            needs_recrawl=False,
+            needs_parser_fix=False,
+            duplicate_of__isnull=True,
+            analyzed_at__gte=lookback_cutoff,
+        ).exclude(
+            Q(is_first_stage_passed=False)
+            | Q(first_stage_predicted_price=0)
+            | Q(heal_status__in=["detected", "heal_requested", "ready_for_recrawl", "recrawled_pending_ml", "source_data_invalid"])
+        )
+
     all_types = [
         'mansion', 'kodate', 'tochi',
         'investmentapartment', 'investment', 'apartment',
@@ -855,16 +1281,22 @@ def _fetch_recommendation_candidates(limit: int = 3000):
     seen_ids = set()
 
     for ptype in all_types:
-        qs_type = base_qs.filter(property_type=ptype).order_by('-analyzed_at', '-id')[:per_type_limit]
-        for rec in qs_type:
+        rows = _execute_candidate_query_with_retry(
+            lambda pt=ptype: _build_base_qs().filter(property_type=pt).order_by('-analyzed_at', '-id')[:per_type_limit],
+            label=f"property_type={ptype}",
+        )
+        for rec in rows:
             if rec.id not in seen_ids:
                 seen_ids.add(rec.id)
                 combined_candidates.append(rec)
 
     if len(combined_candidates) < limit:
         remaining_limit = limit - len(combined_candidates)
-        fallback_qs = base_qs.exclude(id__in=seen_ids).order_by('-analyzed_at', '-id')[:remaining_limit]
-        combined_candidates.extend(fallback_qs)
+        fallback_rows = _execute_candidate_query_with_retry(
+            lambda: _build_base_qs().exclude(id__in=seen_ids).order_by('-analyzed_at', '-id')[:remaining_limit],
+            label="fallback",
+        )
+        combined_candidates.extend(fallback_rows)
 
     return combined_candidates
 
@@ -943,6 +1375,7 @@ def send_recommendations():
     logger.info("Scanning for new hot recommendation properties to send via Slack...")
     _notify_status("🔍 【お宝物件スクリーニング開始】 未通知の割安物件・高利回り優良物件の抽出を開始します...")
 
+    ensure_station_cache()
     candidates = _fetch_recommendation_candidates()
     metrics.total_count = len(candidates)
     matched_candidates = []
@@ -966,6 +1399,20 @@ def send_recommendations():
             f"ℹ️ 【お宝物件通知】 現在配信基準を満たす新規お宝物件はありませんでした (0件)。\n"
             f"• *実行時間*: {st_str} 〜 {et_str} (所要: {metrics.duration_str})\n"
             f"• *スクリーニング*: 対象候補 {len(candidates):,} 件を走査 | 基準合致 0 件"
+        )
+        now_utc = datetime.datetime.now(datetime.UTC)
+        _record_recommendation_heartbeat(
+            {
+                "completed_at_utc": now_utc.isoformat(),
+                "completed_date_jst": now_utc.astimezone(JST).date().isoformat(),
+                "status": "ok",
+                "scanned_count": len(candidates),
+                "matched_count": 0,
+                "selected_count": 0,
+                "sent_count": 0,
+                "failed_count": 0,
+                "channel_counts": {},
+            }
         )
         banner = metrics.build_log_banner(
             title="Slack Recommendation Batch",
@@ -1080,9 +1527,18 @@ def send_recommendations():
             time.sleep(2.0)
 
     sent_count = 0
+    ai_excluded_count = 0
     channel_counts: dict[str, int] = {}
     for _, eval_rec, prop, reason in top_candidates:
         cached_rep = report_cache.get(eval_rec.property_url)
+        if isinstance(cached_rep, dict) and cached_rep.get("exclude_from_pickup"):
+            ai_excluded_count += 1
+            logger.info(
+                "Skipping alert (AI pickup exclusion: %s): %s",
+                cached_rep.get("exclude_reason") or "unsuitable property",
+                eval_rec.property_url,
+            )
+            continue
         if _dispatch_single_recommendation(eval_rec, prop, reason, report_data=cached_rep):
             sent_count += 1
             metrics.record_processed(1)
@@ -1095,7 +1551,40 @@ def send_recommendations():
             metrics.record_failed(1)
 
     metrics.finish()
-    logger.info("Recommendation sending completed. Sent: %d properties.", sent_count)
+    logger.info(
+        "Recommendation sending completed. Sent: %d properties (AI excluded: %d).",
+        sent_count,
+        ai_excluded_count,
+    )
+    now_utc = datetime.datetime.now(datetime.UTC)
+    eligible_dispatch_count = len(top_candidates) - ai_excluded_count
+    dispatch_all_failed = eligible_dispatch_count > 0 and sent_count == 0
+    _record_recommendation_heartbeat(
+        {
+            "completed_at_utc": now_utc.isoformat(),
+            "completed_date_jst": now_utc.astimezone(JST).date().isoformat(),
+            "status": "dispatch_failed" if dispatch_all_failed else "ok",
+            "scanned_count": len(candidates),
+            "matched_count": len(matched_candidates),
+            "selected_count": len(top_candidates),
+            "ai_excluded_count": ai_excluded_count,
+            "sent_count": sent_count,
+            "failed_count": eligible_dispatch_count - sent_count,
+            "channel_counts": channel_counts,
+        }
+    )
+    if dispatch_all_failed:
+        alert_msg = (
+            f"🚨 *【割安物件通知 全件配信失敗アラート】*\n"
+            f"• *選抜候補*: {len(top_candidates)} 件\n"
+            f"• *配信成功*: 0 件（全件 Slack 送信失敗）\n"
+            f"※ Slack API 障害・権限エラー・URL不整合ガード等を確認してください。"
+        )
+        _notify_recommendation_alert(alert_msg)
+        raise RuntimeError(
+            f"All Slack recommendation dispatches failed (0/{len(top_candidates)} sent)."
+        )
+
     finish_msg = metrics.build_recommendation_slack_summary(
         channel_counts=channel_counts,
         matched_count=len(matched_candidates),

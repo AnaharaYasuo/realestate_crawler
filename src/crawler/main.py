@@ -1,5 +1,11 @@
 # ruff: noqa: E402
 import os
+import sys
+
+_crawler_dir = os.path.dirname(os.path.abspath(__file__))
+if _crawler_dir not in sys.path:
+    sys.path.insert(0, _crawler_dir)
+
 import logging
 from package.utils.newrelic_helper import (
     init_new_relic,
@@ -48,6 +54,11 @@ from package.utils.crawler_watchdog import (
     cleanup_crawler_progress,
     get_progress_file_mtime,
     HANG_THRESHOLD_SEC,
+)
+from package.utils.stop_time import (
+    compute_stop_deadline,
+    parse_stop_time,
+    start_stop_time_watchdog,
 )
 from package.utils.crawler_diagnostics import (
     set_diagnostic_job_context,
@@ -516,6 +527,97 @@ def handle_crawl_task():
         close_old_connections()
 
 
+def _is_other_kenbiya_cmdline(pid: int | None, cmdline: str, my_pid: int) -> bool:
+    if pid is None or pid == my_pid:
+        return False
+    lowered = cmdline.lower()
+    return "main.py" in lowered and "kenbiya" in lowered
+
+
+def _has_other_kenbiya_processes_psutil(my_pid: int) -> bool | None:
+    try:
+        import psutil  # noqa: PLC0415
+    except ImportError:
+        return None
+    for proc in psutil.process_iter(["pid", "cmdline"]):
+        try:
+            cmdline = " ".join(proc.info.get("cmdline") or ())
+            if _is_other_kenbiya_cmdline(proc.info.get("pid"), cmdline, my_pid):
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
+def _has_other_kenbiya_processes() -> bool:
+    """自分以外に稼働中の kenbiya main.py プロセスが存在するか判定する。"""
+    my_pid = os.getpid()
+    psutil_result = _has_other_kenbiya_processes_psutil(my_pid)
+    if psutil_result is not None:
+        return psutil_result
+    try:
+        import subprocess  # noqa: PLC0415
+
+        if os.name == "nt":
+            out = subprocess.check_output(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*main.py*' -and $_.CommandLine -like '*kenbiya*' } | Select-Object -ExpandProperty ProcessId",
+                ],
+                text=True,
+                timeout=10,
+            )
+            return any(int(x.strip()) != my_pid for x in out.splitlines() if x.strip().isdigit())
+        out = subprocess.check_output(["ps", "-eo", "pid,args"], text=True, timeout=10)
+        for line in out.splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) == 2 and parts[0].isdigit() and _is_other_kenbiya_cmdline(int(parts[0]), parts[1], my_pid):
+                return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+def _ensure_kenbiya_proxies_ready(company: str) -> None:
+    """kenbiya 起動前に KENBIYA_LIST_PROXY / KENBIYA_DETAIL_PROXY の疎通を確認し、切断中なら自動再接続する。"""
+    if str(company or "").lower() != "kenbiya":
+        return
+    from package.utils.kenbiya_config import (  # noqa: PLC0415
+        get_proxy_interface_pairs,
+        get_router_password,
+    )
+
+    if not get_router_password():
+        return
+    try:
+        from package.utils.router_controller import ensure_proxy_pppoe_up  # noqa: PLC0415
+
+        for proxy_url, interface in get_proxy_interface_pairs():
+            if proxy_url:
+                ensure_proxy_pppoe_up(proxy_url, interface)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[KenbiyaPreflight] Failed to verify/reconnect PPPoE proxies: {e}")
+
+
+def _release_kenbiya_pppoe_if_last_process(company: str) -> bool:
+    """最後の kenbiya プロセス終了時に wan_pppoe を切断・解放する。"""
+    if str(company or "").lower() != "kenbiya":
+        return False
+    if _has_other_kenbiya_processes():
+        return False
+    try:
+        from package.utils.router_controller import ensure_router_pppoe_disconnected  # noqa: PLC0415
+
+        logger.info("[KenbiyaExit] Last kenbiya crawler process exiting; disconnecting wan_pppoe...")
+        ensure_router_pppoe_disconnected()
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[KenbiyaExit] Failed to disconnect wan_pppoe on exit: {e}")
+        return False
+
+
 if __name__ == "__main__":
     configure_logging()
 
@@ -524,6 +626,7 @@ if __name__ == "__main__":
     if args:
         company = ""
         prop_type = ""
+        stop_time_raw = os.getenv("CRAWLER_STOP_TIME", "")
         for arg in args:
             if arg.startswith("--company="):
                 company = arg.split("=")[1].lower()
@@ -533,6 +636,10 @@ if __name__ == "__main__":
                 company = arg.split("=")[1].lower()
             elif arg.startswith("TYPE="):
                 prop_type = arg.split("=")[1].lower()
+            elif arg.startswith("--stop-time="):
+                stop_time_raw = arg.split("=", 1)[1]
+            elif arg.startswith("STOP_TIME="):
+                stop_time_raw = arg.split("=", 1)[1]
 
         dispatch = get_dispatch_map()
 
@@ -609,6 +716,44 @@ if __name__ == "__main__":
                 t.start()
 
             _start_self_hang_dump_watchdog(company, prop_type)
+            stop_time_obj = parse_stop_time(stop_time_raw)
+            if stop_time_obj is not None:
+                stop_deadline = compute_stop_deadline(stop_time_obj)
+                logger.info(
+                    "[StopTimeCutoff] Configured stop time %s (deadline: %s)",
+                    stop_time_obj.strftime("%H:%M"),
+                    stop_deadline.isoformat(),
+                )
+
+                def _handle_stop_time_reached() -> None:
+                    logger.warning(
+                        "[StopTimeCutoff] Reached configured stop time %s; terminating %s %s gracefully...",
+                        stop_time_obj.strftime("%H:%M"),
+                        company,
+                        prop_type,
+                    )
+                    try:
+                        with open(stop_flag_file, "w") as f:
+                            f.write("STOP_TIME_CUTOFF")
+                    except Exception:
+                        pass
+                    try:
+                        _shutdown_local_worker_executor_nonblocking()
+                    except Exception:
+                        pass
+                    try:
+                        export_job_metrics(company, prop_type)
+                    except Exception:
+                        pass
+                    try:
+                        cleanup_crawler_progress(company, prop_type)
+                    except Exception:
+                        pass
+                    _release_kenbiya_pppoe_if_last_process(company)
+                    os._exit(0)
+
+                start_stop_time_watchdog(stop_deadline, _handle_stop_time_reached)
+            _ensure_kenbiya_proxies_ready(company)
             try:
                 # If it's a co-routine function, run it with asyncio
                 if inspect.iscoroutinefunction(func):
@@ -651,6 +796,8 @@ if __name__ == "__main__":
                 except Exception as fre:  # noqa: BLE001
                     logger.warning(f"Failed to record failure telemetry: {fre}")
                 sys.exit(1)
+            finally:
+                _release_kenbiya_pppoe_if_last_process(company)
             _shutdown_local_worker_executor_nonblocking()
             try:
                 export_job_metrics(company, prop_type)

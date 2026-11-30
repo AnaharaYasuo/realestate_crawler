@@ -88,6 +88,112 @@ python src/crawler/scripts/ops/run_bulk_ml_evaluation.py --force --no-skip-porta
 
 ---
 
-**最終更新**: 2026年11月12日  
-**バージョン**: 1.3 (P10コンフォーマル予測・空間kNN・OpenCV×Gemini2.5Flash低速制御・16並列PK昇順更新手順追記)
+## 5. GitHub Issue ドリブン自動修復パイプライン運用手順（Issue #1412）
 
+日次パイプラインにおけるパーサー不整合の検知からコード修正・再クロールまでの自動連鎖は以下のスケジュールで稼働します：
+
+| 時刻 (JST) | 実行基盤 | 処理内容 | トークン消費 |
+| :--- | :--- | :--- | :--- |
+| **01:00** | Cloud Run (`realestate-crawler-pipeline-prod`) | 並列クローリング実行。終了直後に材料探索・重複抑止付きIssue起票・自動修正（Auto-Heal Solver）起動 | **ゼロ** |
+| **05:10** | Cloud Run (`realestate-ml-pipeline-prod`) | データ整合性検証・ML再学習・バルク評価・お宝物件Slack通知。通知直後に材料探索・重複抑止付きIssue起票・自動修正（Auto-Heal Solver）起動 | Gemini Flash 要約のみ |
+| **06:15** | GitHub Actions (`sync-auto-heal-issues.yml`) | [`sync_auto_heal_issues.py`](../../src/crawler/scripts/ops/sync_auto_heal_issues.py) による定期整合性同期・重複排除・解決時自動クローズ | **ゼロ** |
+| **07:00** | Antigravity Scheduled Automation | `--list-actionable` で未解決 `auto-heal` Issue を全件取得し、**未着手の全Issueを一括バッチ修復**。単一のWorktreeで一括修正・テスト・`master` マージ ➔ **`production` マージ＆本番デプロイ成功までを完了要件として完遂** | **Antigravity 定額枠**（対象0件時は即終了） |
+| **PRマージ後** | GitHub Actions (`auto-release-pr` ➔ `deploy-production`) | `production` 自動昇格・Cloud Run 更新・`realestate-recrawl-anomalies-pipeline-prod` 即時起動による異常データ再取得 | **ゼロ** |
+
+### 5.1 スケジュール自動修復の実行原則（重複起票防止・全件バッチ一括処理 ＆ Production Done）
+1. **起票時の重複防止徹底（OPEN/着手中チェック）**:
+   - Issue起票時（`sync_auto_heal_issues.py`）は、同一の会社・物件種別（`key`）および同一のエラー内容について、既に「OPEN」状態または「着手中」（関連PRが存在する・直近起票済み）のIssueが存在しないかを事前に厳格確認し、多重起票を完全に防止します。
+2. **未着手全件バッチ一括処理原則**:
+   - スケジュール自動修復および即時自動修復は、未解決の `auto-heal` Issue を 1 件ずつ個別に PR/デプロイ待機せず、未着手の全アクション可能 Issue を 1 つのバッチブランチ（Worktree）にまとめて一括調査・修正・検証し、1 つの PR で一括して解消します。
+3. **Production Done 完了要件**:
+   - 各 Issue の完了要件は「`production` ブランチへのリリース PR マージ完了および本番デプロイ（`Deploy Production`）の成功確認」です。PR作成や `master` マージ時点で処理を停止してはならず、本番反映を見届けてから完了とします。
+
+### 手動運用コマンド
+```bash
+# アクション可能な auto-heal Issue 一覧の JSON 確認
+python src/crawler/scripts/ops/sync_auto_heal_issues.py --list-actionable
+
+# GCS 最新指示書からの Issue 同期ドライラン
+python src/crawler/scripts/ops/sync_auto_heal_issues.py --pull-from-gcs --dry-run
+```
+
+---
+
+## 6. 14日TTL経過物件の全件直接URLクロール＆掲載終了フラグ更新運用手順（Issue #1415, #1424, #1427, #1430, #1435）
+
+一覧ページから消えた成約・取下げ物件の掲載終了フラグ（`PropertyEvaluation.is_published=False` / `delisted_at`）更新および 14日TTL経過物件の詳細スペック最新化は、**ローカル端末でのローカル本番実行（`AGENTS.md` 原則 1.1）**として毎日 **08:30 JST** に自動実行され、深夜 **01:00 JST** の Cloud Run 定期クローリング開始前に **00:50 JST** で自動停止＆ProxySQL安全停止を行います。
+
+| 時刻 (JST) | 実行基盤 | 処理内容 |
+| :--- | :--- | :--- |
+| **毎日 08:30** | ローカル端末 (`EXECUTION_ENV=host` / Antigravity Background Schedule Sidecar `daily-ttl-expired-recrawl`) | [`run_ttl_expired_recrawl.py`](../../src/crawler/scripts/ops/run_ttl_expired_recrawl.py) を最適並列・平滑化条件（`--ttl-days 14 --company-ratio-quota 14 --daily-quota 8500 --concurrency 40 --domain-concurrency 3 --weak-domain-concurrency 2 --playwright-concurrency 2 --db-concurrency 8 --db-batch-size 100 --stop-at-jst 00:50 --stop-proxysql-on-exit`）で直接起動。大手ポータル・主要仲介（`homes`, `mitsui`, `sumifu`, `tokyu`, `nomura`）はドメイン並列 `3`、応答が弱い中堅・電鉄・ハウスメーカー・信託系サイト（`sotetsu`, `odakyu`, `sumai1`, `sumirin`, `misawa` 等）および Playwright 系サイトはドメイン並列 `2`、`ietan` はドメイン並列 `1` に自動制限してタイムアウトを抑止（一時障害サイトがある場合は `--exclude-company` で一時除外可能）。14日均等分割（1/14クォータ）および1日最大8,500件上限でスパイクを防止しつつ、100件バッチ単位で掲載終了フラグ（`is_published=False`）および物件詳細を反映し、未完了分が残っていても **00:50 JST** に残バッチをフラッシュして終了・ProxySQL停止まで完了させる |
+
+### 手動確認・実行コマンド（ローカル本番実行）
+```bash
+# 対象件数のドライラン確認（インフラ自動接続付き）
+python src/crawler/scripts/ops/run_ttl_expired_recrawl.py --ensure-local-prod-infra --dry-run
+
+# 日次平滑化（14日均等分割 1/14 クォータ配分 ＋ 全体日次上限）ドライラン確認
+python src/crawler/scripts/ops/run_ttl_expired_recrawl.py --ensure-local-prod-infra --company-ratio-quota 14 --daily-quota 8500 --dry-run
+
+# 件数上限を指定した動作確認実行
+python src/crawler/scripts/ops/run_ttl_expired_recrawl.py --ensure-local-prod-infra --limit 20
+
+# 日次本番平滑化実行（サイト別 1/14 均等配分 ＋ 日次上限 ＋ サイト別並列制御 3/2・深夜 00:50 JST 自動停止＆ProxySQL停止付き）
+python src/crawler/scripts/ops/run_ttl_expired_recrawl.py --ensure-local-prod-infra --ttl-days 14 --company-ratio-quota 14 --daily-quota 8500 --concurrency 40 --domain-concurrency 3 --weak-domain-concurrency 2 --playwright-concurrency 2 --db-concurrency 8 --db-batch-size 100 --stop-at-jst 00:50 --stop-proxysql-on-exit
+```
+
+---
+
+**最終更新**: 2026年11月16日  
+**バージョン**: 1.9 (Issue #1474: TTL再クロールの日次クォータ平滑化および社別均等配分機能の導入、Issue #1498: クローリング直後および割安物件通知直後の即時Issue起票・自動修正連動と重複抑止・全件一括消化の徹底)
+
+
+## クローラー実行優先順位 (Issue #1616)
+- Slowest/Largest-Site-First 原則に基づき、掲載件数が多く Playwright を使用する等クロールに時間がかかるサイトから優先して実行する。
+- **[#1621] TTL 再クロール サーキットブレーカー分離**: 個別アイテムのフラッシュ失敗（`item_error`）は `stats["error"]` に計上しつつ、グローバルの `consecutive_hard_errors` には加算せず、インフラ障害のみをサーキットブレーカー対象とする。
+- **[#1618] HomesInvestmentApartmentParser `annualRent` 必須チェック緩和**: 賃料・利回り未記載の投資用物件で `SkipPropertyException` を送出せず、`annualRent` 未設定のまま TTL 更新を継続する。
+
+- **[#1636] PR 連動自動マイグレーション生成**: `.github/workflows/auto-makemigrations.yml` により、`src/crawler/package/models/**` を変更する PR で `makemigrations --noinput` を自動実行し、生成されたマイグレーションを PR ブランチへ自動コミット・プッシュする。
+
+## ローカル本番実行時のストレージバックエンド自動選択 (Issue #1644)
+- `STORAGE_BACKEND` が未設定かつ `DB_PORT=6033`（IAP トンネル経由の本番 DB 接続）の場合、`ObjectStorageManager` は自動的に `gcs` バックエンドを選択する。
+
+## 健美家マンション所在階バリデーション修正 (Issue #1649)
+- `data_validator.py` の `_check_mansion_specs` で `item.floor` / `item.floorStr` も参照するよう修正し、`KenbiyaMansion` での誤検知（316件の `所在階が未抽出` 警告）を解消する。
+
+## 野村不動産リストリンク抽出のエリアURL除外 (Issue #1661)
+- `NomuraParserBase._normalize_property_list_href` で `/area/` を含む一覧ページ URL を除外し、詳細パーサーへの誤投入による `SkipPropertyException` を防止する。
+
+## Cloud Workflows `checkFinalStatus` 修正 (Issue #1664)
+- `terraform/workflows/daily_pipeline.yaml` の `checkFinalStatus` で `dict` 型の `crawlerError` に対して `string()` ではなく `json.encode_to_string(crawlerError)` を使用するよう修正。
+
+---
+### 追記 (#1666): ログ内スタックトレース検知 ＆ Deploy Production 非同期化
+- `auto_heal_parsers.py` に `scan_logs_for_tracebacks` / `notify_traceback_alerts` を追加し、`logs/` 配下の直近ログから `Traceback (most recent call last):` を検出して Slack（`#dev-agent`）へ `[AUTO_HEAL_TRACEBACK]` アラートを送信するとともに、`auto_heal_instruction.json` の修復対象へ自動合流させる。
+- `.github/workflows/deploy-production.yml` の異常物件再クロール起動を `gcloud workflows run`（同期）から `gcloud workflows execute`（非同期）へ変更し、本番デプロイの停滞を解消する。
+
+## ローカル本番実行の同一社直列制御と優先順位 (Issue #1674)
+- ローカル本番実行でもクラウド本番実行と同様に `active_company_counts` による同一社直列制御を適用し、`athome` を最先頭とする Slowest/Largest-Site-First 順で実行する。
+
+## 日次TTL経過再クロール Unresolved URL / 未マイグレーション解消 (Issue #1686)
+- `UrlRouter` で `toho-house.co.jp/sch/detail.php` および `rehouse.co.jp/buy/s_kodate/bkdetail/` を解決できるよう対応。
+- 未生成だった Django マイグレーション `0076_...`（`tokyukodate.setsumen` の `null=True` 反映等）を追加（既存の `smtrcinvestment.kaisu` は `SeparateDatabaseAndState` で安全に状態同期）。
+
+## ブランチ作成時の Issue 番号強制 PreToolUse フックガード (Issue #1765)
+- `.agents/scripts/hook_guard.py` により、ブランチ作成コマンド（`git checkout -b <branch>`、`git switch -c <branch>`、`git worktree add ... -b <branch>`、`git branch <branch>`、`git branch -m <old> <new>`）で GitHub Issue 番号（数字トークン）を含まないブランチを作成・リネームしようとした時点で即座に `deny` し、Issue 未紐付けブランチの発生を入口で機械的に防止する。
+
+## 割安物件通知・MLパイプライン障害のオートヒール自動同期 (Issue #1868, #1884, #1887)
+- `sync_auto_heal_issues.py --list-actionable` はデフォルトで実行前に GCS（`auto_heal/latest_instruction.json`, `monitoring/recommendation_last_success.json`, `monitoring/ml_pipeline_last_status.json`）から最新テレメトリをベストエフォート同期する（`--no-sync` で抑止可能）。
+- `enrich_instruction_with_delivery_health` により、割安物件通知の未配信・一部配信失敗（`failed_count > 0`）、MLパイプラインの `failed_steps` 記録済み失敗・無言失敗（`status == "failed"`）・190分超過タイムアウト（`status == "running"`）をすべてオートヒール Issue 対象として自動検知する。
+- 日次 ML パイプライン＆割安物件通知ウィンドウ完了前の早朝時間帯（00:00〜06:59 JST、`BARGAIN_DELIVERY_CHECK_HOUR_JST = 7` 未満）においては、前日（`yesterday_jst`）の正常配信（`status == "ok"`）が確認できる場合に限り当日分の未配信アラート起票を抑止し、スケジュール前の誤検知を防止する。
+- **Step 4/5 割安通知候補クエリの Error 2013 対策 (`send_recommendations.py`)**: `_fetch_recommendation_candidates()` において `analyzed_at` を直近30日（`RECOMMENDATION_LOOKBACK_DAYS = 30`）に限定して空・疎な種別でのインデックス逆スキャンによる MySQL Error 2013（`Lost connection to server during query`）を根本防止し、`OperationalError` / `InterfaceError` 発生時は接続リセット＋タイムアウト再設定のうえ最大3回リトライする。
+
+## MLパイプライン 2GiB RAM 制約下の OOM 根本解消 (Issue #1871, #1872)
+- インスタンスメモリ（`ml_pipeline_memory = "2Gi"`）をスケールアップせず、プロセス内ピーク RAM を根本削減する。
+- **Step 2/5 再学習**: `DEFAULT_MAX_TRAINING_ITEMS` を 25,000 件へ適正化し、`RandomForestRegressor` のデフォルトグリッドを `n_estimators=60, max_depth=12, min_samples_leaf=8` へ軽量化、`CatBoostRegressor` に `allow_writing_files=False` を設定するとともに、最終種別（単一種別サブプロセス実行時は初回）の特徴量チャンク消費直後に `eval_map` / `duplicate_urls` キャッシュを即時解放（`clear()` + `gc.collect()`）し、CV 各 Fold 終了時にもモデルと分割データを即時解放する。
+- **Step 3/5 バルク評価**: 一次推論（`bulk_predict_first_stage*`）で不要な二次モデル（`second_stage`）をロードしないようにし、`run_bulk_evaluation` で物件種別ごとにモデルを実行・種別切替時にモデルキャッシュを明示解放することで、常駐モデル数を「1種別・1ステージ」に限定する。
+
+## オートヒール陳腐化レコード・過去Slackログのゾンビ再オープン防止と健美家物件名ツールチップ除外 (Issue #1444..#1807)
+- `auto_heal_parsers.py` の `fetch_all_slack_channel_messages` において、Slack `conversations.history` API に `oldest`（デフォルト直近72時間 = `time.time() - 3 * 86400`）を明示指定し、数週間〜数ヶ月前の解消済みSlackアラートが繰り返し最新異常として再抽出されるゾンビ再オープンを根本防止する。
+- `auto_heal_parsers.py` の `scan_anomalies_and_generate_instructions` において、`PropertyEvaluation.objects.filter(needs_parser_fix=True, is_published=True)` に `analyzed_at__gte=three_days_ago` を付与し、修正・隔離前の古い評価レコードが永遠に `auto_heal_instruction.json` へ再掲され続ける現象を解消する。
+- `KenbiyaParserBase._parsePropertyName` において、健美家HTML内のヘルプツールチップ文言（例: `物件に対して情報提供会社が付けた名称を表示。`）が物件名として誤抽出された場合にこれを除外し、`<title>` 要素から正しい物件名をフォールバック抽出する。

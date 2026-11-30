@@ -70,7 +70,7 @@ class PropertyDataValidator:
                 return True
 
         traffic_str = str(getattr(item, "traffic", "") or "")
-        return any(kw in traffic_str for kw in ("徒歩", "歩", "バス", "分", "車", "min", "walk"))
+        return any(kw in traffic_str for kw in ("徒歩", "歩", "バス", "分", "車", "min", "walk", "km", "ｋｍ", "m", "ｍ"))
 
     @classmethod
     def _check_common_required(cls, item: Any, ptype: str, reasons: list[str]) -> None:
@@ -359,7 +359,7 @@ class PropertyDataValidator:
             )
         if len(tokens) == 1:
             tok = tokens[0]
-            if '階' in tok and not ('地上' in tok or '地下' in tok or '建' in tok or '総' in tok):
+            if '階' in tok and not ('地上' in tok or '建' in tok or '総' in tok):
                 return any(ch.isdigit() for ch in tok)
         return False
 
@@ -376,9 +376,13 @@ class PropertyDataValidator:
             getattr(item, "shozaikai", None)
             or getattr(item, "kaisu", None)
             or getattr(item, "floorType_kai", None)
+            or getattr(item, "floor", None)
         )
         has_floor = bool(floor and str(floor).strip() not in ["", "-", "None"])
-        if not has_floor and cls._has_located_floor(getattr(item, "kaisuStr", None)):
+        if not has_floor and (
+            cls._has_located_floor(getattr(item, "kaisuStr", None))
+            or cls._has_located_floor(getattr(item, "floorStr", None))
+        ):
             has_floor = True
 
         if not has_floor and not cls._is_invest_unit_mansion(item):
@@ -447,6 +451,68 @@ class PropertyDataValidator:
                 reasons.append(f"利回り異常 ({yield_rate}: 数値変換不能)")
 
 
+def apply_integrity_transition(
+    eval_rec: Any,
+    is_valid: bool,
+    reasons: list[str],
+    git_sha: str | None = None,
+    now: Any = None,
+) -> None:
+    """Apply Closed-Loop Self-Healing state transition without polluting is_slack_notified (Issue #1410)."""
+    from django.utils import timezone
+    from package.utils.git_version import get_current_git_sha
+
+    ts = now if now is not None else timezone.now()
+    eval_rec.last_detail_fetched_at = ts
+
+    if not is_valid:
+        eval_rec.needs_parser_fix = True
+        eval_rec.needs_recrawl = True
+        eval_rec.data_quality_issue = "; ".join(reasons)
+        eval_rec.is_published = True
+        eval_rec.heal_status = "detected"
+        eval_rec.failed_git_sha = git_sha if git_sha is not None else get_current_git_sha()
+        eval_rec.first_stage_predicted_price = None
+        eval_rec.second_stage_predicted_price = None
+        eval_rec.dcf_theoretical_price = None
+        eval_rec.is_first_stage_passed = False
+        return
+
+    prev_status = getattr(eval_rec, "heal_status", "healthy") or "healthy"
+    was_anomalous = bool(
+        getattr(eval_rec, "needs_parser_fix", False)
+        or getattr(eval_rec, "needs_recrawl", False)
+        or prev_status not in ("healthy", "")
+    )
+    eval_rec.needs_parser_fix = False
+    eval_rec.needs_recrawl = False
+    eval_rec.is_published = True
+    eval_rec.delisted_at = None
+    eval_rec.data_quality_issue = ""
+    eval_rec.failed_git_sha = ""
+    eval_rec.recrawl_attempts = 0
+    eval_rec.heal_status = "recrawled_pending_ml" if was_anomalous else "healthy"
+
+
+def resolve_canonical_eval_property_type(item: Any, fallback_ptype: str) -> str:
+    """
+    PropertyEvaluation.property_type に保存する正規のモデル固有種別を解決する (Issue #1835)。
+    KenbiyaInvestmentBuilding 等を PropertyTypeDetector の粗いカテゴリ名 ('apartment') で
+    上書きすると別テーブル同一 property_id 誤結合の原因になるため、実モデル名から一意に決定する。
+    """
+    cls_name = getattr(getattr(item, "__class__", None), "__name__", "") or ""
+    if cls_name and cls_name not in ("MagicMock", "AsyncMock", "Mock", "SimpleNamespace", "dict"):
+        try:
+            from package.ml.evaluation.record_builder import resolve_company_and_type
+
+            resolved_company, resolved_ptype = resolve_company_and_type(cls_name)
+            if resolved_company != "unknown" and resolved_ptype:
+                return resolved_ptype
+        except Exception:  # noqa: BLE001
+            pass
+    return fallback_ptype
+
+
 def tag_property_integrity(item: Any, property_type: str, company: str) -> tuple[bool, list[str]]:
     """
     保存後の共通整合性タグ付け。検証NGなら needs_parser_fix=True および needs_recrawl=True (オートヒール/再クローリング対象)、
@@ -456,30 +522,29 @@ def tag_property_integrity(item: Any, property_type: str, company: str) -> tuple
 
     is_valid, reasons = PropertyDataValidator.validate_property(item, property_type)
     issue = "; ".join(reasons)
-    eval_rec, _ = PropertyEvaluation.objects.get_or_create(
+    prop_id = getattr(item, "id", 0) or 0
+    eval_ptype = resolve_canonical_eval_property_type(item, property_type)
+    eval_rec, created = PropertyEvaluation.objects.get_or_create(
         property_url=item.pageUrl,
         defaults={
             "company": company,
-            "property_type": property_type,
-            "property_id": getattr(item, "id", 0) or 0,
+            "property_type": eval_ptype,
+            "property_id": prop_id,
             "is_published": True,
             "needs_parser_fix": not is_valid,
             "needs_recrawl": not is_valid,
             "data_quality_issue": issue,
+            "heal_status": "healthy" if is_valid else "detected",
         },
     )
-    if not is_valid:
-        eval_rec.needs_parser_fix = True
-        eval_rec.needs_recrawl = True
-        eval_rec.data_quality_issue = issue
-        eval_rec.is_published = True
-        eval_rec.save()
-    else:
-        # 正常保存は再掲載を含め公開状態へ復旧する。修復フラグの有無には依存しない
-        eval_rec.needs_parser_fix = False
-        eval_rec.needs_recrawl = False
-        eval_rec.is_published = True
-        eval_rec.delisted_at = None
-        eval_rec.data_quality_issue = ""
-        eval_rec.save()
+    if prop_id and eval_rec.property_id != prop_id:
+        eval_rec.property_id = prop_id
+    if company and company != "unknown" and eval_rec.company != company:
+        eval_rec.company = company
+    if eval_ptype and eval_ptype != "unknown" and eval_rec.property_type != eval_ptype:
+        eval_rec.property_type = eval_ptype
+    apply_integrity_transition(eval_rec, is_valid=is_valid, reasons=reasons)
+    if created and is_valid:
+        eval_rec.heal_status = "healthy"
+    eval_rec.save()
     return is_valid, reasons

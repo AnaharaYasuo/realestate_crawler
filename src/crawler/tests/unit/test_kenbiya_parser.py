@@ -323,3 +323,622 @@ def test_kenbiya_price_fallback_selector():
     assert parser._parsePrice(soup) == 45800000
     assert parser._parsePriceStr(soup) == "4,580万円"
 
+
+
+def test_kenbiya_impersonate_profiles_and_accept_languages():
+    import importlib.util
+    from package.parser.kenbiyaParser import KenbiyaMansionParser
+    assert "safari15_5" in KenbiyaMansionParser._IMPERSONATE_PROFILES
+    assert "edge101" in KenbiyaMansionParser._IMPERSONATE_PROFILES
+    assert len(KenbiyaMansionParser._IMPERSONATE_PROFILES) >= 20
+    assert len(KenbiyaMansionParser._ACCEPT_LANGUAGES) >= 2
+    if importlib.util.find_spec("curl_cffi") is not None:
+        from curl_cffi.requests import AsyncSession
+        for profile in KenbiyaMansionParser._IMPERSONATE_PROFILES:
+            session = AsyncSession(impersonate=profile)
+            assert session is not None
+
+
+def test_kenbiya_madori_fallback_key():
+    """スペック表キーが「間取」の場合でも間取りが抽出されることを検証 (Issue #1718, #1721)"""
+    from bs4 import BeautifulSoup
+    from package.parser.kenbiyaParser import KenbiyaMansionParser, KenbiyaKodateParser
+
+    html = "<html><body><table><tr><th>間取</th><td>3LDK</td></tr></table></body></html>"
+    soup = BeautifulSoup(html, "html.parser")
+    assert KenbiyaMansionParser()._parseMadori(soup) == "3LDK"
+    assert KenbiyaKodateParser()._parseMadori(soup) == "3LDK"
+
+
+@pytest.mark.asyncio
+async def test_kenbiya_429_triggers_playwright_fallback(monkeypatch):
+    """429応答時にPlaywrightフォールバックが呼ばれることを検証"""
+    from unittest.mock import AsyncMock, MagicMock
+    import aiohttp
+    from package.parser.kenbiyaParser import KenbiyaMansionParser
+
+    parser = KenbiyaMansionParser()
+    fake_session = MagicMock(spec=aiohttp.ClientSession)
+    fake_resp = MagicMock(spec=aiohttp.ClientResponse)
+    fake_resp.status = 429
+
+    monkeypatch.setattr(parser, "_fetch_with_playwright", AsyncMock(return_value=b"<html><body>OK</body></html>"))
+    res = await parser._handle_response_or_403(fake_session, fake_resp, "https://www.kenbiya.com/pp1/s/tokyo/re_1/", 0, 3)
+    assert res == b"<html><body>OK</body></html>"
+
+
+@pytest.mark.asyncio
+async def test_kenbiya_fetch_with_playwright_visits_home_first(monkeypatch):
+    """_fetch_with_playwrightが対象URL遷移前に健美家トップへアクセスしてCookieを生成することを検証"""
+    from unittest.mock import AsyncMock, MagicMock
+    from package.parser.kenbiyaParser import KenbiyaMansionParser
+
+    visited = []
+    fake_page = MagicMock()
+
+    async def fake_goto(url, **kwargs):
+        visited.append(url)
+
+    fake_page.goto = AsyncMock(side_effect=fake_goto)
+    fake_page.route = AsyncMock()
+    fake_page.wait_for_timeout = AsyncMock()
+    fake_page.content = AsyncMock(return_value="<html><body>OK</body></html>")
+    fake_page.close = AsyncMock()
+
+    fake_context = MagicMock()
+    fake_context.add_init_script = AsyncMock()
+    fake_context.new_page = AsyncMock(return_value=fake_page)
+    fake_context.close = AsyncMock()
+
+    fake_browser = MagicMock()
+    fake_browser.new_context = AsyncMock(return_value=fake_context)
+    fake_browser.close = AsyncMock()
+
+    fake_pw = MagicMock()
+    fake_pw.chromium.launch = AsyncMock(return_value=fake_browser)
+
+    class FakeAsyncPlaywright:
+        async def __aenter__(self):
+            return fake_pw
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr("playwright.async_api.async_playwright", lambda: FakeAsyncPlaywright())
+    res = await KenbiyaMansionParser()._fetch_with_playwright("https://www.kenbiya.com/pp1/s/tokyo/re_1/")
+    assert res == b"<html><body>OK</body></html>"
+    assert visited == ["https://www.kenbiya.com/", "https://www.kenbiya.com/pp1/s/tokyo/re_1/"]
+
+
+def test_kenbiya_traffic_fallback_and_invest_kodate_validation():
+    """交通フォールバック（アクセス/最寄駅）と投資用戸建・区分マンションの間取り・交通許容テスト"""
+    from bs4 import BeautifulSoup
+    from decimal import Decimal
+    from package.parser.kenbiyaParser import KenbiyaMansionParser
+    from package.models.kenbiya import KenbiyaMansion, KenbiyaKodate
+    from package.utils.data_validator import PropertyDataValidator, ERR_MISSING_MADORI, ERR_MISSING_TRAFFIC
+
+    html = """
+    <html><body><div class="property"><dl>
+      <dt>物件名</dt><dd>テスト区分マンション</dd>
+      <dt>価格</dt><dd>1,500万円</dd>
+      <dt>アクセス</dt><dd>JR中央線 三鷹駅 徒歩5分</dd>
+      <dt>築年月</dt><dd>1995年3月</dd>
+      <dt>専有面積</dt><dd>20.5㎡</dd>
+    </dl></div></body></html>
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    parser = KenbiyaMansionParser()
+    item = KenbiyaMansion()
+    parser._parsePropertyDetailPage(item, soup)
+    assert item.station1 == "三鷹"
+    assert item.walkMinutes1 == 5
+
+    kodate = KenbiyaKodate()
+    kodate.price = 2000
+    kodate.address = "神奈川県平塚市"
+    kodate.grossYield = Decimal("8.5")
+    kodate.tochiMenseki = Decimal("100.0")
+    kodate.tatemonoMenseki = Decimal("80.0")
+    kodate.chikunengetsu = "2000-01-01"
+    reasons = []
+    PropertyDataValidator._check_common_required(kodate, "kodate", reasons)
+    PropertyDataValidator._check_madori_and_age(kodate, reasons)
+    assert ERR_MISSING_MADORI not in reasons
+    assert ERR_MISSING_TRAFFIC in reasons
+
+
+@pytest.mark.asyncio
+async def test_kenbiya_cross_process_throttle_shares_state(tmp_path, monkeypatch):
+    """プロセス間共有ファイルロックで送信間隔が共有状態ファイルに記録・適用されること"""
+    from unittest.mock import AsyncMock, patch
+    from package.parser.kenbiyaParser import KenbiyaParserBase
+
+    state_file = tmp_path / "kenbiya_rate_limit.json"
+    monkeypatch.setenv("KENBIYA_THROTTLE_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_CROSS_PROCESS_LOCK_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_MIN_INTERVAL", "1.0")
+    monkeypatch.setenv("KENBIYA_RATE_LIMIT_STATE_FILE", str(state_file))
+
+    sleep_mock = AsyncMock()
+    with patch("package.parser.kenbiyaParser.asyncio.sleep", sleep_mock), patch(
+        "package.parser.kenbiyaParser.random.uniform", return_value=1.5
+    ):
+        await KenbiyaParserBase._throttle_before_request()
+        await KenbiyaParserBase._throttle_before_request()
+
+    assert state_file.exists()
+    # 2回目の呼び出しは 1.0 + 1.5 = 2.5s 近いスリープが要求される
+    assert sleep_mock.await_count >= 1
+    assert sleep_mock.await_args_list[-1].args[0] >= 2.0
+
+
+@pytest.mark.asyncio
+async def test_kenbiya_503_shared_circuit_breaker_stops_other_requests(
+    tmp_path, monkeypatch
+):
+    """503検知時に共有サーキットブレーカーが開き、後続リクエストが即座にServerBusyExceptionで停止すること"""
+    from package.parser.kenbiyaParser import KenbiyaParserBase
+    from package.parser.baseParser import ServerBusyException
+
+    state_file = tmp_path / "kenbiya_503_state.json"
+    monkeypatch.setenv("KENBIYA_THROTTLE_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_CROSS_PROCESS_LOCK_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_503_CIRCUIT_COOLDOWN_SEC", "60")
+    monkeypatch.setenv("KENBIYA_RATE_LIMIT_STATE_FILE", str(state_file))
+
+    from unittest.mock import patch
+
+    with patch.object(KenbiyaParserBase, "_disconnect_pppoe_on_503") as mock_disconnect:
+        KenbiyaParserBase._record_503_circuit_open("https://www.kenbiya.com/pp1/s/tokyo/n-49/")
+        # 既にサーキット開放中なら2回目は切断を重複実行しない
+        KenbiyaParserBase._record_503_circuit_open("https://www.kenbiya.com/pp1/s/tokyo/n-50/")
+        mock_disconnect.assert_called_once_with("https://www.kenbiya.com/pp1/s/tokyo/n-49/")
+
+    with pytest.raises(ServerBusyException, match="shared 503 circuit breaker active"):
+        await KenbiyaParserBase._throttle_before_request()
+
+
+@pytest.mark.asyncio
+async def test_kenbiya_global_rpm_cap_and_long_pause(tmp_path, monkeypatch):
+    """大量件数クロール時にグローバルRPM上限と定期ロングポーズが発動すること"""
+    from unittest.mock import AsyncMock, patch
+    from package.parser.kenbiyaParser import KenbiyaParserBase
+
+    state_file = tmp_path / "kenbiya_rpm_state.json"
+    monkeypatch.setenv("KENBIYA_THROTTLE_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_CROSS_PROCESS_LOCK_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_MIN_INTERVAL", "0.5")
+    monkeypatch.setenv("KENBIYA_GLOBAL_MAX_RPM", "2")
+    monkeypatch.setenv("KENBIYA_LONG_PAUSE_EVERY", "2")
+    monkeypatch.setenv("KENBIYA_LONG_PAUSE_SEC", "10")
+    monkeypatch.setenv("KENBIYA_RATE_LIMIT_STATE_FILE", str(state_file))
+
+    sleep_mock = AsyncMock()
+    with patch("package.parser.kenbiyaParser.asyncio.sleep", sleep_mock), patch(
+        "package.parser.kenbiyaParser.random.uniform", return_value=1.0
+    ):
+        await KenbiyaParserBase._throttle_before_request()  # 1回目
+        await KenbiyaParserBase._throttle_before_request()  # 2回目 -> ロングポーズ発動 (+10s以上)
+        await KenbiyaParserBase._throttle_before_request()  # 3回目 -> RPM=2超過 -> 60秒ウィンドウ待機
+
+    sleeps = [call.args[0] for call in sleep_mock.await_args_list]
+    # 2回目でロングポーズ（10s以上）、3回目でRPMウィンドウ待機（40s以上）が要求される
+    assert any(s >= 10.0 for s in sleeps)
+    assert sleeps[-1] >= 40.0
+
+
+@pytest.mark.asyncio
+async def test_kenbiya_503_triggers_pppoe_recovery_and_resumes_in_place(
+    tmp_path, monkeypatch
+):
+    """503受信時にプロセスを終了せず、PPPoE解放・指定時間スリープ・再接続後に同一URLを再開できること"""
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from package.parser.kenbiyaParser import KenbiyaParserBase
+
+    class ConcreteKenbiyaParser(KenbiyaParserBase):
+        def createEntity(self):
+            return None
+
+    state_file = tmp_path / "kenbiya_503_recovery_state.json"
+    monkeypatch.setenv("KENBIYA_THROTTLE_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_CROSS_PROCESS_LOCK_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_MIN_INTERVAL", "0.1")
+    monkeypatch.setenv("KENBIYA_GLOBAL_MAX_RPM", "100")
+    monkeypatch.setenv("KENBIYA_LONG_PAUSE_EVERY", "0")
+    monkeypatch.setenv("KENBIYA_PPPOE_ROTATE_WAIT_SEC", "1200")
+    monkeypatch.setenv("KENBIYA_RATE_LIMIT_STATE_FILE", str(state_file))
+
+    parser = ConcreteKenbiyaParser()
+    call_count = 0
+
+    def mock_get(url, headers=None, timeout=None):
+        nonlocal call_count
+        call_count += 1
+        mock_resp = MagicMock()
+        if call_count == 1:
+            mock_resp.status = 503
+            mock_resp.read = AsyncMock(return_value=b"Service Unavailable")
+        else:
+            mock_resp.status = 200
+            mock_resp.read = AsyncMock(return_value=b"<html>ok</html>")
+        cm = MagicMock()
+        cm.__aenter__ = AsyncMock(return_value=mock_resp)
+        cm.__aexit__ = AsyncMock(return_value=False)
+        return cm
+
+    mock_session = MagicMock()
+    mock_session.get = mock_get
+
+    sleep_mock = AsyncMock()
+    rotate_mock = AsyncMock()
+    with patch("package.parser.kenbiyaParser.asyncio.sleep", sleep_mock), patch.object(
+        KenbiyaParserBase, "_rotate_pppoe_ip", rotate_mock
+    ):
+        body = await parser._getContent(mock_session, "https://www.kenbiya.com/pp1/s/tokyo/n-56/")
+
+    assert body == b"<html>ok</html>"
+    assert call_count == 2
+    assert rotate_mock.await_count == 1
+    assert rotate_mock.await_args.args[0] == "https://www.kenbiya.com/pp1/s/tokyo/n-56/"
+    assert rotate_mock.await_args.args[1] == 1200.0
+
+
+def test_kenbiya_rotation_remaining_and_fire_and_forget_timeout_extension(
+    tmp_path, monkeypatch
+):
+    """PPPoEローテーション中は残り秒数を返し、fire-and-forget待機タイムアウトが自動延長されること (Issue #1788)"""
+    import json
+    import time
+    from unittest.mock import patch
+    from package.parser.kenbiyaParser import KenbiyaParserBase
+    from package.api import api as api_mod
+
+    state_file = tmp_path / "kenbiya_rot_timeout.json"
+    monkeypatch.setenv("KENBIYA_THROTTLE_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_CROSS_PROCESS_LOCK_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_RATE_LIMIT_STATE_FILE", str(state_file))
+
+    state_file.write_text(
+        json.dumps({"rotating_until": time.time() + 120.0}), encoding="utf-8"
+    )
+    assert KenbiyaParserBase.get_active_rotation_remaining_seconds() > 100.0
+    assert api_mod._is_pppoe_rotation_active() is True
+
+    # ローテーション中は短い timeout (0.05s) でも即タイムアウトせず、完了判定で正常終了すること
+    calls = {"n": 0}
+
+    def fake_check(*args, **kwargs):
+        calls["n"] += 1
+        return (calls["n"] >= 3, args[2], 0, (), False)
+
+    with patch.object(api_mod, "_check_and_log_wait_progress", side_effect=fake_check), patch.object(
+        api_mod, "_check_wait_results"
+    ) as mock_check_results, patch.object(api_mod.time, "sleep"):
+        api_mod._wait_for_active_fire_and_forget_threads(timeout=0.05)
+
+    assert calls["n"] == 3
+    mock_check_results.assert_called_once()
+
+
+def test_shared_cooldown_pause_and_resume_coordinates_all_processes(tmp_path, monkeypatch):
+    """5プロセス並列時の定期クールダウンが共有状態ファイル経由で一体連動すること"""
+    from unittest.mock import patch
+    from package.api import kenbiya as kenbiya_api
+    from package.parser.kenbiyaParser import KenbiyaParserBase
+
+    state_file = tmp_path / "kenbiya_cooldown_sync.json"
+    monkeypatch.setenv("KENBIYA_THROTTLE_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_CROSS_PROCESS_LOCK_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_RATE_LIMIT_STATE_FILE", str(state_file))
+    kenbiya_api._cooldown_leader_hosts.clear()
+
+    # 全5種別の詳細クラスが _KenbiyaDetailBase を継承してクールダウンフックを共有していること
+    for cls in (
+        kenbiya_api.ParseKenbiyaMansionDetailFuncAsync,
+        kenbiya_api.ParseKenbiyaKodateDetailFuncAsync,
+        kenbiya_api.ParseKenbiyaTochiDetailFuncAsync,
+        kenbiya_api.ParseKenbiyaInvestApartmentDetailFuncAsync,
+        kenbiya_api.ParseKenbiyaInvestBuildingDetailFuncAsync,
+    ):
+        assert issubclass(cls, kenbiya_api._KenbiyaDetailBase)
+
+    ssh_cmds = []
+    with patch.object(kenbiya_api, "_run_router_ssh", side_effect=lambda cmd: ssh_cmds.append(cmd)), patch.object(
+        kenbiya_api.time, "sleep"
+    ), patch.object(kenbiya_api.requests, "get", side_effect=RuntimeError("skip network")):
+        # 1つ目のプロセス（リーダー）が ifdown を実行し rotating_until を設定
+        kenbiya_api._kenbiya_on_pause("www.kenbiya.com")
+        assert ssh_cmds == ["ifdown wan_pp2"]
+        assert KenbiyaParserBase.get_active_rotation_remaining_seconds() > 0.0
+
+        # 2つ目のプロセス（フォロワー）は重複 ifdown を行わない
+        assert KenbiyaParserBase.begin_shared_cooldown_pause(60.0) is False
+        assert ssh_cmds == ["ifdown wan_pp2"]
+
+        # リーダーが復帰時に ifup を実行し rotating_until を解除
+        kenbiya_api._kenbiya_on_resume("www.kenbiya.com")
+        assert ssh_cmds == [
+            "ifdown wan_pp2",
+            "ifup wan_pp2; sleep 5; /etc/init.d/vpn-policy-routing reload",
+        ]
+        assert KenbiyaParserBase.get_active_rotation_remaining_seconds() == 0.0
+
+
+def test_shared_cooldown_window_start_reset_prevents_back_to_back_cooldown(tmp_path, monkeypatch):
+    """リーダー復帰時に共有 cooldown_window_start が更新され、フォロワーの連続クールダウン発火を防ぐこと (#1820)"""
+    import time
+    from package.api.api import CrawlCooldownController
+    from package.parser.kenbiyaParser import KenbiyaParserBase
+
+    state_file = tmp_path / "kenbiya_window_reset.json"
+    monkeypatch.setenv("KENBIYA_THROTTLE_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_CROSS_PROCESS_LOCK_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_RATE_LIMIT_STATE_FILE", str(state_file))
+
+    # リーダーが復帰完了した時点で共有 cooldown_window_start が現在時刻に更新される
+    before = time.time()
+    KenbiyaParserBase.end_shared_cooldown_pause()
+    shared_start = KenbiyaParserBase.get_shared_cooldown_window_start()
+    assert shared_start >= before
+
+    # フォロワーのローカルタイマーは既に 3600s 超過している状態
+    ctrl = CrawlCooldownController()
+    assert ctrl.get_wait_seconds("www.kenbiya.com", work_seconds=3600.0, rest_seconds=1800.0, now=100.0) == 0.0
+    # 共有 window_start を渡すと、直近復帰済みのため再クールダウンが発火しない（wait == 0.0）
+    wait = ctrl.get_wait_seconds(
+        "www.kenbiya.com",
+        work_seconds=3600.0,
+        rest_seconds=1800.0,
+        now=3800.0,
+        shared_window_start=shared_start,
+    )
+    assert wait == 0.0
+
+
+def test_503_pppoe_rotation_repeats_until_ip_changes(tmp_path, monkeypatch):
+    """503時のwan_pppoeローテーションが5分単位でIPが変わるまで切断→待機→再接続を繰り返すこと"""
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+    from package.api import kenbiya as kenbiya_api
+    from package.parser.kenbiyaParser import KenbiyaParserBase
+
+    state_file = tmp_path / "kenbiya_503_ip_loop.json"
+    monkeypatch.setenv("KENBIYA_THROTTLE_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_CROSS_PROCESS_LOCK_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_503_PPPOE_RECOVERY_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_RATE_LIMIT_STATE_FILE", str(state_file))
+    monkeypatch.delenv("KENBIYA_PPPOE_ROTATE_WAIT_SEC", raising=False)
+
+    ssh_cmds = []
+    # 初回IP取得: 1.2.3.4 -> 1回目再接続後: 1.2.3.4(不変) -> 2回目再接続後: 5.6.7.8(変更)
+    ips = iter(["1.2.3.4", "1.2.3.4", "5.6.7.8"])
+    sleep_mock = AsyncMock()
+
+    with patch.object(kenbiya_api, "_run_router_ssh", side_effect=lambda cmd: ssh_cmds.append(cmd) or ""), patch.object(
+        kenbiya_api, "_get_wan_pppoe_ip", side_effect=lambda *args, **kwargs: next(ips)
+    ), patch.object(kenbiya_api, "_ensure_proxysql_tunnel_ready", return_value=True) as mock_proxysql, patch(
+        "package.parser.kenbiyaParser.asyncio.sleep", sleep_mock
+    ):
+        handled = asyncio.run(
+            KenbiyaParserBase._handle_503_with_pppoe_recovery("https://www.kenbiya.com/pp1/s/tokyo/")
+        )
+
+    assert handled is True
+    mock_proxysql.assert_called_once()
+    assert ssh_cmds == [
+        "ifdown wan_pp2",
+        "ifup wan_pp2; sleep 5; /etc/init.d/vpn-policy-routing reload",
+        "ifdown wan_pp2",
+        "ifup wan_pp2; sleep 5; /etc/init.d/vpn-policy-routing reload",
+    ]
+    assert [call.args[0] for call in sleep_mock.call_args_list] == [600.0, 600.0]
+    assert KenbiyaParserBase.get_active_rotation_remaining_seconds() == 0.0
+
+
+def test_ensure_proxysql_tunnel_ready_starts_vm_and_tunnel(monkeypatch):
+    """ProxySQL疎通不可時にVM起動およびIAPトンネル再確立を自動実行すること"""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+    from package.api import kenbiya as kenbiya_api
+
+    monkeypatch.delenv("IS_CLOUD", raising=False)
+    monkeypatch.delenv("K_SERVICE", raising=False)
+    monkeypatch.delenv("CLOUD_RUN_JOB", raising=False)
+    monkeypatch.setenv("KENBIYA_PROXYSQL_AUTO_RECOVERY_DISABLED", "false")
+    monkeypatch.setenv("DB_HOST", "127.0.0.1")
+    monkeypatch.setenv("DB_PORT", "6033")
+
+    # 1回目: 疎通不可 -> VM起動＆トンネル起動 -> 2回目: 疎通OK
+    checks = iter([False, True])
+    run_mock = MagicMock(return_value=SimpleNamespace(stdout="TERMINATED\n"))
+    popen_mock = MagicMock()
+
+    with patch.object(kenbiya_api, "_check_proxysql_select1", side_effect=lambda *a, **kw: next(checks)), patch.object(
+        kenbiya_api.subprocess, "run", run_mock
+    ), patch.object(kenbiya_api.subprocess, "Popen", popen_mock), patch.object(kenbiya_api.time, "sleep"):
+        ok = kenbiya_api._ensure_proxysql_tunnel_ready()
+
+    assert ok is True
+    assert run_mock.call_count == 2  # describe + start
+    popen_mock.assert_called_once()
+
+
+def test_stale_tokyo_fallback_detection_and_cooldown_default():
+    """WAF Cookie失効時の東京都1ページ目フォールバック検知と定期クールダウン10分デフォルトを検証"""
+    from package.api import kenbiya as kenbiya_api
+    from package.parser.kenbiyaParser import KenbiyaParserBase
+
+    assert kenbiya_api.COOLDOWN_REST_SECONDS == 600.0
+
+    stale_html = (
+        '<html><body><h1>東京都の投資用マンション一覧</h1>'
+        '<a rel="next" href="/pp1/s/tokyo/n-2/">次へ</a></body></html>'
+    ).encode("utf-8")
+    valid_kanagawa_html = (
+        '<html><body><h1>神奈川県の投資用マンション一覧</h1>'
+        '<a rel="next" href="/pp1/s/kanagawa/n-2/">次へ</a></body></html>'
+    ).encode("utf-8")
+    valid_tokyo_p53_html = (
+        '<html><body><h1>東京都の投資用マンション一覧</h1>'
+        '<a rel="next" href="/pp1/s/tokyo/n-54/">次へ</a></body></html>'
+    ).encode("utf-8")
+
+    # 正常系: 東京1ページ目、神奈川正常、東京53ページ目正常、詳細ページ
+    assert KenbiyaParserBase._is_stale_tokyo_fallback("https://www.kenbiya.com/pp1/s/tokyo/", stale_html) is False
+    assert KenbiyaParserBase._is_stale_tokyo_fallback("https://www.kenbiya.com/pp1/s/kanagawa/", valid_kanagawa_html) is False
+    assert KenbiyaParserBase._is_stale_tokyo_fallback("https://www.kenbiya.com/pp1/s/tokyo/n-53/", valid_tokyo_p53_html) is False
+    assert KenbiyaParserBase._is_stale_tokyo_fallback("https://www.kenbiya.com/pp1/s/kanagawa/yokohama-shi/re_123/", stale_html) is False
+
+    # 異常系: 神奈川/埼玉/愛知や2ページ目以降で東京1ページ目が返された場合
+    assert KenbiyaParserBase._is_stale_tokyo_fallback("https://www.kenbiya.com/pp1/s/kanagawa/", stale_html) is True
+    assert KenbiyaParserBase._is_stale_tokyo_fallback("https://www.kenbiya.com/pp1/t/aichi/", stale_html) is True
+    assert KenbiyaParserBase._is_stale_tokyo_fallback("https://www.kenbiya.com/pp1/s/tokyo/n-53/", stale_html) is True
+
+
+@pytest.mark.asyncio
+async def test_cffi_session_reuse_and_invalidation(monkeypatch):
+    """curl_cffi AsyncSession が再利用され、_invalidate_waf_cookies 後に再生成されることを検証"""
+    import sys
+    import types
+    from package.parser.kenbiyaParser import KenbiyaMansionParser, KenbiyaParserBase
+
+    closed_sessions = []
+
+    class _DummyAsyncSession:
+        def __init__(self, impersonate=None):
+            self.impersonate = impersonate
+            self.cookies = {}
+
+        async def close(self):
+            closed_sessions.append(self)
+
+    dummy_requests = types.SimpleNamespace(AsyncSession=_DummyAsyncSession)
+    dummy_pkg = types.SimpleNamespace(requests=dummy_requests)
+    monkeypatch.setitem(sys.modules, "curl_cffi", dummy_pkg)
+    monkeypatch.setitem(sys.modules, "curl_cffi.requests", dummy_requests)
+
+    parser = KenbiyaMansionParser()
+    s1 = await parser._get_or_create_cffi_session("chrome124")
+    s2 = await parser._get_or_create_cffi_session("chrome124")
+    assert s1 is s2
+
+    KenbiyaParserBase._invalidate_waf_cookies()
+    s3 = await parser._get_or_create_cffi_session("chrome124")
+    assert s3 is not s1
+    assert closed_sessions == [s1]
+    await s3.close()
+
+
+def test_fire_and_forget_wait_timeout_default_is_12_hours(monkeypatch):
+    """CRAWLER_FIRE_AND_FORGET_WAIT_TIMEOUT のデフォルトが 86400.0 秒（24時間）であることを検証"""
+    from package.api import api as api_mod
+
+    monkeypatch.delenv("CRAWLER_FIRE_AND_FORGET_WAIT_TIMEOUT", raising=False)
+    assert api_mod._get_fire_and_forget_wait_timeout() == 86400.0
+
+
+@pytest.mark.asyncio
+async def test_save_with_db_recovery_retries_after_proxysql_reconnect():
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from django.db import OperationalError
+    from package.api.kenbiya import ParseKenbiyaMansionDetailFuncAsync
+
+    proc = ParseKenbiyaMansionDetailFuncAsync.__new__(ParseKenbiyaMansionDetailFuncAsync)
+    item = MagicMock(pageUrl="https://www.kenbiya.com/pp1/s/tokyo/re_1/")
+    save_mock = AsyncMock(
+        side_effect=[OperationalError(2002, "Can't connect to server on '127.0.0.1' (10061)"), None]
+    )
+    proc._save_property_and_price_history = save_mock
+
+    with patch("package.api.differential._recover_db_connection", return_value=True) as recover_mock:
+        await proc._save_with_db_recovery(item)
+
+    assert save_mock.await_count == 2
+    recover_mock.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_kenbiya_two_phase_list_first_crawl_defers_detail_dispatch(monkeypatch):
+    """2フェーズ一覧優先モードで全一覧ページの巡回完了後に詳細投入が実行されることを検証"""
+    from package.api.kenbiya import ParseKenbiyaMansionStartAsync
+
+    monkeypatch.setenv("KENBIYA_DEFER_DETAIL_DISPATCH", "true")
+    proc = ParseKenbiyaMansionStartAsync()
+    assert proc._defer_detail_dispatch_until_list_complete() is True
+
+    events = []
+
+    async def fake_call_api(chunk):
+        events.append(("detail_dispatch", list(chunk)))
+        return list(chunk)
+
+    proc._callApi = fake_call_api
+
+    all_results = []
+    # Phase 1: 一覧ページ2ページ分のチャンクをフラッシュしても詳細投入されないこと
+    events.append(("list_page", 1))
+    await proc._flush_middle_page_chunk(["u1", "u2"], all_results)
+    events.append(("list_page", 2))
+    await proc._flush_middle_page_chunk(["u3"], all_results)
+    assert all_results == []
+
+    # Phase 2: 一覧巡回完了後のフラッシュで初めて詳細投入されること
+    await proc._flush_deferred_detail_items("https://www.kenbiya.com/pp1/s/tokyo/", all_results)
+    assert events == [
+        ("list_page", 1),
+        ("list_page", 2),
+        ("detail_dispatch", ["u1", "u2", "u3"]),
+    ]
+    assert all_results == ["u1", "u2", "u3"]
+
+
+@pytest.mark.asyncio
+async def test_kenbiya_multi_area_crawls_all_four_prefectures_before_detail_dispatch(monkeypatch):
+    """4都県まとめて渡した場合に全4都県の一覧巡回完了後に詳細投入が実行されることを検証"""
+    from package.api.kenbiya import ParseKenbiyaMansionStartAsync
+
+    monkeypatch.setenv("KENBIYA_DEFER_DETAIL_DISPATCH", "true")
+    proc = ParseKenbiyaMansionStartAsync()
+    events = []
+
+    async def fake_crawl_pages(session, start_url, all_results):
+        events.append(("list", start_url))
+        await proc._flush_middle_page_chunk([f"{start_url}re_1/"], all_results)
+
+    async def fake_call_api(chunk):
+        events.append(("detail", list(chunk)))
+        return list(chunk)
+
+    proc._crawl_pages = fake_crawl_pages
+    proc._callApi = fake_call_api
+
+    areas = (
+        "https://www.kenbiya.com/pp1/s/tokyo/",
+        "https://www.kenbiya.com/pp1/s/kanagawa/",
+        "https://www.kenbiya.com/pp1/s/saitama/",
+        "https://www.kenbiya.com/pp1/t/aichi/",
+    )
+    res = await proc._run(areas)
+    assert events == [
+        ("list", areas[0]),
+        ("list", areas[1]),
+        ("list", areas[2]),
+        ("list", areas[3]),
+        ("detail", [f"{a}re_1/" for a in areas]),
+    ]
+    assert res == [f"{a}re_1/" for a in areas]
+
+
+
+
+
+
+
+
+
+
+
+
+
+

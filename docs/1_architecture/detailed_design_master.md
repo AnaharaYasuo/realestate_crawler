@@ -321,7 +321,7 @@ graph TD
   2. `wait_for_db.py` で DB 接続可能になるまで待機する。
   3. `verify_barrier_completion()` で最新クローラー実行の完了率を点検する。
   4. `send_aggregated_crawl_report()`（バリア結果にかかわらず送信し、その後、未達かつ `--force` 無しの場合は中断）: `_latest_execution_tasks()` で得た最新実行のタスク行を `pipeline_coordinator.aggregate_task_array_reports()` で集約し、`send_crawling_summary_alert()` で全タスク集約レポートを 1 回送信する（`asyncio.wait_for(timeout=SLACK_REPORT_TIMEOUT_SEC=10)` で有限時間に制限）。行が無い場合・識別可能な実行が無い場合は送信しない。失敗が無くても未実行ジョブ（総ジョブ数 − 実行完了数）が残る場合は「全ジョブ正常完了」と表示せず未実行件数を警告表示する。集約・送信の失敗は警告ログに留め後続を継続する。
-  5. データ検証 ➔ Auto-Heal 指示書生成 ➔ 学習 ➔ バルク価格推定 ➔ お宝通知 ➔ 精度診断を順に実行する。
+  5. データ検証 ➔ Auto-Heal 指示書生成 ➔ 学習 ➔ バルク価格推定 ➔ お宝通知 ➔ 精度診断を順に実行する。学習時の OOM 防止のため、`package.ml.training.regressors` では `ML_NUM_THREADS` 未指定時のデフォルトスレッド数を `2` に制限し、`RandomForestRegressor` の `n_jobs` は `1` に固定する（Issue #1672）。また、バルク価格推定（Step 3/5）の OOM 防止のため、`run_ml_pipeline.py` の `BULK_EVAL_CONCURRENCY` デフォルトを `1` に制限する（Issue #1683）。さらに、`package/ml/evaluation/runner.py` ではチャンク処理末尾およびモデル評価完了時に `gc.collect()` を実行してピークメモリを抑制する（Issue #1688）。
   6. `finally` で `scale_proxysql_mig(target_size=0)` を実行し ProxySQL を停止する。
 - **集約関数の配置**: `aggregate_task_array_reports()` は `package/utils/pipeline_coordinator.py` に置く（`run_pipeline` は import 時にシグナルハンドラを登録するため、ML Pipeline Job から import しない）。`run_pipeline.py` は集約・他タスク完了待機・集約レポート送信を行わないため、これらを import しない。
 
@@ -343,6 +343,15 @@ graph TD
 - **再帰的スレッド生成・OOMの根絶**:
   - `_treatPage` 内での自動 `_fetchNextPage` 呼び出しは、反復ループ（`_run`）実行中はバイパス（`is_iterative_running` 等）し、二重取得およびローカルルーティングにおけるネストした `threading.Thread` 生成を物理的に排除する。
   - 単体テスト等で `_treatPage` や `_fetchNextPage` が直接単独呼び出しされた場合の後方互換性は維持し、既存の単体テスト（`test_crawler_fixes_275.py`, `test_task_array_partial_execution_536.py`）を 100% 成功させる。
+
+### 6.10.5 HTTP 429/503 指数バックオフリトライ及び未回復時のサイト単位クローリング中止 (Issue #1676)
+- **基盤レイヤーでのリトライ (`ParserBase._getContent`)**:
+  - HTTP `429` (`RateLimitedException`) および `503` (`ServiceUnavailableException` / `ServerBusyException` の 503 応答) が発生した場合、全サイト共通の基盤レイヤー (`ParserBase._getContent`) にて指数バックオフ（`min(30, 2 ** (attempt + 1))` 秒）で最大 `MAX_CONSECUTIVE_TIMEOUTS` 回リトライを行う。
+  - リトライ上限に達しても回復しない場合は、エラーログ（`logging.error`）を出力した上で例外（`RateLimitedException` または `ServerBusyException`）を送出する。
+- **サイト単位のクローリング中止 (`ApiAsyncProcBase` / `ParseDetailPageAsyncBase` / `ParseMiddlePageAsyncBase`)**:
+  - `RateLimitedException` または 503 由来の `ServerBusyException` がリトライ後も回復せず送出された場合、そのサイト（`company` / `site_name`）を中止状態（`SiteCrawlAbortedException`）としてマークし、エラーログを出力する。
+  - 中止状態になったサイトに対しては、同一クロール実行内の後続・並列タスク（`_treatPage`、`_fetch_middle_page_response` 等）も即座に `SiteCrawlAbortedException` を送出してリクエスト送信を行わず、当該サイトに対するクローリングを中止する。
+  - `ParseDetailPageAsyncBase._run` 等で `RateLimitedException` / `SiteCrawlAbortedException` が発生した場合は握りつぶさず上位へ伝播させ、サイト単位のクローリングを確実に停止させる。
 - **リソース消費量の一定化**:
   - ページ数に関わらずアクティブなスレッド数およびイベントループ数を O(1) に固定し、cgroup メモリ上限超過による `Exit Code: -9`（OOM Kill）を完全に防止する。
 
@@ -699,9 +708,9 @@ graph TD
   - プロセス内でのスレッド生成・DBコネクション破棄（`close_old_connections()` / `connections.close_all()`）を確実に担保し、DB接続リークを防止。
 - **プロセス並行度抑制 (`src/crawler/scripts/ops/run_all_crawlers.py`)**:
   - `parse_args` の `default_parallel` を 35 から 6 に抑制。Cloud Run 8タスク同時稼働時の最大DB接続数を ProxySQL バックエンド上限（50）未満に制限。
-- **差分クロール TTL 30日化 (`src/crawler/package/api/differential.py`, `src/crawler/package/api/api.py`)**:
-  - `DIFFERENTIAL_TTL_DAYS` のデフォルトを `7` から `30` に変更。
-  - 一覧カードから抽出された価格がDB既存価格と一致しかつ最終更新から30日以内の物件は詳細アクセスを完全にスキップ。
+- **差分クロール TTL 14日設定 (`src/crawler/package/api/differential.py`, `src/crawler/package/api/api.py` - Issue #1415 で 30日 ➔ 14日へ短縮)**:
+  - `DIFFERENTIAL_TTL_DAYS` のデフォルトおよび `filter_differential_items` の `ttl_days` デフォルトを `14` に設定。
+  - 一覧カードから抽出された価格がDB既存価格と一致しかつ最終詳細取得（`last_detail_fetched_at`）から14日以内の物件は詳細アクセスを完全にスキップ。
 - **クローラータイムアウト5時間 (18000s) 延長とパイプライン連動**:
   - `src/crawler/scripts/ops/run_all_crawlers.py`: `timeout_sec` のデフォルトを 18000 に変更。
   - `src/crawler/scripts/ops/run_pipeline.py`: `DEFAULT_TIMEOUT_SEC` を 18000.0 に変更。
@@ -951,3 +960,103 @@ erDiagram
         boolean is_residential_induction_zone
     }
 ```
+
+---
+
+## 5. 自律治癒（Closed-Loop Self-Healing）ステートマシン＆一貫リカバリ内部設計 (Issue #1410)
+
+不整合データの発見からパーサー修正、自動再クローリング、ML再推論、およびお宝物件通知候補への復帰までを人手介入ゼロの閉ループ（Closed Loop）として完結させる内部設計。
+
+### 5.1 ステートマシン定義 (`PropertyEvaluation.heal_status`)
+
+```mermaid
+stateDiagram-v2
+    [*] --> healthy : 初回正常パース & 検証OK
+    healthy --> detected : パース例外 / バリデーションNG
+    detected --> heal_requested : auto_heal_parsers.py (GCS & Slack発報)
+    detected --> ready_for_recrawl : 新 git_sha デプロイ検知
+    heal_requested --> ready_for_recrawl : 新 git_sha デプロイ検知
+    detected --> recrawled_pending_ml : 再クロール正常化
+    heal_requested --> recrawled_pending_ml : 再クロール正常化
+    ready_for_recrawl --> recrawled_pending_ml : recrawl_anomalies / differential 再取得OK
+    recrawled_pending_ml --> healthy : run_bulk_ml_evaluation 再推論完了
+    detected --> source_data_invalid : 3世代以上の異なる git_sha で連続バリデーションNG
+    heal_requested --> source_data_invalid : 3世代以上の異なる git_sha で連続バリデーションNG
+    ready_for_recrawl --> source_data_invalid : 3世代以上の異なる git_sha で連続バリデーションNG
+    source_data_invalid --> recrawled_pending_ml : 14日TTL再確認で元データ修正検知
+```
+
+### 5.2 追加スキーマ項目 (`PropertyEvaluation` / Migration `0073`)
+| カラム名 | 型 | 既定値 | 役割 |
+|---|---|---|---|
+| `heal_status` | `CharField(30, db_index=True)` | `"healthy"` | `healthy` / `detected` / `heal_requested` / `ready_for_recrawl` / `recrawled_pending_ml` / `source_data_invalid` |
+| `failed_git_sha` | `CharField(40, db_index=True)` | `""` | 異常検知時の稼働コミットSHA（`APP_GIT_SHA` / `GITHUB_SHA`）。同一SHAへの無駄な再クロール連打を防止し、新SHAデプロイ後のみ自動再取得させる |
+| `recrawl_attempts` | `IntegerField` | `0` | 異常サイクル内の再取得試行回数（異なる3世代以上のSHAで連続失敗した物件を `source_data_invalid` へ自動隔離） |
+| `last_recrawled_at` | `DateTimeField(null=True)` | `None` | 最終再クローリング実行日時 |
+| `last_detail_fetched_at` | `DateTimeField(null=True, db_index=True)` | `None` | 詳細ページ実取得日時。`differential.py` の一覧スキップ処理（`updateDateTime` 更新）と完全分離し、14日TTLを確実に満了させる |
+
+### 5.3 状態遷移・データ保護不変条件 (`apply_integrity_transition`)
+1. **`is_slack_notified` 汚染の完全禁止**:
+   - 異常検知時（`tag_property_integrity` / `validate_data.py`）に `is_slack_notified = True` を流用セットしてはならない。お宝通知からの除外は `needs_recrawl=False, needs_parser_fix=False, heal_status="healthy"` 条件で担保する。
+2. **異常時の予測値無効化と修復後の強制再推論**:
+   - 異常検知時は `first_stage_predicted_price = None`, `second_stage_predicted_price = None`, `dcf_theoretical_price = None`, `is_first_stage_passed = False` に無効化する。
+   - 再クロールで正常化した際は `heal_status = "recrawled_pending_ml"` に遷移させ、`targets._should_skip_item` が `force=False` の通常日次評価でも確実に再推論対象として抽出し、`build_or_update_eval_record` 完了時に `heal_status = "healthy"` へ復帰させる。
+3. **既存正常スペックの上書き汚染防止 (`api.py`)**:
+   - 物件テーブルに既存の正常レコード（`validate_property == True`）が存在する場合、後続クロールで一時的なDOM崩れ等により不正値（`validate_property == False`）がパースされた際は、物件テーブル側の正常値を不正値で上書きせず、`PropertyEvaluation` への異常記録とエラーHTML保存のみを行う。
+4. **`SiteRegistry` による全登録サイトの完全一元解決**:
+   - `SiteRegistry.get_all_property_model_entries()` / `resolve_model_class()` / `detect_company_from_model()` を単一の真実（SSOT）とし、`validate_data.py`・`auto_heal_parsers.py`・`api.py` における会社別ハードコード辞書を全廃する。
+
+### 5.4 三段構えの自動再クローリング ＆ 残骸クリーンアップ設計
+1. **本番デプロイ連動**: `deploy-production.yml` で全ジョブに `APP_GIT_SHA=${{ github.sha }}` を注入し、`src/crawler/package/parser/` 変更を含むリリース時に `realestate-recrawl-anomalies-pipeline-prod` を非同期自動起動する。
+2. **日次MLパイプライン先頭連動**: `run_ml_pipeline.py` のデータ検証前ステップとして `recrawl_anomalies.py --include-needs-recrawl --skip-same-sha` を自動実行し、修復済み物件をその日のバルクML推論・お宝通知へ即時合流させる。また `validate_data.py` 失敗時も例外を捕捉して `auto_heal_parsers.py --failed-steps` を確実に実行する。
+3. **通常差分クロール連動 (`differential.py`)**:
+   - `_query_existing_records_sync` で `PropertyEvaluation` の異常状態・`failed_git_sha`・`last_detail_fetched_at` を一括参照する。
+   - 異常フラグ付きかつ `failed_git_sha != current_git_sha`（かつ `source_data_invalid` 以外）の物件は価格一致時でもスキップを解除して詳細再取得する。
+   - TTL判定基準を `last_detail_fetched_at or inputDateTime or updateDateTime` とし、一覧キャッシュ更新（`updateDateTime=now`）でTTLが永久リセットされる不具合を解消する。
+4. **`recrawl_anomalies.py` の構造健全化**:
+   - タスク分散を `F("property_id") % task_count` から主キー `F("id") % task_count` に変更し、`property_id=0`（初回パース例外レコード）の Task 0 集中を解消する。
+   - 再クロール時に物件種別が切り替わった場合（例: 戸建→マンション）、旧種別モデルの残骸レコードを自動削除する。
+
+---
+
+## 8. 14日TTL経過物件の全件直接URL再クロール ＆ 掲載終了フラグ更新・ローカル本番日次実行内部設計 (Issue #1415)
+
+### 8.1 設計背景
+- 一覧ページ起点の差分クロール（`filter_differential_items`）は「現在一覧ページに掲載されているURL」のみを検査するため、成約・取下げにより一覧から消滅した物件の URL には到達せず、`PropertyEvaluation.is_published=True` のまま残存する。
+- これを解消するため、詳細TTLを **14日** に短縮した上で、DB 内の全公開中物件のうち詳細取得から 14日を超過した URL を直接開いてクロールし、掲載終了時は `is_published=False` を記録し、掲載継続時は通常どおり物件情報を最新化する日次バッチ [`run_ttl_expired_recrawl.py`](../../src/crawler/scripts/ops/run_ttl_expired_recrawl.py) を実装する。
+
+### 8.2 対象抽出ロジック (`collect_ttl_expired_targets`)
+1. **評価済み公開中レコードからの抽出**:
+   - `PropertyEvaluation.objects.filter(is_published=True)` のうち、`last_detail_fetched_at < cutoff`（`now - timedelta(days=ttl_days)`、既定 `14` 日）のレコードを抽出する。
+   - `last_detail_fetched_at IS NULL` のレガシー公開中レコードについては、対応する物件テーブルの `inputDateTime`（不在時は `updateDateTime`）を参照し、`cutoff` より古い場合（または元レコード不在の場合）に対象へ含める。
+2. **未評価物件レコードからの補完抽出**:
+   - `SiteRegistry.get_all_property_model_entries(skip_portals=skip_portals, skip_uncrawled=True)` で全登録物件モデルを走査し、`PropertyEvaluation` が未作成かつ `inputDateTime < cutoff`（`inputDateTime IS NULL` 時は `updateDateTime < cutoff`）の物件 URL も漏れなく対象に含める（既に `is_published=False` と判定済みの正規化 URL は除外）。
+3. **正規化 URL 重複排除 ＆ ドメインインターリーブ**:
+   - `UrlMatcher.normalize(url)` で一意化した上で、同一サイトへのバーストアクセスを避けるため会社（ドメイン）単位のラウンドロビン順（インターリーブ）に整列する。
+4. **コールドブート直後の ProxySQL 再起動競合に対する自動再接続リトライ (Issue #1421)**:
+   - GCE `proxysql-instance-prod` の `metadata_startup_script`（`terraform/proxysql.tf`）はインスタンス起動終盤に `systemctl restart proxysql` を実行するため、初回テーブル全件走査中に一時的な MySQL 接続切断（`OperationalError` / `InterfaceError` コード `2002` / `2006` / `2013`）が発生し得る。
+   - `_fetch_target_snapshots_with_retry` により、これらの一時的接続リセットを検知した際は `connection.close()` で壊れたコネクションを破棄して待機後に最大 4 回まで自動リトライし、コールドブート 1 回目でも確実に全件抽出を完遂する。
+
+### 8.3 直接URLクロール ＆ ステータス遷移・固定ワーカープール (`crawl_ttl_expired_recrawl` / `crawl_ttl_expired_targets_async`)
+- **固定サイズ非同期ワーカープール ＆ 共有 `aiohttp.ClientSession` 再利用 (Issue #1421)**:
+  - 15万件超のバックログ対象に対しても全件分のコルーチンフレームを一括生成せず、`deque(targets)` から固定ワーカータスクが順次ポップして処理する構造とし、メモリ消費量を定数オーダーに制限する。
+  - ワーカープール全体で単一の共有 `aiohttp.ClientSession`（Keep-Alive 接続プール付き `TCPConnector`）を再利用し、URL 毎の TLS コンテキスト・コネクタ生成破棄による CPU 負荷と Windows エフェメラルポート枯渇を防止する（GC 回収は 250 件毎の間欠実行に抑制する）。
+- **Static HTTP / Playwright 分離ワーカープール・サイト別ドメイン並列制御 ＆ 100件バッチDB永続化フラッシュ機構 (Issue #1424, #1427, #1430)**:
+  - **独立2系統キュー＆ワーカープール分離**: Chromium 描画・WAF 回避を伴う企業（`PLAYWRIGHT_HEAVY_COMPANIES = {"athome", "mizuho", "sekisui", "smtrc", "kenbiya"}`）と通常の軽量 HTTP サイトをそれぞれ独立した `deque` とワーカープールに分離する（Static HTTP プール: `--concurrency` 既定 `40`、Playwright プール: `--playwright-concurrency` 既定 `2`）。
+  - **サーバースペックに応じたサイト（会社）別ドメイン並列数制御 (`resolve_company_domain_concurrency`, Issue #1430, #1435)**: 大手ポータル・主要大手仲介4社（`STRONG_STATIC_COMPANIES = {"homes", "mitsui", "sumifu", "tokyu", "nomura"}`）には `--domain-concurrency`（既定 `3`）を適用し、特に応答が脆弱なサイト（`SINGLE_CONCURRENCY_COMPANIES = {"ietan"}`）には同一ドメイン直列（`1`）を強制し、その他の中堅・電鉄・ハウスメーカー・信託系サイト群（`sotetsu`, `odakyu`, `sumai1`, `sumirin`, `misawa`, `reguide`, `daiwa`, `afr`, `totate`, `heim`, `rearie`, `keio`, `seibu`, `keikyu`, `keisei`, `daikyo`, `haseko`, `adcast`, `toho` 等）には `--weak-domain-concurrency`（既定 `2`、`min(domain_concurrency, weak_domain_concurrency)`）を適用することで、タイムアウト（`transient_skipped`）を最小化する。Playwright 系サイトは `--playwright-concurrency`（既定 `2`）を上限とする。また特定サイトの一時障害・夜間ダウン時にワーカー占有を回避できるよう `--exclude-company` による一時除外指定をサポートする。
+  - **100件バッチ DB 一括書き込み (`--db-batch-size 100` / `_TtlDbBatchBuffer`) ＆ マルチスレッド DB 実行 (`_BoundedDbExecutor`)**: 各ワーカーは詳細フェッチ・パース結果（掲載継続アイテム・掲載終了・パース例外）を単件ごとに DB 往復させず、メモリバッファに蓄積して **`db_batch_size`（既定 `100` 件）到達時および全ワーカー完了時**に専用の固定サイズ `ThreadPoolExecutor`（`--db-concurrency` 既定 `8`）へフラッシュする。100件分の `PropertyEvaluation` を `property_url__in` で一括照会して PK 昇順ソートの `bulk_update(..., batch_size=100)` / `bulk_create(..., batch_size=100)` で反映し、各社物件モデルもモデルクラス別に既存行一括照会・上書き保護判定・`PropertyPriceHistory.objects.bulk_create`・`bulk_update` / `bulk_create` を実行することで、IAP トンネル越しの RTT を約 1/100 に圧縮する。バッチ終了時には全ワーカースレッドのスレッドローカル接続（`connections.close_all()`）を確実に解放する。
+  - **JST デッドライン時刻でのグレースフル停止 (`--stop-at-jst HH:MM`, Issue #1427)**: 毎日 `01:00 JST` に開始する Cloud Run 本番定期クローリングとの競合を防止するため、`--stop-at-jst 00:50` 指定時は次回 `00:50 JST` 到達時点で全ワーカーが新規 URL 取得を即時停止し、進行中リクエスト完了後に未フラッシュ残バッチをすべて DB へ永続化して正常終了する。
+- 各対象 URL に対し `UrlRouter.create_parser(url)` でパーサーを解決し、`ParseDetailPageAsyncBase` サブクラスを実行する：
+  - **掲載終了検知**（`ListingEndedException` / HTTP 404・410）: `_handle_skipped_property` ➔ `_sync_persist_delisted` により `PropertyEvaluation.is_published = False`、`delisted_at = now_utc`、`needs_recrawl = False` を保存する（結果区分: `delisted`）。
+  - **掲載継続・正常パース**: `_handle_saved_property` ➔ `_save_property_and_price_history` ➔ `tag_property_integrity` により物件スペック更新・価格改定履歴（`PropertyPriceHistory`）記録・`PropertyEvaluation.last_detail_fetched_at = now` 更新・`is_published = True` 維持を一貫実行する（結果区分: `refreshed` / バリデーションNG時は `invalid_saved`）。
+  - **一時障害・メンテ・アクセス遮断保護**: `SiteMaintenanceException` / `AccessBlockedException` / `ServerBusyException` / タイムアウト発生時は `_classify_fetch_exception` が `is_listing_ended=False` を返すため、`is_published=True` が厳格に維持され誤掲載終了は発生しない（結果区分: `transient_skipped`）。
+
+### 8.4 ローカル本番実行インフラ制御 (`LocalProdInfraContext` - 原則 1.1 & 原則 1 準拠)
+- `--ensure-local-prod-infra` 指定時、クロール本体実行前に以下の事前準備・稼働中監視・事後クリーンアップを完全ヘッドレス（`CREATE_NO_WINDOW`）で行う：
+  1. ローカル Docker（MinIO `localhost:9000`）未起動環境でもエラー HTML 等を本番クラウドへ安全退避できるよう、`STORAGE_BACKEND` 未指定時は自動的に `gcs`（`GCS_BUCKET_NAME=realestate-images-sumifu-prod`）を既定設定する。
+  2. GCE `proxysql-instance-prod`（`asia-northeast1-a`, project `sumifu`）の状態を `gcloud.cmd compute instances describe` で確認し、`RUNNING` 以外の場合は `gcloud.cmd compute instances start` を実行して `RUNNING` 到達後に `metadata_startup_script` の `systemctl restart proxysql` 完了を見込む安定化待機（`POST_START_SETTLE_SEC = 25s`）を行う（Issue #1421）。
+  3. ローカル `127.0.0.1:6033` への TCP 接続を確認し、未開放の場合は `gcloud.cmd compute start-iap-tunnel proxysql-instance-prod 6033 --local-host-port=127.0.0.1:6033 --zone=asia-northeast1-a --project=sumifu` をコンソール非表示（`CREATE_NO_WINDOW`）で起動し、ポート開放までポーリング待機する。`stderr` には `subprocess.PIPE` ではなく管理された一時ログファイル（既定 `DEVNULL`）を渡してパイプ詰まりデッドロックを防止し、さらに数時間に及ぶ大規模実行中の IAP WebSocket セッション切断に備えてバックグラウンド監視スレッド（`ensure_tunnel_alive`）が自己起動トンネルの異常終了を検知・自動再起動する（Issue #1418, #1421）。
+  4. Django DB コネクションで `SELECT 1` を実行し、失敗時は放置・空転させず即座に例外送出（Fail-Fast）する。またクロール中の単発保存・掲載終了更新・結果照会においても一時的な DB 接続リセット（`2002` / `2006` / `2013`）時は `close_old_connections()` の上で自動再試行する。
+  5. `finally` ブロックで、監視スレッドを停止して自身が起動した IAP トンネルプロセスのみを安全に終了し、`ensure_resources_stopped.py`（共有インフラ保護原則準拠）を呼び出して他 Cloud Run ジョブがない場合のみ ProxySQL を安全停止する。また `--stop-proxysql-on-exit` 指定時（日次 `00:50 JST` 停止時を含む）は、起動前から `proxysql-instance-prod` が `RUNNING` だった場合や直近の自己 IAP トンネル通信量が Cloud Monitoring の 10分ウィンドウに残っている場合でも、`--skip-traffic-check` を渡すことで稼働中 Cloud Run ジョブを保護しつつ確実に `proxysql-instance-prod` を `STOPPED` へ遷移させる（Issue #1427）。
+
+

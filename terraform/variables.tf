@@ -60,7 +60,7 @@ variable "ml_pipeline_cpu" {
 
 variable "ml_pipeline_memory" {
   type        = string
-  description = "Memory limit for ML Pipeline Cloud Run Job (Issue #809: reduced from 8Gi to 2Gi based on actual utilization <21%)"
+  description = "Memory limit for ML Pipeline Cloud Run Job (Issue #809, #1853: kept at 2Gi for cost control with in-process peak RAM reduction)"
   default     = "2Gi"
 }
 
@@ -179,6 +179,18 @@ variable "github_actions_sa_email" {
   type        = string
   description = "GitHub Actions deploy service account email (needs logging.configWriter for New Relic log sinks)"
   default     = "github-actions-crawler@sumifu.iam.gserviceaccount.com"
+}
+
+variable "slack_allowed_users" {
+  type        = string
+  description = "Comma-separated Slack user IDs authorized to trigger auto-heal / operational commands"
+  default     = ""
+}
+
+variable "slack_allowed_bot_ids" {
+  type        = string
+  description = "Comma-separated Slack bot IDs authorized to emit [AUTO_HEAL_REQ] messages"
+  default     = ""
 }
 
 

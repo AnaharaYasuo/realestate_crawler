@@ -4,21 +4,57 @@
 健美家（Kenbiya）は、一棟アパート・一棟マンション・区分マンション・戸建て・土地等の収益・投資用不動産を中心とした大手ポータルサイトである。
 本ドキュメントでは、健美家のURL体系、F5 BIG-IP WAFによるレートリミット挙動（HTTP 429）、およびクローラー・価格推定APIでの耐障害性向上仕様を定義する。
 
-## 2. URL体系
+## 2. URL体系およびクロール対象エリア (Issue #1762)
+- クロール対象エリア（全5種別共通：区分マンション `/pp1/`、一棟アパート `/pp2/`、一棟マンション・ビル `/pp3/`、土地 `/pp5/`、戸建賃貸 `/pp8/`）:
+  - 東京都: `https://www.kenbiya.com/<category>/s/tokyo/`
+  - 神奈川県: `https://www.kenbiya.com/<category>/s/kanagawa/`
+  - 埼玉県: `https://www.kenbiya.com/<category>/s/saitama/`
+  - 愛知県: `https://www.kenbiya.com/<category>/t/aichi/`
 - 物件詳細URL: `https://www.kenbiya.com/pp2/s/<prefecture>/<city>/.../re_<property_id>/`
 - メール通知URL: `https://www.kenbiya.com/.../?utm_source=newmail&utm_medium=email&utm_campaign=newmail`
 - 追跡用クエリパラメータ（`utm_*`, `mail_*` 等）は物件特定には無関係であり、パースおよび保存前に `UrlMatcher.normalize()` により除去・正規化を行う。
 - ただし物件識別子がクエリに載るサイト（Rearie の `?id=` 等）では識別子クエリを保持する（Issue #317）。
 
-## 3. WAF & レートリミット (HTTP 429) の挙動と対策
+## 3. WAF & レートリミット (HTTP 429) / IPブロック対策と住宅用Proxy運用仕様
 ### 3.1 挙動
-- 健美家のフロントには F5 BIG-IP WAF が配置されており、短時間の連続アクセスや特定User-Agentに対して `HTTP 429 Too Many Requests` を返却する。
-- 429発生時は一時的なIP制限状態となり、極めて短いスリープ（2〜4秒）では解除されない。
+- 健美家のフロントには F5 BIG-IP WAF が配置されており、短時間の連続アクセスやデータセンターIP等に対して `HTTP 429 Too Many Requests` や `HTTP 403 Forbidden`（IPブロック）を返却する。
+- 429/403発生時は一時的なIP制限状態となり、極めて短いスリープ（2〜4秒）では解除されない。
 
 ### 3.2 回避・ハンドリング仕様
 1. **User-Agent ローテーション**:
    - 古いハードコードUA（Chrome 123等）を廃止し、最新のモダンブラウザUA（Chrome 130+, Safari 17+, Firefox 132+）をリクエスト毎にローテーション適用する。
-2. **RateLimitedException の導入**:
+2. **住宅用Proxy（Residential Proxy）の選択的適用 (Issue #1486)**:
+   - 従量課金の住宅用Proxyを健美家に限定して投入できるように、`KENBIYA_PROXY_URL`（またはフォールバックとして `RESIDENTIAL_PROXY_URL`）環境変数をサポートする。
+   - `KenbiyaParserBase._getContent` の `aiohttp.ClientSession.get(..., proxy=...)` に設定済みProxyを自動注入する。
+   - Proxy未設定時（デフォルト）は従来通り直接アクセスを行い、既存動作との完全な後方互換性を維持する。
+3. **Playwright フォールバック時の Proxy 連動 ＆ ギガ浪費防止ガード**:
+   - HTTP 403検知時に発動する Playwright ヘッドレスブラウザ処理（`_fetch_with_playwright`）にも同一Proxy設定を連動させる。
+   - 従量課金通信量を最小化（1件あたり50〜70KBを死守）するため、Playwright ページ内での画像・メディア・フォント・スタイルシート等の静的リクエストをルート遮断（`page.route("**/*", abort)`）する。
+4. **RateLimitedException の導入**:
    - HTTP 429 を単なるタイムアウト（504）や一般的パース失敗（422）と混同せず、`RateLimitedException` として明示的に捕捉・分類する。
-3. **API レスポンスマッピング**:
+5. **API レスポンスマッピング**:
    - `/api/evaluation/predict-by-url` において `RateLimitedException` を検知した場合、HTTP 429 `TARGET_SITE_RATE_LIMITED` を返却し、呼び出し元に適切な待機・再試行を促す。
+4. **Playwright フォールバック時の静的アセット取得遮断 (Issue #1484)**:
+   - WAFブロック時の Playwright ステルス取得において、画像（png, jpg, webp 等）、CSS、フォント（woff, ttf 等）、メディア等の静的アセットへのリクエストを `page.route` で即座に `abort()` 遮断する。
+   - これにより、健美家サーバーおよび WAF への通信負荷を最小化し、ページ描画時間とメモリ使用量を大幅に低減する。
+
+
+
+## curl_cffi TLSプロファイル・ヘッダー分散仕様
+- `KENBIYA_IMPERSONATE` 環境変数が未設定の場合、`_IMPERSONATE_PROFILES`（`safari15_5`, `edge101`, `chrome124`, `chrome110`, `safari17_0`）からランダムに選択する。
+- `Accept-Language` ヘッダーも `_ACCEPT_LANGUAGES` からランダムに選択し、単一プロファイルによる 429 レートリミット遮断を回避する。
+
+## 4. HTTP 503 検知時の `wan_pppoe` 10分間隔 IP 変更確認ループおよび ProxySQL 自動復旧仕様 (Issue #1826, #1832)
+- HTTP 503 検知時、リーダープロセスは切断前にルーター上の `wan_pppoe` の現在 IPv4 アドレス（`_get_wan_pppoe_ip()`）を取得したうえで `ifdown wan_pppoe` を実行し、デフォルト **600秒（10分）**（`KENBIYA_PPPOE_ROTATE_WAIT_SEC`）待機後に再接続・ルーティングリロードを行う。
+- 再接続後に再度 `_get_wan_pppoe_ip()` で IP を確認し、**旧 IP から変更されていれば即座に再開**する。
+- **IP が変わっていない場合**は、全プロセス共有の `rotating_until` を延長したうえで再度 `ifdown wan_pppoe` → 10分待機 → 再接続 → IP 確認のサイクルを IP が変わるまで繰り返す（安全上限: `KENBIYA_PPPOE_ROTATE_MAX_ATTEMPTS`、デフォルト 24 回）。
+- フォロワープロセスは共有状態の `rotating_until` が解除（`0.0`）されるまでループ待機し、リーダーの複数サイクル延長にも一体連動して追従する。
+- `wan_pppoe` 再接続時（503 ローテーション復帰・定期クールダウン復帰）には、必ず `_ensure_proxysql_tunnel_ready()` により `127.0.0.1:6033` へ `SELECT 1` で疎通確認を行い、未起動・切断状態であれば `proxysql-instance-prod` の起動および IAP トンネルの再確立を自動実行する。
+
+## 5. WAF Cookie TTL 管理・HTTP 200 フォールバック検知・PPPoE 待機定数統一仕様 (Issue #1857, #1860)
+- **curl_cffi `AsyncSession` 再利用 (Issue #1860)**: パーサーインスタンス単位で `curl_cffi.requests.AsyncSession` を再利用し、サーバーからの `Set-Cookie` と TLS セッションを維持する。WAF Cookie の TTL 満了・403・429・503 ローテーション・フォールバック検知時は `_invalidate_waf_cookies()` によりバージョンを更新し、次回リクエストでセッションを安全に再生成する。
+- **WAF Cookie TTL 管理**: `_warmup_waf_cookies()` で取得した WAF Cookie の取得時刻（`_waf_cookies_fetched_at`）を保持し、`KENBIYA_WAF_COOKIE_TTL_SEC`（デフォルト `1200` 秒 = 20分）経過時に約30分の失効前に自動で再取得する。
+- **HTTP 200 東京都1ページ目フォールバック検知 (`_is_stale_tokyo_fallback`)**: WAF Cookie 失効や IP シャドウバン時に健美家側が HTTP 200 のまま「東京都1ページ目（`li.next a` / `a[rel="next"]` が `/ppX/s/tokyo/n-2/` または `<h1>` が `東京都の`）」を返す挙動を、2ページ目以降（`/n-2/`〜）および東京以外のエリア（神奈川・埼玉・愛知）に対して検知し、1回目は Cookie 再取得リトライ、2回目以降（`attempt >= 1`）も解消しない場合は自動で `_handle_503_with_pppoe_recovery()`（PPPoE IP ローテーション）へフォールバックする。
+- **PPPoE 待機定数・ルーター操作の統一**: デフォルト待機時間を `DEFAULT_KENBIYA_PPPOE_WAIT_SECONDS = 600.0`（10分）に集約し、定期クールダウン（`COOLDOWN_REST_SECONDS`）と 503 ローテーション（`KENBIYA_PPPOE_ROTATE_WAIT_SEC`）の双方から参照する。また `disconnect_wan_pppoe()` / `reconnect_wan_pppoe()` を共通ヘルパーとして利用する。
+- **詳細取得ワーカー待機タイムアウト延長 ＆ 共有 IAP トンネル保護・自動復旧 (Issue #1865 / #1899)**: PPPoE ローテーションを複数回挟む大規模クロールで途中打ち切りにならないよう、`CRAWLER_FIRE_AND_FORGET_WAIT_TIMEOUT` のデフォルトを `86400.0` 秒（24時間）に設定する。また、`run_ttl_expired_recrawl.py` の `LocalProdInfraContext.__exit__` では他のクローラープロセス稼働中は共有 IAP トンネル（`127.0.0.1:6033`）を終了せず維持し、`api.py` の詳細保存処理（`_save_with_db_recovery`）でも `OperationalError` 検知時に ProxySQL / IAP トンネル自動復旧＋リトライを行う。
+- **2フェーズ一覧優先クロール (Issue #1873, #1876)**: `_KenbiyaStartBase` で `_defer_detail_dispatch_until_list_complete() -> True` を有効化し、`kenbiya_routes.py` から東京・神奈川・埼玉・愛知の4都県 URL を1回の `.main((...))` 呼び出しでまとめて渡すことで、**4都県すべての一覧ページを先に全件巡回して全URLを積み上げ切ってから**（東京の詳細キューによる他3県一覧の阻害や詳細ワーカーとのレート競合を排除してから）、4都県分の差分判定および詳細取得フェーズへ一括投入する。

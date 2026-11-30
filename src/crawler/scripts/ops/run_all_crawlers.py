@@ -71,6 +71,12 @@ from package.utils.crawl_jobs import (  # noqa: E402  — SSOT for production + 
 )
 from package.utils.resource_limiter import get_resource_aware_concurrency
 from package.utils.job_metrics import read_job_metrics
+from package.utils.stop_time import (
+    DEFAULT_DAILY_STOP_TIME,
+    compute_stop_deadline,
+    is_stop_time_reached,
+    parse_stop_time,
+)
 
 DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 
@@ -94,6 +100,12 @@ def parse_args():
     parser.add_argument("--company", type=str, default=None, help="Target company name(s), comma-separated (e.g. sumifu,mitsui).")
     parser.add_argument("--property-type", "--type", dest="property_type", type=str, default=None, help="Target property type(s), comma-separated (e.g. mansion,kodate).")
     parser.add_argument("--sites", type=str, default=None, help="Target site tokens, comma-separated (e.g. sumifu:mansion,tokyu).")
+    parser.add_argument(
+        "--stop-time",
+        type=str,
+        default=os.getenv("CRAWLER_STOP_TIME", DEFAULT_DAILY_STOP_TIME),
+        help="Daily cutoff time in HH:MM (JST). Use 'none' to disable. Default: 11:30.",
+    )
     return parser.parse_args()
 
 # ポータルサイトおよび Playwright を使用する高メモリ負荷サイトのリスト
@@ -598,6 +610,13 @@ def main():
     clean_zombies()
     bound_db_connect_timeout()
 
+    # ローカル実行時のPPPoE接続リセット（健美家WAF回避用動的IP再取得）
+    try:
+        from package.utils.router_controller import ensure_router_pppoe_reconnected
+        ensure_router_pppoe_reconnected()
+    except Exception as re_err:
+        logger.warning(f"Router PPPoE reconnect helper error: {re_err}")
+
     # 実行単位で独立した動的並行度状態ファイルを設定（子プロセスへ継承）
     if "CRAWLER_CONCURRENCY_STATE_FILE" not in os.environ:
         os.environ["CRAWLER_CONCURRENCY_STATE_FILE"] = os.path.join(
@@ -635,6 +654,10 @@ def main():
             skip_portals=getattr(args, "skip_portals", False),
         )
         logger.info(f"🎯 [Target Filter] Filtered jobs to {len(target_jobs)} jobs based on company={company_arg}, property_type={prop_type_arg}, sites={sites_arg}")
+
+    if target_jobs and all(j[0] == "kenbiya" for j in target_jobs):
+        parallel = 1
+        logger.info("🐢 [Kenbiya Throttle] Enforcing parallel=1 for kenbiya jobs to avoid rate-limit/timeout.")
 
     if task_count > 1 and task_index is not None:
         target_jobs = distribute_jobs(target_jobs, task_index, task_count)
@@ -683,8 +706,55 @@ def main():
     batch_start_dt = datetime.datetime.now(datetime.timezone.utc)
     db_endpoint = resolve_db_endpoint()
     db_monitor = DbLivenessMonitor(*db_endpoint) if db_endpoint else None
+    stop_time_obj = parse_stop_time(getattr(args, "stop_time", None))
+    stop_deadline = compute_stop_deadline(stop_time_obj) if stop_time_obj is not None else None
+    if stop_deadline is not None:
+        logger.info(
+            "[StopTimeCutoff] Daily cutoff enabled: %s (deadline: %s)",
+            stop_time_obj.strftime("%H:%M"),
+            stop_deadline.isoformat(),
+        )
+
+    def _terminate_active_processes_for_cutoff() -> None:
+        for idx, entry in list(active_processes.items()):
+            proc, company, ptype, start_t, start_dt, *_ = entry
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+            except Exception as term_err:
+                logger.warning("Failed to terminate %s - %s on cutoff: %s", company, ptype, term_err)
+            elapsed = max(0.0, time.time() - start_t)
+            end_dt = timezone.now() if timezone is not None else datetime.datetime.now()
+            results.append({
+                "company": company,
+                "property_type": ptype,
+                "status": "stopped_by_cutoff",
+                "exit_code": 0,
+                "scraped_count": 0,
+                "start_time": start_dt.strftime(DATETIME_FORMAT),
+                "end_time": end_dt.strftime(DATETIME_FORMAT),
+                "elapsed_seconds": int(elapsed),
+                "duration": format_duration(int(elapsed)),
+                "error_message": f"Stopped by daily cutoff ({stop_time_obj.strftime('%H:%M')} JST)",
+            })
+            active_processes.pop(idx, None)
 
     while job_queue or active_processes:
+        if is_stop_time_reached(stop_deadline):
+            logger.warning(
+                "[StopTimeCutoff] Reached configured stop time %s; terminating %d active job(s) and skipping %d queued job(s).",
+                stop_time_obj.strftime("%H:%M"),
+                len(active_processes),
+                len(job_queue),
+            )
+            _terminate_active_processes_for_cutoff()
+            job_queue.clear()
+            break
+
         if db_monitor is not None and db_monitor.is_lost():
             abort_on_db_liveness_loss(db_monitor, task_exec_record)
 
@@ -999,9 +1069,18 @@ def main():
                     # クロール開始前のタイムスタンプを保存（INITIAL_DISCOVERY_GRACE_SEC維持のためPopen前にtouch）
                     touch_crawler_progress(company, ptype)
                     start_dt = timezone.now() if timezone is not None else None
+                    child_env = os.environ.copy()
+                    existing_pythonpath = child_env.get("PYTHONPATH", "")
+                    if _crawler_dir not in existing_pythonpath.split(os.pathsep):
+                        child_env["PYTHONPATH"] = (
+                            f"{_crawler_dir}{os.pathsep}{existing_pythonpath}"
+                            if existing_pythonpath
+                            else _crawler_dir
+                        )
                     # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
                     proc = subprocess.Popen(
                         cmd,
+                        env=child_env,
                         start_new_session=True  # replaces preexec_fn=os.setsid; safe with threads (CPython docs)
                     )
                     now_ts = time.time()
@@ -1249,6 +1328,29 @@ def main():
                 logger.info(f"Triggered Slack DevAgent auto-heal for {len(failed_list)} failed jobs.")
             except Exception as dte:  # noqa: BLE001
                 logger.warning(f"Failed to send Slack DevAgent auto-heal trigger: {dte}")
+
+            # 機械的自動修復パイプライン連動 (Issue #1536):
+            # auto_heal_parsers.py に failed_steps を渡し、sync_auto_heal_issues.py で GitHub Issue を同期・再オープン
+            try:
+                failed_steps_payload = [f"{f['company']}-{f['property_type']}" for f in failed_list]
+                auto_heal_script = os.path.join(_project_root, "src", "crawler", "scripts", "debug_tools", "auto_heal_parsers.py")
+                sync_issues_script = os.path.join(_project_root, "src", "crawler", "scripts", "ops", "sync_auto_heal_issues.py")
+                inst_path = os.path.join(_project_root, "Temp", "auto_heal_instruction.json")
+
+                if os.path.exists(auto_heal_script):
+                    logger.info("Executing auto_heal_parsers.py with failed_steps: %s", failed_steps_payload)
+                    subprocess.run(
+                        [sys.executable, auto_heal_script, "--failed-steps", json.dumps(failed_steps_payload)],
+                        check=False,
+                    )
+                if os.path.exists(sync_issues_script) and os.path.exists(inst_path):
+                    logger.info("Synchronizing auto_heal issues to GitHub via sync_auto_heal_issues.py...")
+                    subprocess.run(
+                        [sys.executable, sync_issues_script, "--instruction-file", inst_path],
+                        check=False,
+                    )
+            except Exception as ahe:  # noqa: BLE001
+                logger.warning(f"Failed to execute automated issue sync pipeline: {ahe}")
     except Exception as ex:
         logging.exception(f"Failed to generate/send Slack crawl summary: {ex}")
         
@@ -1262,5 +1364,10 @@ if __name__ == "__main__":
     try:
         main()
     finally:
+        try:
+            from package.utils.router_controller import ensure_router_pppoe_disconnected
+            ensure_router_pppoe_disconnected()
+        except Exception as disc_err:
+            logger.warning(f"Router PPPoE disconnect helper error: {disc_err}")
         shutdown_new_relic()
 

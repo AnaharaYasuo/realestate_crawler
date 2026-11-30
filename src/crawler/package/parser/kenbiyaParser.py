@@ -1,10 +1,15 @@
 import asyncio
+from contextlib import contextmanager
 from decimal import Decimal
+import json
 import logging
 import os
+import random
 import re
+import tempfile
+import threading
 import time
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 from urllib.parse import urljoin
 import aiohttp
 from bs4 import BeautifulSoup
@@ -30,6 +35,31 @@ from package.parser.baseParser import (
     RateLimitedException,
 )
 from package.utils import converter
+from package.utils.kenbiya_config import (
+    DEFAULT_503_CIRCUIT_COOLDOWN_SEC,
+    DEFAULT_FILE_LOCK_TIMEOUT_SEC,
+    DEFAULT_GLOBAL_MAX_RPM,
+    DEFAULT_HTTP_REQUEST_TIMEOUT_SEC,
+    DEFAULT_LONG_PAUSE_EVERY,
+    DEFAULT_LONG_PAUSE_SEC,
+    DEFAULT_PLAYWRIGHT_GOTO_TIMEOUT_MS,
+    DEFAULT_PPPOE_ROTATE_MAX_ATTEMPTS,
+    DEFAULT_PPPOE_ROTATE_WAIT_SEC,
+    DEFAULT_RECOVERY_RESUME_JITTER_MAX_SEC,
+    DEFAULT_RECOVERY_RESUME_JITTER_MIN_SEC,
+    DEFAULT_WAF_COOKIE_TTL_SEC,
+    DEFAULT_WAF_WARMUP_GOTO_TIMEOUT_MS,
+    env_bool,
+    env_float,
+    env_int,
+    get_detail_pppoe_interface,
+    get_detail_proxy_url,
+    get_list_pppoe_interface,
+    get_list_proxy_url,
+    is_kenbiya_detail_url,
+    resolve_min_interval_sec,
+    resolve_pppoe_rotate_wait_sec,
+)
 
 # SonarCloud S1192: Centralized string literal constants
 INFO_GUIDE = "情報の見方"
@@ -40,6 +70,8 @@ KENPEI_YOUSEKI_SLASH = "建ぺい/容積率"
 KENPEI_YOUSEKI_FULL = "建ぺい率/容積率"
 SOUKOSU_REGEX = r"総戸数(\d+)戸"
 RATE_LIMITED_KENBIYA_PREFIX = "Rate limited (429) on Kenbiya: "
+KENBIYA_HOME_URL = "https://www.kenbiya.com/"
+DEFAULT_KENBIYA_PPPOE_WAIT_SECONDS: float = DEFAULT_PPPOE_ROTATE_WAIT_SEC
 _KENBIYA_RATIO_SPLIT_RE = re.compile(r"[／/・]")
 _KENBIYA_MAGUCHI_RE = re.compile(
     r"(?:間口|接面)[\s：:約]{0,8}(\d{1,5}(?:\.\d{1,3})?)\s{0,3}[mｍ米]?"
@@ -92,6 +124,8 @@ class KenbiyaParserBase(ParserBase):
                 f"Property page returned HTTP status {status}: {url}"
             )
         if status in (500, 502, 503, 504):
+            if status == 503 and await self._handle_503_with_pppoe_recovery(url):
+                return None
             raise ServerBusyException(
                 f"Property page returned HTTP status {status}: {url}"
             )
@@ -106,36 +140,543 @@ class KenbiyaParserBase(ParserBase):
             return None
         raise LoadPropertyPageException(f"Failed to fetch {url} with status {status}")
 
-    _request_lock = asyncio.Lock()
+    _request_lock = threading.Lock()
     _last_request_time: float = 0.0
 
     @classmethod
-    async def _throttle_before_request(cls) -> None:
-        """Cloud環境または設定時にリクエスト送信間隔を全パーサー共通の共有ロックで担保"""
-        if not (os.getenv("K_SERVICE") or os.getenv("CLOUD_RUN_JOB") or os.getenv("KENBIYA_THROTTLE", "false").lower() in ("true", "1")):
+    def get_proxy_url(cls) -> str | None:
+        """健美家専用Proxy設定、または住宅用Proxy共通設定からURLを取得（未設定時はNone）"""
+        return os.getenv("KENBIYA_PROXY_URL") or os.getenv("RESIDENTIAL_PROXY_URL") or None
+
+    @classmethod
+    def _build_playwright_proxy_config(cls) -> dict[str, str] | None:
+        """Playwright用プロキシ設定辞書を構築（認証情報含む）"""
+        raw_proxy = cls.get_proxy_url()
+        if not raw_proxy:
+            return None
+        from urllib.parse import urlparse
+        parsed = urlparse(raw_proxy)
+        if not parsed.hostname:
+            return None
+        server = f"{parsed.scheme or 'http'}://{parsed.hostname}"
+        if parsed.port:
+            server += f":{parsed.port}"
+        cfg: dict[str, str] = {"server": server}
+        if parsed.username:
+            cfg["username"] = parsed.username
+        if parsed.password:
+            cfg["password"] = parsed.password
+        return cfg
+
+    @classmethod
+    def _get_rate_limit_state_path(cls) -> str:
+        return os.getenv(
+            "KENBIYA_RATE_LIMIT_STATE_FILE",
+            os.path.join(tempfile.gettempdir(), "kenbiya_rate_limit.json"),
+        )
+
+    @classmethod
+    def _is_cross_process_coordination_enabled(cls) -> bool:
+        if os.getenv("KENBIYA_THROTTLE_DISABLED", "false").lower() in ("true", "1"):
+            return False
+        if os.getenv("KENBIYA_CROSS_PROCESS_LOCK_DISABLED", "false").lower() in (
+            "true",
+            "1",
+        ):
+            return False
+        if os.getenv("PYTEST_CURRENT_TEST") and not os.getenv(
+            "KENBIYA_RATE_LIMIT_STATE_FILE"
+        ):
+            return False
+        return True
+
+    @staticmethod
+    def _try_lock_handle(fh: Any) -> bool:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
+
+    @staticmethod
+    def _try_unlock_handle(fh: Any) -> None:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+
+    @classmethod
+    @contextmanager
+    def _acquire_file_lock(
+        cls, lock_path: str, timeout: float = DEFAULT_FILE_LOCK_TIMEOUT_SEC
+    ) -> Iterator[None]:
+        os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
+        fh = open(lock_path, "a+b")
+        locked = False
+        deadline = time.monotonic() + timeout
+        try:
+            while not locked:
+                locked = cls._try_lock_handle(fh)
+                if locked or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.02)
+            yield
+        finally:
+            if locked:
+                cls._try_unlock_handle(fh)
+            fh.close()
+
+    @classmethod
+    def _read_shared_state(cls, state_path: str) -> dict[str, Any]:
+        try:
+            with open(state_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    raw_ts = data.get("request_timestamps", [])
+                    timestamps = [
+                        float(t) for t in raw_ts if isinstance(t, (int, float))
+                    ]
+                    return {
+                        "last_request_time": float(data.get("last_request_time", 0.0)),
+                        "circuit_open_until": float(data.get("circuit_open_until", 0.0)),
+                        "rotating_until": float(data.get("rotating_until", 0.0)),
+                        "cooldown_window_start": float(
+                            data.get("cooldown_window_start", 0.0)
+                        ),
+                        "request_timestamps": timestamps,
+                        "total_requests": int(data.get("total_requests", 0)),
+                    }
+        except (OSError, ValueError, TypeError):
+            pass
+        return {
+            "last_request_time": 0.0,
+            "circuit_open_until": 0.0,
+            "rotating_until": 0.0,
+            "cooldown_window_start": 0.0,
+            "request_timestamps": [],
+            "total_requests": 0,
+        }
+
+    @classmethod
+    def _write_shared_state(cls, state_path: str, state: dict[str, Any]) -> None:
+        try:
+            os.makedirs(os.path.dirname(state_path) or ".", exist_ok=True)
+            with open(state_path, "w", encoding="utf-8") as f:
+                json.dump(state, f)
+        except OSError as e:
+            logging.debug(f"Failed to write Kenbiya shared rate-limit state: {e}")
+
+    @classmethod
+    def _get_state_path_for_url(cls, url: str = "") -> str:
+        """詳細専用プロキシ有効時の詳細URLには独立した共有状態ファイルを返す。"""
+        base_path = cls._get_rate_limit_state_path()
+        if cls._resolve_detail_proxy_url(url):
+            if base_path.endswith(".json"):
+                return base_path[:-5] + "_detail.json"
+            return f"{base_path}_detail"
+        return base_path
+
+    @classmethod
+    def get_active_rotation_remaining_seconds(cls, url: str = "") -> float:
+        """共有状態ファイル上のPPPoEローテーション残り秒数を返す（未実行・無効時は0.0）"""
+        if not cls._is_cross_process_coordination_enabled():
+            return 0.0
+        state_path = cls._get_state_path_for_url(url)
+        state = cls._read_shared_state(state_path)
+        remaining = state.get("rotating_until", 0.0) - time.time()
+        return remaining if remaining > 0.0 else 0.0
+
+    @classmethod
+    def begin_shared_cooldown_pause(cls, rest_seconds: float) -> bool:
+        """定期クールダウン開始時に全プロセス共有の rotating_until を設定する。
+        自身がリーダー（最初に休止状態を設定したプロセス）なら True、
+        既に他プロセスが休止/ローテーション中なら False を返す。
+        """
+        if not cls._is_cross_process_coordination_enabled():
+            return True
+        state_path = cls._get_rate_limit_state_path()
+        lock_path = f"{state_path}.lock"
+        with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
+            now_wall = time.time()
+            state = cls._read_shared_state(state_path)
+            if state.get("rotating_until", 0.0) > now_wall:
+                return False
+            resume_at = now_wall + max(0.0, rest_seconds) + 15.0
+            state["rotating_until"] = resume_at
+            state["last_request_time"] = resume_at
+            state["request_timestamps"] = []
+            cls._write_shared_state(state_path, state)
+            return True
+
+    @classmethod
+    def get_shared_cooldown_window_start(cls) -> float:
+        """共有状態ファイル上の最新クールダウン復帰時刻（Unix時刻）を返す"""
+        if not cls._is_cross_process_coordination_enabled():
+            return 0.0
+        state_path = cls._get_rate_limit_state_path()
+        state = cls._read_shared_state(state_path)
+        return float(state.get("cooldown_window_start", 0.0))
+
+    @classmethod
+    def end_shared_cooldown_pause(cls) -> None:
+        """定期クールダウン終了時に全プロセス共有の rotating_until を解除し、WAF Cookie と稼働起算時刻をリセットする"""
+        KenbiyaParserBase._waf_cookies = {}
+        if not cls._is_cross_process_coordination_enabled():
             return
-        min_interval = 2.0
-        async with KenbiyaParserBase._request_lock:
+        state_path = cls._get_rate_limit_state_path()
+        lock_path = f"{state_path}.lock"
+        with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
+            now_wall = time.time()
+            state = cls._read_shared_state(state_path)
+            state["rotating_until"] = 0.0
+            state["last_request_time"] = now_wall
+            state["cooldown_window_start"] = now_wall
+            state["request_timestamps"] = []
+            cls._write_shared_state(state_path, state)
+
+    @classmethod
+    def _resolve_pppoe_interface_for_url(cls, url: str) -> str:
+        """URL に対応する PPPoE インターフェース（詳細専用プロキシ対象は詳細 IF、それ以外は一覧 IF）を返す。"""
+        if cls._resolve_detail_proxy_url(url):
+            return get_detail_pppoe_interface()
+        return get_list_pppoe_interface()
+
+    @classmethod
+    async def _rotate_pppoe_ip(
+        cls, trigger_url: str, wait_sec: float, state_path: str, lock_path: str
+    ) -> None:
+        """503検知時のIPローテーション: 対象URLのPPPoEインターフェースを切断し wait_sec 待機後に再接続してIP確認。
+        IPが変わるまで切断→待機→再接続→IP確認を繰り返す（プロセスは維持）。
+        """
+        try:
+            from package.api.kenbiya import (
+                _ensure_proxysql_tunnel_ready,
+                _get_wan_pppoe_ip,
+                disconnect_wan_pppoe,
+                reconnect_wan_pppoe,
+            )
+
+            try:
+                max_attempts = max(
+                    1,
+                    env_int("KENBIYA_PPPOE_ROTATE_MAX_ATTEMPTS", DEFAULT_PPPOE_ROTATE_MAX_ATTEMPTS),
+                )
+            except ValueError:
+                max_attempts = 24
+
+            iface = cls._resolve_pppoe_interface_for_url(trigger_url)
+            old_ip = _get_wan_pppoe_ip(interface=iface)
+            for attempt in range(1, max_attempts + 1):
+                if attempt > 1:
+                    with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
+                        now_wall = time.time()
+                        state = cls._read_shared_state(state_path)
+                        state["rotating_until"] = now_wall + wait_sec + 15.0
+                        state["last_request_time"] = state["rotating_until"]
+                        state["request_timestamps"] = []
+                        cls._write_shared_state(state_path, state)
+
+                logging.warning(
+                    f"[Kenbiya503Recovery] HTTP 503 detected ({trigger_url}); "
+                    f"attempt {attempt}/{max_attempts} (iface={iface}, old_ip={old_ip}): "
+                    f"disconnecting {iface} and sleeping {wait_sec:.0f}s..."
+                )
+                disconnect_wan_pppoe(interface=iface)
+                if wait_sec > 0:
+                    await asyncio.sleep(wait_sec)
+                logging.info(
+                    f"[Kenbiya503Recovery] Reconnecting {iface} and reloading routing "
+                    f"(attempt {attempt}/{max_attempts})..."
+                )
+                reconnect_wan_pppoe(interface=iface)
+                new_ip = _get_wan_pppoe_ip(interface=iface)
+                if not old_ip or not new_ip:
+                    logging.info(
+                        f"[Kenbiya503Recovery] IP check unavailable (iface={iface}, old_ip={old_ip}, new_ip={new_ip}); resuming."
+                    )
+                    break
+                if new_ip != old_ip:
+                    logging.info(
+                        f"[Kenbiya503Recovery] IP address changed ({iface}: {old_ip} -> {new_ip}) "
+                        f"on attempt {attempt}/{max_attempts}; resuming."
+                    )
+                    break
+                logging.warning(
+                    f"[Kenbiya503Recovery] IP address unchanged ({iface}: {new_ip}) "
+                    f"on attempt {attempt}/{max_attempts}; disconnecting again for {wait_sec:.0f}s..."
+                )
+            _ensure_proxysql_tunnel_ready()
+            KenbiyaParserBase._waf_cookies = {}
+        except Exception as exc:
+            logging.warning(
+                f"[Kenbiya503Recovery] PPPoE rotation failed: {exc}"
+            )
+        finally:
+            with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
+                now_wall = time.time()
+                state = cls._read_shared_state(state_path)
+                state["rotating_until"] = 0.0
+                state["last_request_time"] = now_wall
+                state["cooldown_window_start"] = now_wall
+                state["request_timestamps"] = []
+                state["ip_rotated_at"] = now_wall
+                KenbiyaParserBase._last_seen_ip_rotated_at = now_wall
+                cls._write_shared_state(state_path, state)
+
+    @classmethod
+    def _resolve_pppoe_rotate_wait_sec(cls, url: str) -> float:
+        return resolve_pppoe_rotate_wait_sec(url)
+
+    @classmethod
+    async def _handle_503_with_pppoe_recovery(cls, url: str) -> bool:
+        """HTTP 503受信時にプロセスを終了せず、PPPoE解放・待機・再接続・IP変更確認で復旧する。
+        復旧を実行・待機した場合はTrue（呼び出し元で同一URLをリトライ）、無効時はFalseを返す。
+        """
+        if not cls._is_cross_process_coordination_enabled():
+            return False
+        if env_bool("KENBIYA_503_PPPOE_RECOVERY_DISABLED", False):
+            return False
+        wait_sec = cls._resolve_pppoe_rotate_wait_sec(url)
+        state_path = cls._get_state_path_for_url(url)
+        lock_path = f"{state_path}.lock"
+        should_rotate = False
+        sleep_duration = 0.0
+
+        with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
+            now_wall = time.time()
+            state = cls._read_shared_state(state_path)
+            rotating_until = state.get("rotating_until", 0.0)
+            if rotating_until > now_wall:
+                sleep_duration = rotating_until - now_wall
+            else:
+                should_rotate = True
+                state["rotating_until"] = now_wall + wait_sec + 15.0
+                state["last_request_time"] = state["rotating_until"]
+                state["request_timestamps"] = []
+                cls._write_shared_state(state_path, state)
+
+        if should_rotate:
+            await cls._rotate_pppoe_ip(url, wait_sec, state_path, lock_path)
+        elif sleep_duration > 0:
+            while sleep_duration > 0:
+                logging.info(
+                    f"[Kenbiya503Recovery] Another process is rotating PPPoE; sleeping {sleep_duration:.1f}s before resuming ({url})"
+                )
+                await asyncio.sleep(sleep_duration)
+                sleep_duration = cls.get_active_rotation_remaining_seconds(url)
+            await cls._sleep_recovery_resume_jitter(url)
+        return True
+
+    @classmethod
+    async def _sleep_recovery_resume_jitter(cls, url: str) -> None:
+        """IPローテーション復帰時に複数プロセスが一斉にウォームアップ・一覧取得しないようランダム遅延を入れる。"""
+        max_jitter = env_float("KENBIYA_RECOVERY_RESUME_JITTER_MAX", DEFAULT_RECOVERY_RESUME_JITTER_MAX_SEC)
+        if max_jitter <= 0:
+            return
+        jitter_sec = random.uniform(
+            DEFAULT_RECOVERY_RESUME_JITTER_MIN_SEC,
+            max(DEFAULT_RECOVERY_RESUME_JITTER_MIN_SEC, max_jitter),
+        )
+        logging.info(
+            f"[Kenbiya503Recovery] Staggering post-rotation resume by {jitter_sec:.1f}s ({url})"
+        )
+        await asyncio.sleep(jitter_sec)
+
+    @classmethod
+    def _disconnect_pppoe_on_503(cls, url: str) -> None:
+        """503停止時にルーターの対象 PPPoE インターフェースを切断する（IPローテーション・過負荷保護）"""
+        if env_bool("KENBIYA_503_PPPOE_DISCONNECT_DISABLED", False):
+            return
+        try:
+            from package.api.kenbiya import disconnect_wan_pppoe
+
+            iface = cls._resolve_pppoe_interface_for_url(url)
+            logging.warning(
+                f"[Kenbiya503Circuit] Disconnecting {iface} due to HTTP 503 ({url})"
+            )
+            disconnect_wan_pppoe(interface=iface)
+        except Exception as exc:
+            logging.warning(
+                f"[Kenbiya503Circuit] Failed to disconnect PPPoE interface on 503: {exc}"
+            )
+
+    @classmethod
+    def _record_503_circuit_open(cls, url: str) -> None:
+        """HTTP 503検知時に全プロセス共通のクールダウン時刻を記録し、wan_pppoeを切断する"""
+        if not cls._is_cross_process_coordination_enabled():
+            return
+        cooldown_sec = env_float("KENBIYA_503_CIRCUIT_COOLDOWN_SEC", DEFAULT_503_CIRCUIT_COOLDOWN_SEC)
+        if cooldown_sec <= 0:
+            return
+        state_path = cls._get_rate_limit_state_path()
+        lock_path = f"{state_path}.lock"
+        now_wall = time.time()
+        open_until = now_wall + cooldown_sec
+        should_disconnect = False
+        with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
+            state = cls._read_shared_state(state_path)
+            prev_open_until = state.get("circuit_open_until", 0.0)
+            if prev_open_until <= now_wall:
+                should_disconnect = True
+            state["circuit_open_until"] = max(prev_open_until, open_until)
+            cls._write_shared_state(state_path, state)
+        logging.warning(
+            f"[Kenbiya503Circuit] Opened shared 503 circuit breaker for {cooldown_sec:.0f}s (trigger: {url})"
+        )
+        if should_disconnect:
+            cls._disconnect_pppoe_on_503(url)
+
+    @staticmethod
+    def _env_int(name: str, default: int) -> int:
+        return env_int(name, default)
+
+    @staticmethod
+    def _env_float(name: str, default: float) -> float:
+        return env_float(name, default)
+
+    @classmethod
+    def _compute_shared_throttle_delay(
+        cls, state: dict[str, Any], now_wall: float, min_interval: float, jitter: float
+    ) -> float:
+        circuit_open_until = state.get("circuit_open_until", 0.0)
+        if circuit_open_until > now_wall:
+            remaining = circuit_open_until - now_wall
+            raise ServerBusyException(
+                f"Kenbiya shared 503 circuit breaker active ({remaining:.1f}s remaining)"
+            )
+        rotating_until = state.get("rotating_until", 0.0)
+        if rotating_until > now_wall:
+            return rotating_until - now_wall
+
+        last_wall = state.get("last_request_time", 0.0)
+        target_wall = max(now_wall, last_wall + min_interval + jitter)
+
+        max_rpm = env_int("KENBIYA_GLOBAL_MAX_RPM", DEFAULT_GLOBAL_MAX_RPM)
+        window_start = target_wall - 60.0
+        recent_ts = [t for t in state.get("request_timestamps", []) if t > window_start]
+        if max_rpm > 0 and len(recent_ts) >= max_rpm:
+            oldest_in_window = recent_ts[len(recent_ts) - max_rpm]
+            target_wall = max(
+                target_wall, oldest_in_window + 60.0 + random.uniform(0.5, 1.5)
+            )
+
+        total_requests = int(state.get("total_requests", 0)) + 1
+        pause_every = env_int("KENBIYA_LONG_PAUSE_EVERY", DEFAULT_LONG_PAUSE_EVERY)
+        if pause_every > 0 and total_requests % pause_every == 0:
+            pause_sec = env_float("KENBIYA_LONG_PAUSE_SEC", DEFAULT_LONG_PAUSE_SEC)
+            if pause_sec > 0:
+                target_wall += pause_sec + random.uniform(0.0, 5.0)
+
+        recent_ts.append(target_wall)
+        state["request_timestamps"] = recent_ts[-200:]
+        state["total_requests"] = total_requests
+        state["last_request_time"] = target_wall
+        return target_wall - now_wall
+
+    @classmethod
+    def _resolve_min_interval(cls, url: str = "") -> float:
+        """一覧ページと詳細ページ(/re_)で最小リクエスト間隔を分離解決する。"""
+        return resolve_min_interval_sec(url)
+
+    @classmethod
+    def _sync_ip_rotation_cookie_invalidation(cls, state: dict[str, Any]) -> bool:
+        rotated_at = float(state.get("ip_rotated_at") or 0.0)
+        last_seen = float(getattr(KenbiyaParserBase, "_last_seen_ip_rotated_at", 0.0))
+        if rotated_at > last_seen:
+            cls._invalidate_waf_cookies()
+            KenbiyaParserBase._last_seen_ip_rotated_at = rotated_at
+            return True
+        return False
+
+    @classmethod
+    async def _throttle_before_request(cls, url: str = "") -> None:
+        """リクエスト送信間隔を全プロセス共通のファイルロックで担保し、503サーキットブレーカーを共有する"""
+        if os.getenv("KENBIYA_THROTTLE_DISABLED", "false").lower() in ("true", "1"):
+            return
+        min_interval = cls._resolve_min_interval(url)
+        jitter = random.uniform(1.5, 2.5)
+
+        if cls._is_cross_process_coordination_enabled():
+            state_path = cls._get_state_path_for_url(url)
+            lock_path = f"{state_path}.lock"
+            waited_for_rotation = False
+            with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
+                now_wall = time.time()
+                state = cls._read_shared_state(state_path)
+                cls._sync_ip_rotation_cookie_invalidation(state)
+                waited_for_rotation = float(state.get("rotating_until") or 0.0) > now_wall
+                sleep_duration = cls._compute_shared_throttle_delay(
+                    state, now_wall, min_interval, jitter
+                )
+                cls._write_shared_state(state_path, state)
+            if sleep_duration > 0:
+                await asyncio.sleep(sleep_duration)
+            if waited_for_rotation:
+                with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
+                    cls._sync_ip_rotation_cookie_invalidation(cls._read_shared_state(state_path))
+                await cls._sleep_recovery_resume_jitter(url)
+            return
+
+        with KenbiyaParserBase._request_lock:
             now = time.monotonic()
-            elapsed = now - KenbiyaParserBase._last_request_time
-            if elapsed < min_interval:
-                await asyncio.sleep(min_interval - elapsed)
-            KenbiyaParserBase._last_request_time = time.monotonic()
+            target_time = max(
+                now, KenbiyaParserBase._last_request_time + min_interval + jitter
+            )
+            sleep_duration = target_time - now
+            KenbiyaParserBase._last_request_time = target_time
+        if sleep_duration > 0:
+            await asyncio.sleep(sleep_duration)
+
+    @staticmethod
+    async def _goto_with_home_warmup(page: Any, url: str) -> None:
+        if url.rstrip("/") != KENBIYA_HOME_URL.rstrip("/"):
+            await page.goto(
+                KENBIYA_HOME_URL,
+                wait_until="domcontentloaded",
+                timeout=DEFAULT_PLAYWRIGHT_GOTO_TIMEOUT_MS,
+            )
+        await page.goto(
+            url,
+            wait_until="domcontentloaded",
+            timeout=DEFAULT_PLAYWRIGHT_GOTO_TIMEOUT_MS,
+        )
 
     async def _fetch_with_playwright(self, url: str) -> bytes:
         from playwright.async_api import async_playwright
 
         logging.info(f"Kenbiya Playwright fallback fetching: {url}")
+        pw_proxy = self._build_playwright_proxy_config()
+        launch_kwargs: dict[str, Any] = {
+            "headless": True,
+            "args": [
+                "--disable-blink-features=AutomationControlled",
+                "--no-sandbox",
+                "--disable-setuid-sandbox",
+                "--disable-dev-shm-usage",
+            ],
+        }
+        if pw_proxy:
+            launch_kwargs["proxy"] = pw_proxy
+            logging.info("Kenbiya Playwright launched with residential proxy")
+
         async with async_playwright() as p:
-            browser = await p.chromium.launch(
-                headless=True,
-                args=[
-                    "--disable-blink-features=AutomationControlled",
-                    "--no-sandbox",
-                    "--disable-setuid-sandbox",
-                    "--disable-dev-shm-usage",
-                ],
-            )
+            browser = await p.chromium.launch(**launch_kwargs)
             try:
                 context = await browser.new_context(
                     user_agent=self._get_next_user_agent(),
@@ -148,8 +689,28 @@ class KenbiyaParserBase(ParserBase):
                         "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
                     )
                     page = await context.new_page()
+
+                    # ギガ浪費防止・高速化: 画像、フォント、メディア、スタイルシート等の不要アセットをルート遮断 (Issue #1484, #1486)
+                    STATIC_ASSET_PATTERN = re.compile(
+                        r"\.(png|jpg|jpeg|gif|webp|svg|ico|css|woff2?|ttf|eot)(\?.*)?$",
+                        re.IGNORECASE,
+                    )
+
+                    async def _block_unnecessary_resources(route):
+                        req = route.request
+                        res_type = getattr(req, "resource_type", "")
+                        req_url = getattr(req, "url", "")
+                        if res_type in {"image", "media", "font", "stylesheet", "other"} or isinstance(req_url, str) and STATIC_ASSET_PATTERN.search(req_url):
+                            await route.abort()
+                        else:
+                            await route.continue_()
+
+                    await page.route(
+                        STATIC_ASSET_PATTERN,
+                        _block_unnecessary_resources,
+                    )
                     try:
-                        await page.goto(url, wait_until="domcontentloaded", timeout=20000)
+                        await self._goto_with_home_warmup(page, url)
                         await page.wait_for_timeout(1500)
                         content_str = await page.content()
                         return content_str.encode("utf-8")
@@ -160,12 +721,14 @@ class KenbiyaParserBase(ParserBase):
             finally:
                 await browser.close()
 
-    async def _try_playwright_on_403(self, session: aiohttp.ClientSession, status: int, url: str) -> bytes | None:
-        if status != 403 or not isinstance(session, aiohttp.ClientSession):
+    async def _try_playwright_on_403(
+        self, session: aiohttp.ClientSession, status: int, url: str
+    ) -> bytes | None:
+        if status not in (403, 429) or not isinstance(session, aiohttp.ClientSession):
             return None
         try:
             pw_bytes = await self._fetch_with_playwright(url)
-            if pw_bytes and b"403 Forbidden" not in pw_bytes[:512]:
+            if pw_bytes and b"403 Forbidden" not in pw_bytes[:512] and b"429 Too Many Requests" not in pw_bytes[:512]:
                 return pw_bytes
         except Exception as pw_err:
             logging.warning(f"Kenbiya Playwright fallback failed for {url}: {pw_err}")
@@ -179,12 +742,341 @@ class KenbiyaParserBase(ParserBase):
         attempt: int,
         max_timeouts: int,
     ) -> Optional[bytes]:
-        if response.status == 403:
-            pw_content = await self._try_playwright_on_403(session, 403, url)
+        if response.status in (403, 429):
+            pw_content = await self._try_playwright_on_403(session, response.status, url)
             if pw_content is not None:
                 return pw_content
-            raise ServerBusyException(f"Kenbiya WAF/403 blocked: {url}")
+            if response.status == 403:
+                raise ServerBusyException(f"Kenbiya WAF/403 blocked: {url}")
         return await self._handle_response(response, url, attempt, max_timeouts)
+
+    _waf_cookies: dict[str, str] = {}
+    _waf_user_agent: str | None = None
+    _waf_cookies_fetched_at: float = 0.0
+    _waf_cookie_version: int = 0
+    WAF_COOKIE_TTL_SEC: float = env_float("KENBIYA_WAF_COOKIE_TTL_SEC", DEFAULT_WAF_COOKIE_TTL_SEC)
+
+    @classmethod
+    def _invalidate_waf_cookies(cls) -> None:
+        """キャッシュ済み WAF Cookie を破棄し、再利用中の curl_cffi セッションを次回リセットさせる。"""
+        cls._waf_cookies = {}
+        cls._waf_cookies_fetched_at = 0.0
+        cls._waf_cookie_version += 1
+
+    @classmethod
+    async def _warmup_waf_cookies(cls, force: bool = False) -> None:
+        """実 Chrome で WAF 通過済み Cookie と User-Agent を取得・キャッシュする。"""
+        if env_bool("KENBIYA_WAF_WARMUP_DISABLED", False):
+            return
+        is_expired = (
+            cls._waf_cookies_fetched_at > 0.0
+            and (time.monotonic() - cls._waf_cookies_fetched_at) >= cls.WAF_COOKIE_TTL_SEC
+        )
+        if cls._waf_cookies and not force and not is_expired:
+            return
+        if is_expired:
+            cls._invalidate_waf_cookies()
+        try:
+            from playwright.async_api import async_playwright
+
+            async with async_playwright() as p:
+                browser = await p.chromium.launch(
+                    channel="chrome",
+                    headless=False,
+                    args=["--disable-blink-features=AutomationControlled"],
+                )
+                try:
+                    context = await browser.new_context()
+                    page = await context.new_page()
+                    await page.add_init_script(
+                        "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
+                    )
+                    await page.goto(
+                        KENBIYA_HOME_URL,
+                        wait_until="domcontentloaded",
+                        timeout=DEFAULT_WAF_WARMUP_GOTO_TIMEOUT_MS,
+                    )
+                    ua = await page.evaluate("navigator.userAgent")
+                    cookies = {c["name"]: c["value"] for c in await context.cookies()}
+                    if cookies:
+                        cls._waf_cookies = cookies
+                        cls._waf_cookies_fetched_at = time.monotonic()
+                        cls._waf_cookie_version += 1
+                    if ua:
+                        cls._waf_user_agent = ua
+                finally:
+                    await browser.close()
+        except Exception as e:
+            logging.warning(f"Kenbiya WAF cookie warmup skipped: {e}")
+
+    @staticmethod
+    def _is_stale_tokyo_fallback(url: str, raw_bytes: bytes) -> bool:
+        """WAF Cookie 失効時に健美家が HTTP 200 で東京都1ページ目を返すフォールバックを検知する。"""
+        if "/re_" in url:
+            return False
+        page_match = re.search(r"/n-(\d+)/", url)
+        is_paginated = page_match is not None and int(page_match.group(1)) >= 2
+        is_non_tokyo_area = bool(
+            re.search(r"/pp\d+/[a-z]+/(?!tokyo/)[^/]+/", url)
+        )
+        if not is_paginated and not is_non_tokyo_area:
+            return False
+        soup = BeautifulSoup(raw_bytes, "html.parser")
+        next_href = ""
+        next_tag = soup.select_one('li.next a, a[rel="next"], a.next')
+        if next_tag is not None:
+            next_href = str(next_tag.get("href") or "")
+        has_tokyo_page2_next = bool(re.search(r"/pp\d+/s/tokyo/n-2/?$", next_href))
+        h1_text = ""
+        h1_tag = soup.find("h1")
+        if h1_tag is not None:
+            h1_text = h1_tag.get_text(strip=True)
+        if is_non_tokyo_area and (has_tokyo_page2_next or "東京都の" in h1_text):
+            return True
+        if is_paginated and has_tokyo_page2_next:
+            return True
+        return False
+
+    _IMPERSONATE_PROFILES = (
+        "edge99", "edge101",
+        "chrome110", "chrome116", "chrome119", "chrome120", "chrome123", "chrome124",
+        "chrome131", "chrome133a", "chrome136", "chrome142", "chrome145", "chrome146",
+        "safari15_3", "safari15_5", "safari17_0", "safari18_0", "safari184",
+        "firefox133", "firefox135", "firefox144", "firefox147",
+    )
+    _ACCEPT_LANGUAGES = (
+        "ja,en-US;q=0.9,en;q=0.8",
+        "ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7",
+        "ja;q=1.0,en;q=0.5",
+        "ja-JP,ja;q=0.9",
+        "ja,en;q=0.9,en-US;q=0.8",
+        "ja-JP,en-US;q=0.9,en;q=0.8",
+        "ja;q=0.9,en-US;q=0.8,en;q=0.7",
+        "ja-JP,ja;q=0.8,en-US;q=0.6,en;q=0.4",
+    )
+
+    _REFERERS = (
+        KENBIYA_HOME_URL,
+        "https://www.kenbiya.com/pp1/",
+        "https://www.kenbiya.com/pp8/",
+        "https://www.google.co.jp/",
+        "https://www.google.com/",
+    )
+    _ACCEPT_ENCODINGS = (
+        "gzip, deflate, br, zstd",
+        "gzip, deflate, br",
+        "gzip, deflate",
+    )
+
+    _session_impersonate: str | None = None
+    _session_accept_language: str | None = None
+
+    async def _get_or_create_cffi_session(self, impersonate: str) -> Any:
+        """curl_cffi.requests.AsyncSession をインスタンス単位で再利用し、Set-Cookie と TLS セッションを維持する。"""
+        from curl_cffi.requests import AsyncSession
+
+        current_loop = asyncio.get_running_loop()
+        existing = getattr(self, "_cffi_session", None)
+        existing_loop = getattr(self, "_cffi_session_loop", None)
+        existing_ver = getattr(self, "_cffi_session_version", -1)
+        if (
+            existing is not None
+            and existing_loop is current_loop
+            and existing_ver == self._waf_cookie_version
+        ):
+            return existing
+        if existing is not None:
+            try:
+                await existing.close()
+            except Exception as close_exc:
+                logging.debug(f"Failed to close previous curl_cffi session: {close_exc}")
+        session = AsyncSession(impersonate=impersonate)
+        if self._waf_cookies:
+            session.cookies.update(dict(self._waf_cookies))
+        self._cffi_session = session
+        self._cffi_session_loop = current_loop
+        self._cffi_session_version = self._waf_cookie_version
+        return session
+
+    @staticmethod
+    def _resolve_list_proxy_url(url: str) -> str | None:
+        """一覧ページ用の専用プロキシ(BB.excite wan_pp2 等)が設定されていれば返す。"""
+        if is_kenbiya_detail_url(url):
+            return None
+        return get_list_proxy_url()
+
+    @staticmethod
+    def _resolve_detail_proxy_url(url: str) -> str | None:
+        """詳細ページ(/re_)用の専用プロキシ(楽天ひかり wan_pp1 等)が設定されていれば返す。"""
+        if not is_kenbiya_detail_url(url):
+            return None
+        return get_detail_proxy_url()
+
+    async def _get_or_create_detail_cffi_session(self, impersonate: str) -> Any:
+        """詳細ページ専用の独立 curl_cffi セッション（一覧用 Cookie と完全分離）を返す。"""
+        from curl_cffi.requests import AsyncSession
+
+        current_loop = asyncio.get_running_loop()
+        existing = getattr(self, "_detail_cffi_session", None)
+        if existing is not None and getattr(self, "_detail_cffi_session_loop", None) is current_loop:
+            return existing
+        if existing is not None:
+            try:
+                await existing.close()
+            except Exception as close_exc:
+                logging.debug(f"Failed to close previous detail curl_cffi session: {close_exc}")
+        session = AsyncSession(impersonate=impersonate)
+        self._detail_cffi_session = session
+        self._detail_cffi_session_loop = current_loop
+        return session
+
+    async def _get_with_curl_cffi(
+        self, url: str, headers: dict[str, str], proxy_url: str | None
+    ) -> tuple[int, bytes]:
+        detail_proxy = self._resolve_detail_proxy_url(url)
+        if not detail_proxy:
+            await self._warmup_waf_cookies()
+        if KenbiyaParserBase._session_impersonate is None:
+            KenbiyaParserBase._session_impersonate = os.getenv(
+                "KENBIYA_IMPERSONATE"
+            ) or random.choice(self._IMPERSONATE_PROFILES)
+        if KenbiyaParserBase._session_accept_language is None:
+            KenbiyaParserBase._session_accept_language = random.choice(
+                self._ACCEPT_LANGUAGES
+            )
+        impersonate = os.getenv("KENBIYA_IMPERSONATE") or KenbiyaParserBase._session_impersonate
+        req_headers = dict(headers)
+        req_headers.setdefault("Accept-Language", KenbiyaParserBase._session_accept_language)
+        req_headers.setdefault("Accept-Encoding", random.choice(self._ACCEPT_ENCODINGS))
+        req_headers.setdefault("Referer", random.choice(self._REFERERS))
+        req_headers.setdefault("DNT", "1")
+        req_headers.setdefault("Upgrade-Insecure-Requests", "1")
+        if not detail_proxy and self._waf_user_agent:
+            req_headers["User-Agent"] = self._waf_user_agent
+        cffi_session = (
+            await self._get_or_create_detail_cffi_session(impersonate)
+            if detail_proxy
+            else await self._get_or_create_cffi_session(impersonate)
+        )
+        effective_proxy = detail_proxy or self._resolve_list_proxy_url(url) or proxy_url
+        req_kwargs: dict[str, Any] = {
+            "headers": req_headers,
+            "timeout": DEFAULT_HTTP_REQUEST_TIMEOUT_SEC,
+        }
+        if effective_proxy:
+            req_kwargs["proxy"] = effective_proxy
+        resp = await cffi_session.get(url, **req_kwargs)
+        return resp.status_code, resp.content
+
+    async def _handle_stale_tokyo_fallback(
+        self, url: str, attempt: int, *, is_last_attempt: bool = False
+    ) -> None:
+        KenbiyaParserBase._invalidate_waf_cookies()
+        if is_last_attempt:
+            logging.warning(
+                f"[KENBIYA_WAF_FALLBACK] Stale Tokyo Page 1 fallback persisted on final attempt for {url}; skipping redundant PPPoE rotation."
+            )
+            return
+        if attempt >= 1:
+            logging.warning(
+                f"[KENBIYA_WAF_FALLBACK] Stale Tokyo Page 1 fallback persisted after cookie refresh for {url}; triggering PPPoE IP rotation."
+            )
+            await self._handle_503_with_pppoe_recovery(url)
+            return
+        logging.warning(
+            f"[KENBIYA_WAF_FALLBACK] Detected stale Tokyo Page 1 fallback for {url}; refreshing WAF cookies."
+        )
+
+    async def _handle_curl_cffi_response(
+        self,
+        last_status: int,
+        raw_bytes: bytes,
+        url: str,
+        attempt: int = 0,
+        *,
+        is_last_attempt: bool = False,
+    ) -> bytes | None:
+        if last_status == 200:
+            if self._is_stale_tokyo_fallback(url, raw_bytes):
+                await self._handle_stale_tokyo_fallback(
+                    url, attempt, is_last_attempt=is_last_attempt
+                )
+                return None
+            self.consecutive_timeouts = 0
+            return raw_bytes
+        if last_status == 403:
+            KenbiyaParserBase._invalidate_waf_cookies()
+            pw_content = await self._fetch_with_playwright(url)
+            if pw_content is not None:
+                return pw_content
+        if last_status == 404:
+            raise ListingEndedException(f"Listing ended (404): {url}")
+        if last_status == 429:
+            KenbiyaParserBase._invalidate_waf_cookies()
+            await asyncio.sleep(3)
+            return None
+        if last_status in (500, 502, 503, 504):
+            if last_status == 503 and await self._handle_503_with_pppoe_recovery(url):
+                return None
+            raise ServerBusyException(f"HTTP {last_status} for {url}")
+        raise LoadPropertyPageException(f"HTTP {last_status} for {url}")
+
+    async def _get_with_aiohttp(
+        self,
+        session: aiohttp.ClientSession,
+        url: str,
+        headers: dict[str, str],
+        proxy_url: str | None,
+        attempt: int,
+        max_timeouts: int,
+    ) -> tuple[int, bytes | None]:
+        get_kwargs: dict[str, Any] = {
+            "headers": headers,
+            "timeout": aiohttp.ClientTimeout(total=DEFAULT_HTTP_REQUEST_TIMEOUT_SEC),
+        }
+        if proxy_url:
+            get_kwargs["proxy"] = proxy_url
+        last_status: int | None = None
+        content: bytes | None = None
+        async with session.get(url, **get_kwargs) as response:
+            last_status = response.status
+            content = await self._handle_response_or_403(
+                session, response, url, attempt, max_timeouts
+            )
+        return last_status, content
+
+    async def _handle_transport_error(
+        self, e: Exception, url: str, max_timeouts: int
+    ) -> None:
+        err_lower = str(e).lower()
+        is_proxy_err = any(tok in err_lower for tok in ("proxy", "curl: (7)", "curl: (28)"))
+        if is_proxy_err:
+            rot_rem = self.get_active_rotation_remaining_seconds(url)
+            self.consecutive_timeouts = getattr(self, "consecutive_timeouts", 0) + 1
+            if self.consecutive_timeouts >= max_timeouts + 3:
+                raise ServerDownException(
+                    f"Kenbiya proxy unresponsive after {self.consecutive_timeouts} consecutive errors: {e}"
+                )
+            if self.consecutive_timeouts >= 2 and rot_rem <= 0:
+                logging.warning(
+                    f"[KenbiyaProxyRetry] Consecutive proxy/timeout error ({url}, "
+                    f"attempt {self.consecutive_timeouts}/{max_timeouts + 3}); triggering PPPoE IP rotation: {e}"
+                )
+                if await self._handle_503_with_pppoe_recovery(url):
+                    return
+            wait_sec = max(10.0, rot_rem + 5.0) if rot_rem > 0 else 10.0
+            logging.warning(
+                f"[KenbiyaProxyRetry] Transient proxy error ({url}); sleeping {wait_sec:.1f}s "
+                f"(attempt {self.consecutive_timeouts}/{max_timeouts + 3}): {e}"
+            )
+            await asyncio.sleep(wait_sec)
+            return
+        self.consecutive_timeouts = getattr(self, "consecutive_timeouts", 0) + 1
+        if self.consecutive_timeouts >= max_timeouts:
+            raise ServerDownException(
+                f"Kenbiya server unresponsive after {self.consecutive_timeouts} consecutive timeouts: {e}"
+            )
+        await asyncio.sleep(1)
 
     async def _getContent(self, session: aiohttp.ClientSession, url: str) -> bytes:
         headers = {
@@ -198,16 +1090,33 @@ class KenbiyaParserBase(ParserBase):
         }
         max_timeouts = getattr(self, "MAX_CONSECUTIVE_TIMEOUTS", 3)
         last_status = None
-        for attempt in range(max_timeouts):
+        proxy_url = self.get_proxy_url()
+        import importlib.util
+
+        use_curl_cffi = (
+            type(session) is aiohttp.ClientSession
+            and os.getenv("KENBIYA_USE_CURL_CFFI", "true").lower() in ("true", "1")
+            and importlib.util.find_spec("curl_cffi") is not None
+        )
+        max_attempts = max_timeouts + (3 * int(use_curl_cffi))
+        for attempt in range(max_attempts):
             headers["User-Agent"] = self._get_next_user_agent()
-            await self._throttle_before_request()
+            await self._throttle_before_request(url)
             try:
-                async with session.get(
-                    url, headers=headers, timeout=aiohttp.ClientTimeout(total=15)
-                ) as response:
-                    last_status = response.status
-                    content = await self._handle_response_or_403(
-                        session, response, url, attempt, max_timeouts
+                if use_curl_cffi:
+                    last_status, raw_bytes = await self._get_with_curl_cffi(
+                        url, headers, proxy_url
+                    )
+                    content = await self._handle_curl_cffi_response(
+                        last_status,
+                        raw_bytes,
+                        url,
+                        attempt=attempt,
+                        is_last_attempt=(attempt == max_attempts - 1),
+                    )
+                else:
+                    last_status, content = await self._get_with_aiohttp(
+                        session, url, headers, proxy_url, attempt, max_timeouts
                     )
                 if content is not None:
                     return content
@@ -219,13 +1128,8 @@ class KenbiyaParserBase(ParserBase):
                 ServerDownException,
             ):
                 raise
-            except (asyncio.TimeoutError, aiohttp.ClientError) as e:
-                self.consecutive_timeouts = getattr(self, "consecutive_timeouts", 0) + 1
-                if self.consecutive_timeouts >= max_timeouts:
-                    raise ServerDownException(
-                        f"Kenbiya server unresponsive after {self.consecutive_timeouts} consecutive timeouts: {e}"
-                    )
-                await asyncio.sleep(1)
+            except (aiohttp.ClientError, OSError) as e:
+                await self._handle_transport_error(e, url, max_timeouts)
         if last_status == 429:
             raise RateLimitedException(f"{RATE_LIMITED_KENBIYA_PREFIX}{url}")
         raise LoadPropertyPageException(f"Exceeded max retries for {url}")
@@ -272,7 +1176,9 @@ class KenbiyaParserBase(ParserBase):
             yielded += 1
             yield item
         if yielded == 0:
-            raise ServerBusyException("Kenbiya root page returned 0 items (WAF/blocked)")
+            raise ServerBusyException(
+                "Kenbiya root page returned 0 items (WAF/blocked)"
+            )
 
     @staticmethod
     def _clean_spec_value(text: str) -> str:
@@ -297,10 +1203,13 @@ class KenbiyaParserBase(ParserBase):
                 continue
             p_classes = " ".join(parent.get("class", []) or [])
             p_id = parent.get("id", "") or ""
-            if any(
-                k in p_classes
-                for k in ["guide", "help", "glossary", "explanation", "box_outline"]
-            ) or "guide" in p_id:
+            if (
+                any(
+                    k in p_classes
+                    for k in ["guide", "help", "glossary", "explanation", "box_outline"]
+                )
+                or "guide" in p_id
+            ):
                 return True
         return False
 
@@ -347,10 +1256,14 @@ class KenbiyaParserBase(ParserBase):
         if not response:
             return ""
         # 対象物件の詳細領域 (div.property, #property_detail 等) を特定して探索
-        container = response.select_one("div.property, #property_detail, .property-header, .property_detail")
+        container = response.select_one(
+            "div.property, #property_detail, .property-header, .property_detail"
+        )
         if not container:
             return ""
-        price_el = container.select_one(".price, .mod-price, span.price, .property_price, em.price")
+        price_el = container.select_one(
+            ".price, .mod-price, span.price, .property_price, em.price"
+        )
         return price_el.get_text(strip=True) if price_el else ""
 
     def _parsePrice(self, response: BeautifulSoup, specs=None):
@@ -377,6 +1290,8 @@ class KenbiyaParserBase(ParserBase):
     def _parsePropertyName(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
         name = specs.get("物件名", "") or specs.get("名称", "")
+        if name and "物件に対して情報提供会社が付けた名称を表示" in name:
+            name = ""
         if not name:
             title = response.find("title")
             if title:
@@ -390,7 +1305,19 @@ class KenbiyaParserBase(ParserBase):
 
     def _parseTransport1(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
-        return specs.get("交通", "")
+        val = (
+            specs.get("交通", "")
+            or specs.get("アクセス", "")
+            or specs.get("最寄駅", "")
+            or specs.get("沿線・駅", "")
+        )
+        if val:
+            return val
+        if response is not None:
+            m = re.search(r"[^\s]{1,20}線[^\n]{0,20}駅[^\n]{0,15}徒歩\s*\d+\s*分", response.get_text(" ", strip=True))
+            if m:
+                return m.group(0).strip()
+        return ""
 
     def _parseRights(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
@@ -489,12 +1416,16 @@ class KenbiyaParserBase(ParserBase):
 
     def _parseKenpei(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
-        raw = self._extract_kenpei_from_specs(specs) or specs.get(KENPEI_YOUSEKI_SLASH, "")
+        raw = self._extract_kenpei_from_specs(specs) or specs.get(
+            KENPEI_YOUSEKI_SLASH, ""
+        )
         return converter.parse_ratio(raw)
 
     def _parseYouseki(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
-        raw = self._extract_youseki_from_specs(specs) or specs.get(KENPEI_YOUSEKI_SLASH, "")
+        raw = self._extract_youseki_from_specs(specs) or specs.get(
+            KENPEI_YOUSEKI_SLASH, ""
+        )
         if raw and _KENBIYA_RATIO_SPLIT_RE.search(raw):
             parts = _KENBIYA_RATIO_SPLIT_RE.split(raw)
             if len(parts) >= 2:
@@ -508,7 +1439,11 @@ class KenbiyaParserBase(ParserBase):
             parsed = self._extract_maguchi_decimal(direct, allow_bare_meter=True)
             if parsed is not None:
                 return parsed
-        setsudou_val = specs.get("接道状況", "") or specs.get("道路付け", "") or specs.get("接道", "")
+        setsudou_val = (
+            specs.get("接道状況", "")
+            or specs.get("道路付け", "")
+            or specs.get("接道", "")
+        )
         if setsudou_val:
             m = _KENBIYA_MAGUCHI_RE.search(setsudou_val)
             if m:
@@ -523,11 +1458,15 @@ class KenbiyaParserBase(ParserBase):
                 m_dir = re.search(r"(\d{1,4}(?:\.\d{1,3})?)", direct)
                 if m_dir:
                     return Decimal(m_dir.group(1))
-        setsudou_val = specs.get("接道状況", "") or specs.get("道路付け", "") or specs.get("接道", "")
+        setsudou_val = (
+            specs.get("接道状況", "")
+            or specs.get("道路付け", "")
+            or specs.get("接道", "")
+        )
         if setsudou_val:
-            m = _KENBIYA_WIDTH_LABEL_RE.search(setsudou_val) or _KENBIYA_WIDTH_DIR_RE.search(
+            m = _KENBIYA_WIDTH_LABEL_RE.search(
                 setsudou_val
-            )
+            ) or _KENBIYA_WIDTH_DIR_RE.search(setsudou_val)
             if m:
                 return Decimal(m.group(1))
         return None
@@ -589,7 +1528,11 @@ class KenbiyaParserBase(ParserBase):
             item.roadWidth = road_width_val
             item.roadWidthStr = f"{road_width_val}m"
 
-        traffic_text = specs.get("交通", "")
+        traffic_text = (
+            specs.get("交通", "")
+            or specs.get("アクセス", "")
+            or specs.get("最寄駅", "")
+        )
         if traffic_text:
             item.traffic = traffic_text
             self._parse_traffic(item, traffic_text)
@@ -672,7 +1615,17 @@ class KenbiyaMansionParser(KenbiyaParserBase, MansionParserBase):
 
     def _parseMadori(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
-        val = specs.get("間取り", "")
+        val = (
+            specs.get("間取り", "")
+            or specs.get("間取", "")
+            or specs.get("間取り詳細", "")
+            or specs.get("部屋構成", "")
+        )
+        if not val and response is not None:
+            m = re.search(r"(?:[1-9]\d?(?:SLDK|LDK|SDK|DK|LK|K|R)|ワンルーム)", response.get_text(" ", strip=True))
+            if m:
+                return m.group(0)
+            return ""
         if not val:
             return ""
         for token in val.split():
@@ -819,7 +1772,17 @@ class KenbiyaKodateParser(KenbiyaParserBase, KodateParserBase):
 
     def _parseMadori(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
-        return specs.get("間取り", "")
+        val = (
+            specs.get("間取り", "")
+            or specs.get("間取", "")
+            or specs.get("間取り詳細", "")
+            or specs.get("部屋構成", "")
+        )
+        if not val and response is not None:
+            m = re.search(r"(?:[1-9]\d?(?:SLDK|LDK|SDK|DK|LK|K|R)|ワンルーム)", response.get_text(" ", strip=True))
+            if m:
+                return m.group(0)
+        return val
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         specs = self._populate_common_fields(item, response)
@@ -858,6 +1821,14 @@ class KenbiyaTochiParser(KenbiyaParserBase, TochiParserBase):
         specs = self._populate_common_fields(item, response)
         item.tochiMenseki = self._parseTochiMenseki(response, specs)
         item.tochiMensekiStr = specs.get("土地面積", "")
+        if (
+            getattr(item, "price", None) is not None
+            and 0 < float(item.price) < 1_000_000
+            and item.tochiMenseki is not None
+            and float(item.tochiMenseki) <= 5.0
+        ):
+            from package.parser.baseParser import SkipPropertyException
+            raise SkipPropertyException("KenbiyaTochi: Placeholder/consultation listing (price<100万 and area<=5㎡).")
 
         item.kenpei = self._parseKenpei(response, specs)
         item.youseki = self._parseYouseki(response, specs)

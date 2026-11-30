@@ -8,7 +8,9 @@ Mechanically enforces:
 3. Principle 6 (2-Stage Release): Denies direct `git push origin production`.
 """
 import json
+import os
 import re
+import subprocess
 import sys
 
 
@@ -21,7 +23,102 @@ def _is_protected_main_tree_path(path: str) -> bool:
     )
 
 
+def _extract_created_branch_name(cmd: str) -> str | None:
+    """Return newly created/renamed branch name if cmd creates or renames a git branch."""
+    git_prefix = r"\bgit\s+(?:-C\s+\S+\s+)*"
+    patterns = (
+        rf"{git_prefix}checkout\s+(?:[^\s;&|]+\s+)*-[bB]\s+([A-Za-z0-9._/-]+)",
+        rf"{git_prefix}switch\s+(?:[^\s;&|]+\s+)*(?:-[cC]|--create|--force-create)\s+([A-Za-z0-9._/-]+)",
+        rf"{git_prefix}worktree\s+add\s+(?:[^\s;&|]+\s+)*-[bB]\s+([A-Za-z0-9._/-]+)",
+        rf"{git_prefix}branch\s+(?:-[mM]|--move)\s+(?:[A-Za-z0-9._/-]+\s+)?([A-Za-z0-9._/-]+)",
+        rf"{git_prefix}branch\s+(?!-)([A-Za-z0-9._/-]+)",
+    )
+    for pat in patterns:
+        m = re.search(pat, cmd)
+        if m:
+            return m.group(1)
+    return None
+
+
+def _check_branch_creation_guard(cmd: str) -> dict | None:
+    branch = _extract_created_branch_name(cmd)
+    if branch and branch not in ("master", "production", "main", "HEAD") and not re.search(r"\d+", branch):
+        return {
+            "decision": "deny",
+            "reason": (
+                f"Principle 4 violation: Creating or renaming branch '{branch}' without a GitHub Issue number "
+                "in the branch name is forbidden (e.g. feat/<issue_num>-<slug>)."
+            ),
+        }
+    return None
+
+
+def _resolve_push_cwd(cmd: str) -> str | None:
+    m = re.search(r"(?:Set-Location|cd)\s+['\"]?([^;'\"\s]+)['\"]?", cmd, re.IGNORECASE)
+    if m and os.path.isdir(m.group(1)):
+        return m.group(1)
+    m2 = re.search(r"\bgit\s+-C\s+['\"]?([^;'\"\s]+)['\"]?", cmd)
+    if m2 and os.path.isdir(m2.group(1)):
+        return m2.group(1)
+    return None
+
+
+def _load_static_audit_module():
+    import importlib.util
+
+    audit_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static_audit_gate.py")
+    spec = importlib.util.spec_from_file_location("static_audit_gate", audit_path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _check_push_cognitive_complexity(cmd: str) -> dict | None:
+    """Shift-left SonarCloud S3776 cognitive complexity check before git push."""
+    cwd = _resolve_push_cwd(cmd) or os.getcwd()
+    try:
+        out = subprocess.check_output(
+            ["git", "diff", "--name-only", "origin/master...HEAD"],
+            cwd=cwd,
+            text=True,
+            timeout=5,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        return None
+    py_files = [
+        os.path.join(cwd, f.strip())
+        for f in out.splitlines()
+        if f.strip().endswith(".py") and "/tests/" not in f.replace("\\", "/")
+    ]
+    if not py_files:
+        return None
+    try:
+        mod = _load_static_audit_module()
+        if mod is None:
+            return None
+        violations: list[str] = []
+        for path in py_files:
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8", errors="ignore") as fh:
+                    violations.extend(mod.audit_cognitive_complexity(fh.read(), filename=path))
+        if violations:
+            return {
+                "decision": "deny",
+                "reason": "SonarCloud S3776 cognitive complexity guard (>15) blocked git push:\n" + "\n".join(violations[:5]),
+            }
+    except Exception:
+        return None
+    return None
+
+
 def _check_issue_pr_and_push_guard(cmd: str) -> dict | None:
+    branch_verdict = _check_branch_creation_guard(cmd)
+    if branch_verdict is not None:
+        return branch_verdict
+
     if re.search(r"\bgh\s+pr\s+create\b", cmd):
         is_release_pr = bool(re.search(r"(?:--base|-B)\s+['\"]?production\b", cmd))
         title_match = re.search(r"(?:--title|-t)\s+['\"]\[#(\d+)\]\s+", cmd)
@@ -32,6 +129,56 @@ def _check_issue_pr_and_push_guard(cmd: str) -> dict | None:
                 "decision": "deny",
                 "reason": "Principle 4 violation: Issue-less, untagged, or mismatched PR creation is forbidden. Prefix --title with '[#<IssueNumber>] ' and include matching 'Closes #<IssueNumber>' in --body.",
             }
+        if not is_release_pr and not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                open_prs = subprocess.check_output(
+                    ["gh", "pr", "list", "--author", "@me", "--state", "open", "--base", "master", "--json", "number", "--jq", "length"],
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                ).strip()
+                if open_prs.isdigit() and int(open_prs) > 0:
+                    return {
+                        "decision": "deny",
+                        "reason": "Single-PR guard: An open PR targeting 'master' already exists. Push additional commits to the existing PR branch instead of creating a new PR.",
+                    }
+            except (subprocess.SubprocessError, OSError):
+                open_prs = ""
+        if not is_release_pr and not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                diff_out = subprocess.check_output(
+                    ["git", "diff", "--name-only", "origin/master...HEAD"],
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                )
+                changed = [line.strip() for line in diff_out.splitlines() if line.strip()]
+                if changed and not any(re.match(r"^docs/[1-7]_", f) for f in changed):
+                    return {
+                        "decision": "deny",
+                        "reason": "Principle 4 (SDD) violation: PR to master must include a 7-domain SSOT specification update (docs/1_... through docs/7_.../*.md).",
+                    }
+                has_src_code = any(f.startswith("src/") and not _is_test_file_path(f) for f in changed)
+                has_unit_test = any(re.match(r"^src/crawler/tests/.*\.py$", f) for f in changed)
+                if has_src_code and not has_unit_test:
+                    return {
+                        "decision": "deny",
+                        "reason": "Principle 4 (TDD) violation: PR modifying src/ must include unit test addition/update under src/crawler/tests/**/*.py.",
+                    }
+            except (subprocess.SubprocessError, OSError):
+                open_prs = ""
+        if not is_release_pr and title_match and not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                issue_body = subprocess.check_output(
+                    ["gh", "issue", "view", title_match.group(1), "--json", "body", "--jq", ".body"],
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                )
+                if not re.search(r"- \[[ xX]\]", issue_body or ""):
+                    return {
+                        "decision": "deny",
+                        "reason": f"Principle 4 violation: Issue #{title_match.group(1)} does not define any Acceptance Criteria checkboxes ('- [ ]' or '- [x]').",
+                    }
+            except (subprocess.SubprocessError, OSError):
+                pass
 
     push_match = re.search(
         r"\bgit\s+(?:-C\s+\S+\s+)?push\s+(?:-[a-zA-Z-]+\s+)*origin\s+(?!--delete\b|-d\b|:)([A-Za-z0-9._/-]+)",
@@ -44,6 +191,46 @@ def _check_issue_pr_and_push_guard(cmd: str) -> dict | None:
                 "decision": "deny",
                 "reason": f"Principle 4 violation: Pushing branch '{branch}' without a GitHub Issue number in the branch name is forbidden.",
             }
+        complexity_verdict = _check_push_cognitive_complexity(cmd)
+        if complexity_verdict:
+            return complexity_verdict
+    return None
+
+
+def _is_test_file_path(path: str) -> bool:
+    norm = path.replace("\\", "/")
+    return bool(re.search(r"/tests/(?:.+/)?test_[^/]+\.py$", norm))
+
+
+def _check_test_tampering(path: str, args: dict) -> dict | None:
+    """Prevent AI agents from weakening or skipping existing tests (Reward Hacking)."""
+    if not _is_test_file_path(path):
+        return None
+    target = str(args.get("Target") or "")
+    replacement = str(args.get("Replacement") or args.get("Content") or "")
+    if not replacement:
+        return None
+
+    skip_pattern = re.compile(r"@pytest\.mark\.skip|pytest\.skip\(|@unittest\.skip")
+    if skip_pattern.search(replacement) and not skip_pattern.search(target):
+        return {
+            "decision": "deny",
+            "reason": "Test tampering guard: Adding skip/skipif to test files is forbidden.",
+        }
+    if re.search(r"^\s*#\s*assert\b", replacement, re.MULTILINE) and re.search(
+        r"^\s*assert\b", target, re.MULTILINE
+    ):
+        return {
+            "decision": "deny",
+            "reason": "Test tampering guard: Commenting out assertions in test files is forbidden.",
+        }
+    if re.search(r"^\s*assert\s+True\b", replacement, re.MULTILINE) and not re.search(
+        r"^\s*assert\s+True\b", target, re.MULTILINE
+    ):
+        return {
+            "decision": "deny",
+            "reason": "Test tampering guard: Replacing assertions with trivial 'assert True' is forbidden.",
+        }
     return None
 
 
@@ -58,6 +245,11 @@ def _evaluate_run_command(cmd: str) -> dict | None:
         return {
             "decision": "deny",
             "reason": "Principle 6 violation: Direct push to 'production' is forbidden. Use a release PR from 'master' to 'production'.",
+        }
+    if re.search(r"gcloud(?:\.cmd)?[\"']?\s+compute\s+instances\s+stop\b.*proxysql", cmd, re.IGNORECASE) and not is_search_cmd:
+        return {
+            "decision": "deny",
+            "reason": "ProxySQL protection: Direct 'gcloud compute instances stop ... proxysql' is forbidden. Stop all DB-connected processes first and verify zero active DB connections before stopping ProxySQL.",
         }
     if re.search(r"gh\s+pr\s+checks\b.*--watch\b", cmd):
         return {
@@ -99,6 +291,9 @@ def evaluate_tool_call(payload: dict) -> dict:
                 "decision": "deny",
                 "reason": "Principle 3 violation: Direct file modification on the main working tree is forbidden. Edit inside '.worktrees/<branch-name>/'.",
             }
+        tamper_verdict = _check_test_tampering(str(raw_path), args)
+        if tamper_verdict is not None:
+            return tamper_verdict
 
     return {"decision": "allow"}
 

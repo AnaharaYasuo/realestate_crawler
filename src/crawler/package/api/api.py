@@ -35,6 +35,7 @@ from package.parser.baseParser import (
     ParserBase,
     ParserFailureException,
     ReadPropertyNameException,
+    ServerBusyException,
     SkipPropertyException,
     check_site_maintenance,
 )
@@ -155,11 +156,25 @@ def _record_fire_and_forget_failure(path: str, url: str, exc: BaseException) -> 
 
 
 def _get_fire_and_forget_wait_timeout() -> float:
-    try:
-        val = float(os.getenv("CRAWLER_FIRE_AND_FORGET_WAIT_TIMEOUT", "7200.0"))
-        return val if val >= 0 else 7200.0
-    except (ValueError, TypeError):
-        return 7200.0
+    from package.utils.kenbiya_config import DEFAULT_FIRE_AND_FORGET_WAIT_TIMEOUT_SEC, env_float  # noqa: PLC0415
+
+    val = env_float("CRAWLER_FIRE_AND_FORGET_WAIT_TIMEOUT", DEFAULT_FIRE_AND_FORGET_WAIT_TIMEOUT_SEC)
+    return val if val >= 0 else DEFAULT_FIRE_AND_FORGET_WAIT_TIMEOUT_SEC
+
+
+_last_fire_and_forget_progress_ts: float = 0.0
+
+
+def _mark_fire_and_forget_progress() -> None:
+    global _last_fire_and_forget_progress_ts
+    _last_fire_and_forget_progress_ts = time.monotonic()
+
+
+def _get_fire_and_forget_drain_timeout() -> float:
+    from package.utils.kenbiya_config import DEFAULT_FIRE_AND_FORGET_DRAIN_TIMEOUT_SEC, env_float  # noqa: PLC0415
+
+    val = env_float("CRAWLER_FIRE_AND_FORGET_DRAIN_TIMEOUT", DEFAULT_FIRE_AND_FORGET_DRAIN_TIMEOUT_SEC)
+    return val if val >= 0 else DEFAULT_FIRE_AND_FORGET_DRAIN_TIMEOUT_SEC
 
 
 def _poll_active_threads(curr: threading.Thread) -> list[Any]:
@@ -222,6 +237,9 @@ def _shutdown_local_worker_executor_nonblocking() -> None:
     _local_worker_executor = None
 
 
+_server_busy_abort_event = threading.Event()
+
+
 def _cancel_unstarted_futures_on_stop(timeout_expired: bool = True) -> None:
     if not (os.path.exists(STOP_FLAG_FILE) or timeout_expired):
         return
@@ -254,33 +272,104 @@ def _touch_active_progress_files() -> None:
         pass
 
 
+def _is_kenbiya_pppoe_rotation_active() -> bool:
+    """Return True if a Kenbiya list or detail PPPoE rotation is currently in progress."""
+    try:
+        from package.parser.kenbiyaParser import KenbiyaParserBase  # noqa: PLC0415
+
+        return (
+            KenbiyaParserBase.get_active_rotation_remaining_seconds("") > 0.0
+            or KenbiyaParserBase.get_active_rotation_remaining_seconds("/re_") > 0.0
+        )
+    except Exception:
+        return False
+
+
+def _is_wait_timeout_exceeded(elapsed: float, idle_elapsed: float, timeout: float, drain_timeout: float) -> bool:
+    if timeout > 0 and elapsed >= timeout:
+        return True
+    if drain_timeout > 0 and idle_elapsed >= drain_timeout:
+        if _is_kenbiya_pppoe_rotation_active():
+            return False
+        logger.warning(
+            "Fire-and-forget drain timeout (%.1fs without progress) reached; proceeding to cancel and clean up remaining background tasks.",
+            drain_timeout,
+        )
+        return True
+    return False
+
+
+def _check_and_log_wait_progress(
+    now: float,
+    start: float,
+    last_log_time: float,
+    curr: threading.Thread,
+    consecutive_idle: int,
+    prev_alive_ids: tuple[int, ...] | None = None,
+) -> tuple[bool, float, int, tuple[int, ...], bool]:
+    elapsed = now - start
+    alive = _poll_active_threads(curr)
+    alive_ids = tuple(sorted(id(t) for t in alive))
+    has_progress = prev_alive_ids is None or alive_ids != prev_alive_ids
+    new_idle = (consecutive_idle + 1) if not alive else 0
+    if new_idle >= 3:
+        return True, last_log_time, new_idle, alive_ids, has_progress
+
+    new_log_time = last_log_time
+    if now - last_log_time >= 15.0 and alive:
+        logger.info("Waiting for %d fire-and-forget background threads to finish (elapsed: %.1fs)...", len(alive), elapsed)
+        new_log_time = now
+    return False, new_log_time, new_idle, alive_ids, has_progress
+
+
+def _is_pppoe_rotation_active() -> bool:
+    """健美家等の共有PPPoEローテーション待機中かどうかを返す（一覧・詳細の両方を対象）"""
+    return _is_kenbiya_pppoe_rotation_active()
+
+
 def _wait_for_active_fire_and_forget_threads(timeout: float | None = None) -> None:
     """ルート main() 終了時に未完了の fire-and-forget スレッドの正常終了を待機"""
     if timeout is None:
         timeout = _get_fire_and_forget_wait_timeout()
 
+    drain_timeout = _get_fire_and_forget_drain_timeout()
     start = time.monotonic()
+    last_progress_time = start
+    prev_tick = start
     curr = threading.current_thread()
     last_log_time = start
     consecutive_idle = 0
+    prev_alive_ids: tuple[int, ...] | None = None
+    prev_progress_ts = _last_fire_and_forget_progress_ts
 
-    while not os.path.exists(STOP_FLAG_FILE):
+    while not os.path.exists(STOP_FLAG_FILE) and not _server_busy_abort_event.is_set():
         now = time.monotonic()
-        if timeout > 0 and (now - start) >= timeout:
+        if _is_pppoe_rotation_active():
+            start += now - prev_tick
+            last_progress_time = now
+        prev_tick = now
+        if _is_wait_timeout_exceeded(now - start, now - last_progress_time, timeout, drain_timeout):
             break
 
-        alive = _poll_active_threads(curr)
-        consecutive_idle = (consecutive_idle + 1) if not alive else 0
-        if consecutive_idle >= 3:
+        is_done, last_log_time, consecutive_idle, prev_alive_ids, has_progress = _check_and_log_wait_progress(
+            now, start, last_log_time, curr, consecutive_idle, prev_alive_ids
+        )
+        curr_progress_ts = _last_fire_and_forget_progress_ts
+        if has_progress or curr_progress_ts != prev_progress_ts:
+            last_progress_time = now
+            prev_progress_ts = curr_progress_ts
+        if is_done:
             break
-
-        if now - last_log_time >= 15.0 and alive:
-            logger.info("Waiting for %d fire-and-forget background threads to finish (elapsed: %.1fs)...", len(alive), now - start)
-            last_log_time = now
 
         time.sleep(0.5)
 
-    timeout_expired = timeout > 0 and (time.monotonic() - start) >= timeout
+    elapsed_final = time.monotonic() - start
+    idle_final = time.monotonic() - last_progress_time
+    timeout_expired = (
+        _server_busy_abort_event.is_set()
+        or (timeout > 0 and elapsed_final >= timeout)
+        or (drain_timeout > 0 and idle_final >= drain_timeout)
+    )
     _cancel_unstarted_futures_on_stop(timeout_expired)
     _check_wait_results(timeout, curr)
 
@@ -416,6 +505,177 @@ def _sync_save_error_html_by_url(
 
 
 TCP_CONNECTOR_LIMIT = 100
+
+
+class DetailFetchCircuitBreaker:
+    """Thread-safe circuit breaker to abort remaining detail fetches on consecutive SkipPropertyException (e.g. HTTP 503)."""
+
+    def __init__(self, threshold: int = 10) -> None:
+        self._threshold = threshold
+        self._lock = threading.Lock()
+        self._consecutive_skips: dict[str, int] = {}
+        self._opened_hosts: set[str] = set()
+
+    def is_open(self, host: str) -> bool:
+        with self._lock:
+            return host in self._opened_hosts
+
+    def record_success(self, host: str) -> None:
+        with self._lock:
+            self._consecutive_skips[host] = 0
+
+    def record_skip(self, host: str) -> bool:
+        """Record a skip (e.g. 503). Returns True if the circuit just opened."""
+        with self._lock:
+            if host in self._opened_hosts:
+                return False
+            count = self._consecutive_skips.get(host, 0) + 1
+            self._consecutive_skips[host] = count
+            if count >= self._threshold:
+                self._opened_hosts.add(host)
+                logging.error(
+                    f"[CIRCUIT_BREAKER_OPEN] {host}: {count} consecutive SkipPropertyException(s) detected; "
+                    "aborting remaining detail fetches."
+                )
+                return True
+            return False
+
+
+_detail_circuit_breaker = DetailFetchCircuitBreaker(
+    threshold=int(os.getenv("DETAIL_CIRCUIT_BREAKER_THRESHOLD", "10"))
+)
+
+
+class CrawlCooldownController:
+    """Thread-safe controller that pauses detail fetches for rest_seconds after work_seconds or 429/503."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._window_start: dict[str, float] = {}
+        self._cooldown_until: dict[str, float] = {}
+        self._pause_executed: set[str] = set()
+        self._resume_executed: set[str] = set()
+        self._cookies: dict[str, str] = {}
+
+    def get_cookie_header(self, host: str) -> str:
+        with self._lock:
+            return self._cookies.get(host, "")
+
+    def set_cookie_header(self, host: str, cookie_header: str) -> None:
+        with self._lock:
+            self._cookies[host] = cookie_header
+
+    def trigger_cooldown(
+        self,
+        host: str,
+        rest_seconds: float,
+        reason: str = "429/503",
+        now: float | None = None,
+    ) -> bool:
+        """Trigger immediate cooldown for host. Returns True if newly triggered."""
+        if rest_seconds <= 0:
+            return False
+        current = time.monotonic() if now is None else now
+        with self._lock:
+            if current < self._cooldown_until.get(host, 0.0):
+                return False
+            self._cooldown_until[host] = current + rest_seconds
+            self._pause_executed.discard(host)
+            self._resume_executed.discard(host)
+            logging.warning(
+                f"[CRAWL_COOLDOWN_TRIGGERED] {host}: {reason} detected; "
+                f"pausing for {rest_seconds:.0f}s."
+            )
+            return True
+
+    def get_wait_seconds(
+        self,
+        host: str,
+        work_seconds: float,
+        rest_seconds: float,
+        now: float | None = None,
+        shared_window_start: float | None = None,
+    ) -> float:
+        if work_seconds <= 0 or rest_seconds <= 0:
+            return 0.0
+        current = time.monotonic() if now is None else now
+        with self._lock:
+            cooldown_end = self._cooldown_until.get(host, 0.0)
+            if current < cooldown_end:
+                return cooldown_end - current
+            if cooldown_end > 0.0 and current >= cooldown_end:
+                # Cooldown finished; reset window
+                self._cooldown_until.pop(host, None)
+                self._pause_executed.discard(host)
+                self._window_start[host] = current
+                return 0.0
+            if shared_window_start and shared_window_start > 0.0:
+                elapsed_since_shared = time.time() - shared_window_start
+                if 0.0 <= elapsed_since_shared < work_seconds:
+                    synced_start = current - elapsed_since_shared
+                    if synced_start > self._window_start.get(host, 0.0):
+                        self._window_start[host] = synced_start
+            start = self._window_start.get(host)
+            if start is None:
+                self._window_start[host] = current
+                return 0.0
+            if current - start >= work_seconds:
+                self._cooldown_until[host] = current + rest_seconds
+                self._pause_executed.discard(host)
+                self._resume_executed.discard(host)
+                logging.info(
+                    f"[CRAWL_COOLDOWN] {host}: {work_seconds:.0f}s work window reached; "
+                    f"pausing for {rest_seconds:.0f}s."
+                )
+                return rest_seconds
+            return 0.0
+
+    def claim_pause_hook(self, host: str) -> bool:
+        with self._lock:
+            if host in self._pause_executed:
+                return False
+            self._pause_executed.add(host)
+            return True
+
+    def claim_resume_hook(self, host: str) -> bool:
+        with self._lock:
+            if host in self._resume_executed:
+                return False
+            self._resume_executed.add(host)
+            return True
+
+    async def wait_if_needed(
+        self,
+        host: str,
+        work_seconds: float,
+        rest_seconds: float,
+        on_pause: Any = None,
+        on_resume: Any = None,
+    ) -> None:
+        was_paused = False
+        while True:
+            shared_start: float | None = None
+            if "kenbiya" in host:
+                try:
+                    from package.parser.kenbiyaParser import KenbiyaParserBase
+
+                    shared_start = KenbiyaParserBase.get_shared_cooldown_window_start()
+                except Exception:
+                    shared_start = None
+            wait_sec = self.get_wait_seconds(
+                host, work_seconds, rest_seconds, shared_window_start=shared_start
+            )
+            if wait_sec <= 0.0:
+                if was_paused and on_resume is not None and self.claim_resume_hook(host):
+                    await asyncio.to_thread(on_resume, host)
+                return
+            was_paused = True
+            if on_pause is not None and self.claim_pause_hook(host):
+                await asyncio.to_thread(on_pause, host)
+            await asyncio.sleep(min(wait_sec, 30.0))
+
+
+_crawl_cooldown_controller = CrawlCooldownController()
 SUMIFU_MANSION_START_ENDPOINT = '/sumifu_mansion_start'
 API_KEY_MANSION_ALL_START = '/api/all/mansion/start'
 API_KEY_TOCHI_ALL_START = '/api/all/tochi/start'
@@ -1020,8 +1280,47 @@ class DynamicSemaphore:
         self._sem.release()
 
 
+class SiteCrawlAbortedException(Exception):
+    """Raised when crawling for a target site is aborted due to unrecoverable 429/503."""
+
+
 class ApiAsyncProcBase(metaclass=ABCMeta):
+    _ABORTED_SITES: ClassVar[set[str]] = set()
+    _ABORTED_SITES_LOCK: ClassVar[threading.Lock] = threading.Lock()
+
+    @classmethod
+    def is_site_aborted(cls, site_key: str) -> bool:
+        if not site_key:
+            return False
+        with cls._ABORTED_SITES_LOCK:
+            return site_key in cls._ABORTED_SITES
+
+    @classmethod
+    def mark_site_aborted(cls, site_key: str, reason: str = "") -> None:
+        if not site_key:
+            return
+        with cls._ABORTED_SITES_LOCK:
+            cls._ABORTED_SITES.add(site_key)
+        logger.error("Aborting crawl for site '%s' due to unrecoverable error: %s", site_key, reason)
+
+    @classmethod
+    def clear_aborted_sites(cls) -> None:
+        with cls._ABORTED_SITES_LOCK:
+            cls._ABORTED_SITES.clear()
+
+    def _resolve_site_abort_key(self) -> str:
+        comp = self._resolve_target_company()
+        if comp:
+            return str(comp).lower()
+        return self.__class__.__name__.lower()
+
+    def _check_site_aborted(self) -> str:
+        site_key = self._resolve_site_abort_key()
+        if self.is_site_aborted(site_key):
+            raise SiteCrawlAbortedException(f"Crawl already aborted for site: {site_key}")
+        return site_key
     def _touch_watchdog_progress(self, item=None):
+        _mark_fire_and_forget_progress()
         try:
             env_comp = os.getenv("CRAWLER_JOB_COMPANY")
             env_type = os.getenv("CRAWLER_JOB_TYPE")
@@ -1495,12 +1794,20 @@ LOG_FAILED_TO_PARSE_MIDDLE_PAGE = "Failed to parse middle page: %s"
 class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
 
     async def _fetch_middle_page_response(self, session, current_url):
+        from package.parser.baseParser import RateLimitedException, ServiceUnavailableException
+
+        site_key = self._check_site_aborted()
         record_thread_activity("middle_page_fetch", current_url=str(current_url), parent_list_url=str(getattr(self, "url", "")))
         self._touch_watchdog_progress()
         try:
             if self._isBsMiddlePage():
                 return await self.parser.getResponseBs(session, current_url, self.parser.getCharset())
             return await self.parser.getResponse(session, current_url, self.parser.getCharset())
+        except (RateLimitedException, ServiceUnavailableException) as abort_exc:
+            self.mark_site_aborted(site_key, str(abort_exc))
+            raise SiteCrawlAbortedException(f"Crawl aborted for site '{site_key}': {abort_exc}") from abort_exc
+        except SiteCrawlAbortedException:
+            raise
         except Exception as e:
             logger.exception("Failed to fetch middle page: %s", current_url)
             await self._save_error_html_by_url(current_url, self.__class__.__name__, f"Middle Page Fetch Failure: {e!s}")
@@ -1557,10 +1864,21 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
             )
             return ""
 
+    def _defer_detail_dispatch_until_list_complete(self) -> bool:
+        """一覧ページの全件巡回完了後に詳細ページ取得を一括投入する2フェーズモードを有効にするか。"""
+        return False
+
     async def _flush_middle_page_chunk(self, chunk_buffer: list[Any], all_results: list[Any]) -> list[Any]:
         if not chunk_buffer:
             return []
         self._touch_watchdog_progress()
+        if self._defer_detail_dispatch_until_list_complete():
+            deferred = getattr(self, "_deferred_detail_items", None)
+            if deferred is None:
+                deferred = []
+                self._deferred_detail_items = deferred
+            deferred.extend(chunk_buffer)
+            return []
         record_thread_activity("middle_page_chunk_flush", current_url=str(getattr(self, "url", "")))
         page_res = await self._callApi(chunk_buffer)
         if isinstance(page_res, list):
@@ -1571,8 +1889,33 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
         gc.collect()
         return []
 
+    async def _flush_deferred_detail_items(self, start_url: str, all_results: list[Any]) -> None:
+        deferred = getattr(self, "_deferred_detail_items", None)
+        if not deferred:
+            return
+        total = len(deferred)
+        logger.info(
+            "[TwoPhaseCrawl] List crawl complete for %s: collected %d items; starting detail dispatch phase.",
+            start_url,
+            total,
+        )
+        self._deferred_detail_items = []
+        chunk_size = 200
+        for idx in range(0, total, chunk_size):
+            chunk = deferred[idx : idx + chunk_size]
+            self._touch_watchdog_progress()
+            record_thread_activity("middle_page_chunk_flush", current_url=str(start_url))
+            page_res = await self._callApi(chunk)
+            if isinstance(page_res, list):
+                all_results.extend(page_res)
+            elif page_res is not None:
+                all_results.append(page_res)
+            del page_res
+            gc.collect()
+
     async def _process_middle_page_stream(self, response, current_url: str, all_results: list[Any]) -> str:
         try:
+            check_site_maintenance(response, site_name=self.__class__.__name__)
             parser_func = self._getParserFunc()
             chunk_buffer = []
             total_streamed_items = 0
@@ -1600,6 +1943,9 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
                 )
 
             return await self._extract_next_page_url(response, current_url)
+        except SkipPropertyException:
+            # サイトメンテナンスやアクセスブロック等のスキップ時はエラーログやエラーHTML保存を行わず上位へ伝播
+            raise
         except Exception as e:
             logger.exception(LOG_FAILED_TO_PARSE_MIDDLE_PAGE, current_url)
             raw_html_content = str(response) if response is not None else None
@@ -1667,6 +2013,20 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
                 return None
             raise
 
+    async def _crawl_start_urls(self, session: aiohttp.ClientSession, primary_url: Any, all_results: list[Any]) -> None:
+        extra_urls = getattr(self, "_extra_start_urls", ()) or ()
+        start_urls = list(primary_url) if isinstance(primary_url, (list, tuple)) else [primary_url]
+        start_urls.extend(extra_urls)
+        for start_url in start_urls:
+            await self._crawl_pages(session, start_url, all_results)
+        if self._defer_detail_dispatch_until_list_complete():
+            label = start_urls[0] if len(start_urls) == 1 else f"{len(start_urls)} areas ({start_urls[0]} ...)"
+            await self._flush_deferred_detail_items(label, all_results)
+
+    def main(self, _url, extra_urls=()):
+        self._extra_start_urls = tuple(extra_urls) if extra_urls else ()
+        return super().main(_url)
+
     async def _crawl_pages(self, session: aiohttp.ClientSession, start_url: str, all_results: list[Any]):
         current_url = start_url
         visited_urls: set[str] = set()
@@ -1720,7 +2080,7 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
             ) as session:
                 self._shared_session = session
                 try:
-                    await self._crawl_pages(session, _url, all_results)
+                    await self._crawl_start_urls(session, _url, all_results)
                     if self._detail_queue is not None:
                         await self._detail_queue.join()
                         for _ in workers:
@@ -1829,7 +2189,7 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
 
         to_fetch = url_list
         if is_detail_dispatch and model_class is not None:
-            ttl_days = int(os.getenv("DIFFERENTIAL_TTL_DAYS", "30"))
+            ttl_days = int(os.getenv("DIFFERENTIAL_TTL_DAYS", "14"))
             force_full = os.getenv("FORCE_FULL_CRAWL", "false").lower() in ("true", "1")
             enabled = os.getenv("ENABLE_DIFFERENTIAL_CRAWL", "true").lower() in ("true", "1")
             to_fetch, _ = await filter_differential_items(
@@ -1898,18 +2258,27 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
 
     async def _run(self, _url):
         """詳細ページURLを受け取り、適切なパーサーでパース・保存を実行"""
+        from package.parser.baseParser import RateLimitedException, ServiceUnavailableException
+
         # Update parser dynamically based on current URL
         try:
             from package.utils.url_router import UrlRouter
             self.parser = UrlRouter.create_parser(_url) or self._generateParser()
         except Exception:
             self.parser = self._generateParser()
+        site_key = self._check_site_aborted()
         _loop = self._getActiveEventLoop()
         _timeout:int = self._generateTimeout()
         _connector = self._generateConnector(_loop)
+        item = None
         async with aiohttp.ClientSession(headers=header, connector=_connector, timeout=_timeout) as session:
             try:
                 item = await self._treatPage(session, self._getTreatPageArg())
+            except (RateLimitedException, ServiceUnavailableException) as abort_exc:
+                self.mark_site_aborted(site_key, str(abort_exc))
+                raise SiteCrawlAbortedException(f"Crawl aborted for site '{site_key}': {abort_exc}") from abort_exc
+            except SiteCrawlAbortedException:
+                raise
             except Exception as e:
                 logging.exception("Error during _treatPage: %s", e)
                 item = None
@@ -1958,11 +2327,9 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
 
     @staticmethod
     def _detect_company_name(item) -> str:
-        model_name = item.__class__.__name__
-        for c in ["mitsui", "sumifu", "tokyu", "nomura", "misawa", "smtrc", "sumai1", "mizuho", "odakyu", "afr", "sekisui", "daiwa", "totate", "athome", "homes", "seibu", "keikyu", "sotetsu", "keisei", "daikyo", "rearie", "heim", "sumirin", "keio"]:
-            if model_name.lower().startswith(c):
-                return c
-        return "unknown"
+        from package.site_registry import SiteRegistry
+
+        return SiteRegistry.detect_company_from_model(item)
 
     SITE_DOWNLOAD_DELAYS: ClassVar[dict[str, float]] = {
         "nomura": 0.5,
@@ -1970,6 +2337,7 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
         "smtrc": 1.0,
         "sumai1": 0.5,
         "odakyu": 0.5,
+        "kenbiya": 2.0,
     }
     _SITE_RATE_LOCK: ClassVar[threading.Lock] = threading.Lock()
     _SITE_NEXT_ALLOWED: ClassVar[dict[str, float]] = {}
@@ -2006,13 +2374,44 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
         if isinstance(exc, (ParserFailureException, ValidationError)):
             logging.warning(f"Parsing/Data failure{suffix} for URL: {self.url}: {exc}")
             return None, False, exc
+        if isinstance(exc, ServerBusyException):
+            logging.warning(f"ServerBusy detected{suffix} ({type(exc).__name__} for URL: {self.url}); aborting remaining detail workers.")
+            _server_busy_abort_event.set()
+            return None, False, None
         if isinstance(exc, SkipPropertyException):
+            host = urlparse(str(self.url)).netloc.lower()
+            cooldown_cfg = self._get_cooldown_config()
+            if cooldown_cfg is not None:
+                _crawl_cooldown_controller.trigger_cooldown(host, cooldown_cfg[1], reason=str(exc))
+            else:
+                _detail_circuit_breaker.record_skip(host)
             logging.info(f"Skipping property{suffix} (ServerBusy/Blocked/Other): {type(exc).__name__} for URL: {self.url}")
             return None, False, None
         return None, False, exc
 
+    def _get_cooldown_config(self) -> tuple[float, float] | None:
+        return None
+
+    def _get_cooldown_hooks(self) -> tuple[Any, Any]:
+        return (None, None)
+
     async def _execute_single_detail_fetch(self):
         """詳細ページ単一回フェッチを実行"""
+        if _server_busy_abort_event.is_set():
+            raise ServerBusyException(f"Aborted due to prior ServerBusyException: {self.url}")
+        host = urlparse(str(self.url)).netloc.lower()
+        if _detail_circuit_breaker.is_open(host):
+            return None
+        cooldown_cfg = self._get_cooldown_config()
+        if cooldown_cfg is not None:
+            on_pause, on_resume = self._get_cooldown_hooks()
+            await _crawl_cooldown_controller.wait_if_needed(
+                host, cooldown_cfg[0], cooldown_cfg[1], on_pause=on_pause, on_resume=on_resume
+            )
+        req_headers = dict(header) if isinstance(header, dict) else {}
+        cookie_hdr = _crawl_cooldown_controller.get_cookie_header(host)
+        if cookie_hdr:
+            req_headers["Cookie"] = cookie_hdr
         item = None
         _connector = self._generateConnector(self._getActiveEventLoop())
         await self.semaphore.acquire()
@@ -2021,7 +2420,7 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
             record_thread_activity("detail_page_fetch", current_url=str(self.url))
             self._touch_watchdog_progress()
             async with aiohttp.ClientSession(
-                headers=header,
+                headers=req_headers,
                 connector=_connector,
                 timeout=self._generateTimeout()
             ) as dtl_session:
@@ -2044,6 +2443,8 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
     async def _fetch_detail_item(self):
         try:
             item = await self._execute_single_detail_fetch()
+            if item is not None:
+                _detail_circuit_breaker.record_success(urlparse(str(self.url)).netloc.lower())
             return item, False, None
         except (LoadPropertyPageException, TimeoutError, ReadPropertyNameException):
             logging.debug("get item retry")
@@ -2102,6 +2503,23 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
             else:
                 raise
 
+    @classmethod
+    def _should_preserve_existing_valid_record(cls, existing_record, new_item) -> tuple[bool, list[str]]:
+        """Protect an already-valid DB property row from being overwritten by a newly broken parse (Issue #1410)."""
+        from django.db import models as dj_models
+        from package.utils.data_validator import PropertyDataValidator
+
+        if not isinstance(existing_record, dj_models.Model):
+            return False, []
+        ptype = PropertyTypeDetector.detect_from_object(new_item)
+        if not ptype or ptype == "unknown":
+            return False, []
+        new_ok, new_reasons = PropertyDataValidator.validate_property(new_item, ptype)
+        if new_ok:
+            return False, []
+        old_ok, _ = PropertyDataValidator.validate_property(existing_record, ptype)
+        return old_ok, new_reasons
+
     async def _save_property_and_price_history(self, item):
         current_time = datetime.datetime.now()
         current_day = datetime.date.today()
@@ -2122,6 +2540,18 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
             return
 
         if existing_record:
+            preserve_old, broken_reasons = self._should_preserve_existing_valid_record(existing_record, item)
+            if preserve_old:
+                item.id = existing_record.id
+                logger.warning(
+                    "[Overwrite Protection] Preserving existing valid DB record for %s; new parse failed validation: %s",
+                    item.pageUrl,
+                    "; ".join(broken_reasons),
+                )
+                self._save_error_html_record(item, broken_reasons)
+                await self._validate_and_tag_property_integrity(item)
+                return
+
             item.id = existing_record.id
             item._state.adding = False
             item.inputDate = existing_record.inputDate or current_day
@@ -2223,11 +2653,14 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
         liability = Decimal(int((monthly_rent * 12.0) / 10000.0 / 0.05)) if monthly_rent else None
         dcf_defaults = await sync_to_async(self._compute_inline_dcf_defaults)(item, property_type)
 
+        from package.utils.data_validator import resolve_canonical_eval_property_type
+
+        eval_ptype = resolve_canonical_eval_property_type(item, property_type)
         eval_record, _ = await sync_to_async(property_eval_cls.objects.update_or_create)(
             property_url=item.pageUrl,
             defaults={
                 "company": company,
-                "property_type": property_type,
+                "property_type": eval_ptype,
                 "property_id": item.id,
                 "first_stage_predicted_price": price_stage1,
                 "is_first_stage_passed": is_passed,
@@ -2514,9 +2947,20 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
         except Exception:
             logger.exception("ML/Image screening error for %s", item.pageUrl)
 
-    async def _handle_saved_property(self, item):
+    async def _save_with_db_recovery(self, item):
         try:
             await self._save_property_and_price_history(item)
+        except OperationalError as db_err:
+            from django.db import connection as dj_connection
+            from package.api.differential import _recover_db_connection
+
+            if not await sync_to_async(_recover_db_connection)(dj_connection, db_err):
+                raise
+            await self._save_property_and_price_history(item)
+
+    async def _handle_saved_property(self, item):
+        try:
+            await self._save_with_db_recovery(item)
             if os.getenv("ENABLE_INLINE_ML_EVALUATION", "false").lower() in ("true", "1"):
                 await self._perform_inline_ml_evaluation(item)
             self._check_crawler_limit()
@@ -2560,6 +3004,8 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
             eval_rec.delisted_at = now_utc
             eval_rec.needs_parser_fix = bool(eval_rec.needs_parser_fix)
             eval_rec.needs_recrawl = False
+            if not eval_rec.needs_parser_fix:
+                eval_rec.heal_status = "healthy"
             eval_rec.save()
             logger.info("[Lifecycle] Marked existing PropertyEvaluation as delisted: %s", self.url)
             return
@@ -2579,16 +3025,26 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
             is_published=False,
             delisted_at=now_utc,
             needs_recrawl=False,
+            heal_status="healthy",
             analysis_status="skipped_by_budget",
         )
         logger.info("[Lifecycle] Created new PropertyEvaluation as delisted: %s (prop_id=%s)", self.url, prop_id)
 
     def _sync_persist_parser_failure(self, err_msg: str):
+        from package.utils.git_version import get_current_git_sha
+
+        cur_sha = get_current_git_sha()
         eval_rec = self._find_existing_evaluation()
         if eval_rec:
             eval_rec.needs_parser_fix = True
             eval_rec.needs_recrawl = True
+            eval_rec.heal_status = "detected"
+            eval_rec.failed_git_sha = cur_sha
             eval_rec.data_quality_issue = str(err_msg)[:500]
+            eval_rec.first_stage_predicted_price = None
+            eval_rec.second_stage_predicted_price = None
+            eval_rec.dcf_theoretical_price = None
+            eval_rec.is_first_stage_passed = False
             # 既存の公開ステータスを維持（既に掲載終了となっているものを誤って復活させない）
             eval_rec.save()
             logger.info("[Lifecycle] Tagged PropertyEvaluation with needs_parser_fix: %s (is_published=%s)", self.url, eval_rec.is_published)
@@ -2609,6 +3065,8 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
             is_published=True,
             needs_parser_fix=True,
             needs_recrawl=True,
+            heal_status="detected",
+            failed_git_sha=cur_sha,
             data_quality_issue=str(err_msg)[:500],
             analysis_status="skipped_by_budget",
         )

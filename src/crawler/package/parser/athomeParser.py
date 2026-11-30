@@ -39,6 +39,8 @@ _ATHOME_MAGUCHI_IN_SETSUDOU_RE = (
 _ATHOME_ROAD_TYPE_RE = r'(公道|私道)'
 _ATHOME_ROAD_STRUCT_RE = r'(角地|二方|三方|四方|敷延|袋小路|中間地|両面道路)'
 PATH_BUY_OTHER = "/buy_other/"
+PATH_TOCHI = "/tochi/"
+PATH_BLDG = "/bldg/"
 _ATHOME_CHALLENGE_MARKERS = ("認証にご協力ください", "認証中", "Click to verify", "パズル認証", "Just a moment...")
 _ATHOME_PLAYWRIGHT_ARGS = [
     '--disable-blink-features=AutomationControlled',
@@ -103,10 +105,10 @@ class AthomeParser(ParserBase):
 
     @staticmethod
     def _extract_walk_minutes(text: str):
-        m_m = re.search(r"(?:徒歩|停歩|歩)\s*(\d{1,6})\s*[ｍm]", text)
+        m_m = re.search(r"(?:徒歩|停歩|歩)\s*(\d{1,6})\s*(?:[～~〜\-ー－]\s*\d{1,6}\s*)?[ｍm]", text)
         if m_m:
             return (int(m_m.group(1)) + 79) // 80
-        m_w = re.search(r"(?:徒歩|停歩|歩)\s*(\d{1,3})\s*分", text)
+        m_w = re.search(r"(?:徒歩|停歩|歩)\s*(\d{1,3})\s*(?:[～~〜\-ー－]\s*\d{1,3}\s*)?分", text)
         return int(m_w.group(1)) if m_w else None
 
     @classmethod
@@ -120,7 +122,10 @@ class AthomeParser(ParserBase):
 
     @classmethod
     def _apply_bus_minutes_to_item(cls, item, line: str, idx: int) -> None:
-        m_bus = re.search(r"(?:【?バス(?:乗車)?】?|バス\s*利用可\s*バス)\s*(\d{1,3})\s*分", line)
+        m_bus = re.search(
+            r"バス(?:乗車)?】?\s*(\d{1,3})(?:\s*[～~〜\-ー－]\s*\d{1,3})?\s*分",
+            line,
+        )
         if m_bus:
             b_val = int(m_bus.group(1))
             if getattr(item, f"busWalkMinute{idx}", None) in (None, 0):
@@ -957,7 +962,6 @@ class AthomeMansionParser(AthomeParser, MansionParserBase):
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         page_url = getattr(item, "pageUrl", "")
-        self._check_buy_other_land_area(page_url, response)
 
         item = super()._parsePropertyDetailPage(item, response)
         specs = self._get_specs_table(response)
@@ -985,6 +989,8 @@ class AthomeMansionParser(AthomeParser, MansionParserBase):
         self._ensure_mansion_located_floor(item, response, page_url, specs=specs)
         if not item.senyuMenseki or float(item.senyuMenseki) <= 5.0:
             raise SkipPropertyException(f"Athome mansion invalid senyuMenseki ({item.senyuMenseki}) skipped: {page_url}")
+        if getattr(item, "price", None) is not None and 0 < float(item.price) < 1_000_000:
+            raise SkipPropertyException(f"Athome mansion anomalous low price ({item.price}) skipped: {page_url}")
         item.saikou = specs.get("主要採光面", "")
         item.soukosuStr = specs.get("総戸数", "")
         item.soukosu = converter.parse_number(item.soukosuStr)
@@ -1058,8 +1064,10 @@ class AthomeKodateParser(AthomeParser, KodateParserBase):
         name = self._parsePropertyName(response)
         specs_pre = self._get_specs_table(response)
         shumoku = str(specs_pre.get("物件種目", "") or specs_pre.get("種別", ""))
+        switched = bool(getattr(item, "_switched_from_property_type", None))
+        non_kodate_paths = (PATH_BLDG, "/mansion/", PATH_TOCHI) if switched else (PATH_BUY_OTHER, PATH_TOUSHI, PATH_BLDG, "/mansion/", PATH_TOCHI)
         if (
-            any(kw in page_url for kw in (PATH_BUY_OTHER, PATH_TOUSHI, "/bldg/", "/mansion/", "/tochi/"))
+            any(kw in page_url for kw in non_kodate_paths)
             or any(kw in name for kw in ("一棟売アパート", "一棟売マンション"))
             or "マンション" in shumoku
             or "売地" in shumoku
@@ -1275,11 +1283,6 @@ class AthomeInvestmentApartmentParser(AthomeParser, InvestmentParserBase):
         item.annualRent = converter.parse_price(rent_str)
         item.monthlyRent = int(item.annualRent / 12) if item.annualRent else 0
         self._athome_derive_rent_from_yield(item)
-        if not item.grossYield or not item.annualRent:
-            raise SkipPropertyException(
-                f"Athome investment listing missing yield/rent: "
-                f"{(getattr(item, 'propertyName', '') or '')[:60]}"
-            )
         item.genkyo = self._parseCurrentStatus(response, specs)
         item.currentStatus = item.genkyo
         item.kouzou = (

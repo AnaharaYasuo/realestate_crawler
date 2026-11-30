@@ -24,40 +24,40 @@ while True:
         break
     _cur = _parent
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import requests
 
 try:
     from asgiref.sync import async_to_sync
 except ImportError:
-    async_to_sync = None
+    async_to_sync = None  # type: ignore[assignment]
 
 try:
     from google.cloud import compute_v1
 except ImportError:
-    compute_v1 = None
+    compute_v1 = None  # type: ignore[assignment]
 
 try:
     from google.cloud import run_v2
 except ImportError:
-    run_v2 = None
+    run_v2 = None  # type: ignore[assignment]
 
 try:
     from google.cloud import monitoring_v3
 except ImportError:
-    monitoring_v3 = None
+    monitoring_v3 = None  # type: ignore[assignment]
 
 try:
     import google.auth
     import google.auth.transport.requests
 except ImportError:
-    google = None
+    google = None  # type: ignore[assignment]
 
 try:
     from package.utils.slack import send_slack_message
 except ImportError:
-    send_slack_message = None
+    send_slack_message = None  # type: ignore[assignment]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -75,12 +75,19 @@ DEFAULT_TRAFFIC_THRESHOLD_BYTES: int = 1_048_576
 # 最大連続稼働時間 (8時間: ハング時のゾンビ課金保護上限)
 DEFAULT_MAX_UPTIME_SEC: float = 28_800.0
 
-# ジョブ別の実効タイムアウト + 猶予 (crawler: 10800+600, ml: 7200+600, migrate: 600+300)
+# ジョブ別の実効タイムアウト + 猶予 (crawler: 14400+600, ml: 10800+600, migrate: 600+300)
 JOB_HUNG_THRESHOLD_MAP: dict[str, float] = {
     "realestate-crawler-pipeline": 15000.0,
-    "realestate-ml-pipeline": 7800.0,
+    "realestate-ml-pipeline": 11400.0,
     "realestate-migrate": 900.0,
 }
+
+RECOMMENDATION_HEARTBEAT_GCS_KEY: str = "monitoring/recommendation_last_success.json"
+ML_PIPELINE_STATUS_GCS_KEY: str = "monitoring/ml_pipeline_last_status.json"
+RECOMMENDATION_MISSING_ALERT_GCS_KEY: str = "monitoring/recommendation_missing_alerted_date.json"
+RECOMMENDATION_DEADLINE_HOUR_JST: int = 8
+RECOMMENDATION_DEADLINE_MINUTE_JST: int = 30
+DEFAULT_GCS_BUCKET: str = "realestate-images-sumifu-prod"
 
 
 def get_job_hung_threshold(job_name: str, fallback_threshold: float = DEFAULT_HUNG_THRESHOLD_SEC) -> float:
@@ -283,8 +290,8 @@ def _parse_timestamp_to_seconds_ago(timestamp_str: str | None) -> float | None:
         ts = str(timestamp_str).replace("Z", "+00:00")
         dt = datetime.fromisoformat(ts)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        now = datetime.now(timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
+        now = datetime.now(UTC)
         return max(0.0, (now - dt).total_seconds())
     except Exception as e:  # noqa: BLE001
         logger.debug(f"Failed to parse timestamp '{timestamp_str}': {e}")
@@ -358,6 +365,24 @@ def _get_mig_uptime_seconds(
     return None
 
 
+def _is_completed_condition(cond: object) -> bool:
+    """Cloud Run v1/v2 の Condition オブジェクトまたは辞書が完了状態か判定する。"""
+    if isinstance(cond, dict):
+        cond_type = cond.get("type") or cond.get("type_")
+        state_val = str(cond.get("state", "")).upper()
+        status_val = str(cond.get("status", "")).upper()
+    else:
+        cond_type = getattr(cond, "type_", None) or getattr(cond, "type", None)
+        state_val = str(getattr(cond, "state", "")).upper()
+        status_val = str(getattr(cond, "status", "")).upper()
+
+    if cond_type != "Completed":
+        return False
+    if "CONDITION_SUCCEEDED" in state_val or "CONDITION_FAILED" in state_val:
+        return True
+    return "TRUE" in status_val or "FALSE" in status_val
+
+
 def _get_active_cloud_run_executions(
     project_id: str,
     region: str,
@@ -408,11 +433,9 @@ def _get_active_cloud_run_executions(
                         if not completion_time:
                             conditions = getattr(ex, "conditions", []) or []
                             for cond in conditions:
-                                if getattr(cond, "type_", None) == "Completed" or getattr(cond, "type", None) == "Completed":
-                                    status_val = str(getattr(cond, "status", ""))
-                                    if "TRUE" in status_val.upper() or "FALSE" in status_val.upper():
-                                        completion_time = True
-                                        break
+                                if _is_completed_condition(cond):
+                                    completion_time = True
+                                    break
                         cancelled = getattr(ex, "cancelled", False)
                         if not completion_time and not cancelled:
                             create_time = getattr(ex, "create_time", None)
@@ -560,7 +583,7 @@ def _get_active_cloud_run_executions(
                     is_completed = bool(ex.get("completionTime"))
                     if not is_completed:
                         for cond in ex.get("conditions", []):
-                            if cond.get("type") == "Completed" and cond.get("status") in ("True", "False"):
+                            if _is_completed_condition(cond):
                                 is_completed = True
                                 break
                     is_cancelled = bool(ex.get("cancelled"))
@@ -746,7 +769,7 @@ def _get_instance_network_received_bytes(
     window_sec: float = DEFAULT_TRAFFIC_WINDOW_SEC,
 ) -> tuple[int | None, str]:
     """Retrieve total received bytes count for a GCE instance over the past window_sec via Cloud Monitoring."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     start_time = now.timestamp() - window_sec
     last_err = ""
 
@@ -793,7 +816,7 @@ def _get_instance_network_received_bytes(
     try:
         url = f"https://monitoring.googleapis.com/v3/projects/{project_id}/timeSeries"
         end_rfc = now.isoformat()
-        start_rfc = datetime.fromtimestamp(start_time, tz=timezone.utc).isoformat()
+        start_rfc = datetime.fromtimestamp(start_time, tz=UTC).isoformat()
         params = {
             "filter": (
                 'metric.type = "compute.googleapis.com/instance/network/received_bytes_count" '
@@ -855,6 +878,7 @@ def check_and_stop_proxysql_instance(
     max_uptime_sec: float = DEFAULT_MAX_UPTIME_SEC,
     traffic_threshold_bytes: int = DEFAULT_TRAFFIC_THRESHOLD_BYTES,
     traffic_window_sec: float = DEFAULT_TRAFFIC_WINDOW_SEC,
+    skip_traffic_check: bool = False,
     dry_run: bool = False,
 ) -> ResourceInspectionResult:
     """
@@ -1053,51 +1077,57 @@ def check_and_stop_proxysql_instance(
             details=stop_err or ("; ".join(cancel_errors)),
         )
 
-    # 3. No active Cloud Run jobs: Check active network traffic before stopping
-    traffic_bytes, traffic_err = _get_instance_network_received_bytes(
-        project_id, zone, instance_name, window_sec=traffic_window_sec
-    )
-    if traffic_bytes is None:
-        logger.warning(
-            f"Could not determine traffic for ProxySQL instance '{instance_name}': {traffic_err}. "
-            "Deferring stop to prevent terminating active instance."
+    # 3. No active Cloud Run jobs: Check active network traffic before stopping (unless explicitly skipped after local prod teardown)
+    if not skip_traffic_check:
+        traffic_bytes, traffic_err = _get_instance_network_received_bytes(
+            project_id, zone, instance_name, window_sec=traffic_window_sec
         )
-        return ResourceInspectionResult(
-            was_leaked=False,
-            forced_stop=False,
-            leaked_size=1,
-            skipped_reason="traffic_unknown",
-            details=traffic_err,
-        )
+        if traffic_bytes is None:
+            logger.warning(
+                f"Could not determine traffic for ProxySQL instance '{instance_name}': {traffic_err}. "
+                "Deferring stop to prevent terminating active instance."
+            )
+            return ResourceInspectionResult(
+                was_leaked=False,
+                forced_stop=False,
+                leaked_size=1,
+                skipped_reason="traffic_unknown",
+                details=traffic_err,
+            )
 
-    if traffic_bytes >= traffic_threshold_bytes:
-        traffic_mb = traffic_bytes / (1024 * 1024)
-        info_msg = (
-            f":information_source: *【Safety-Net】アクティブな外部クエリ通信を検知したためProxySQLの起動を継続しました*\n"
+        if traffic_bytes >= traffic_threshold_bytes:
+            traffic_mb = traffic_bytes / (1024 * 1024)
+            info_msg = (
+                f":information_source: *【Safety-Net】アクティブな外部クエリ通信を検知したためProxySQLの起動を継続しました*\n"
+                f"・プロジェクト: `{project_id}`\n"
+                f"・ProxySQL: `{instance_name}` (RUNNING)\n"
+                f"・直近{int(traffic_window_sec/60)}分間受信量: {traffic_mb:.2f} MB (閾値: {traffic_threshold_bytes/(1024*1024):.1f} MB)"
+            )
+            logger.info(info_msg)
+            send_slack_info(info_msg)
+            return ResourceInspectionResult(
+                was_leaked=False,
+                forced_stop=False,
+                leaked_size=1,
+                skipped_reason="active_traffic",
+            )
+
+    # 4. No active jobs and traffic below threshold (or local prod teardown requested stop)
+    if skip_traffic_check:
+        logger.info(
+            f"Stopping ProxySQL instance '{instance_name}' after local production job teardown (no active Cloud Run jobs)."
+        )
+    else:
+        warning_msg = (
+            f":warning: *【ゾンビ課金アラート】ProxySQL停止漏れ検知*\n"
             f"・プロジェクト: `{project_id}`\n"
-            f"・ProxySQL: `{instance_name}` (RUNNING)\n"
-            f"・直近{int(traffic_window_sec/60)}分間受信量: {traffic_mb:.2f} MB (閾値: {traffic_threshold_bytes/(1024*1024):.1f} MB)"
+            f"・ゾーン: `{zone}`\n"
+            f"・インスタンス名: `{instance_name}`\n"
+            f"・検知時状態: `{status}`\n"
+            f"・処置: {'[DRY-RUN] 停止スキップ' if dry_run else '自動強制停止を実行しました。'}"
         )
-        logger.info(info_msg)
-        send_slack_info(info_msg)
-        return ResourceInspectionResult(
-            was_leaked=False,
-            forced_stop=False,
-            leaked_size=1,
-            skipped_reason="active_traffic",
-        )
-
-    # 4. No active jobs and traffic below threshold (orphaned ProxySQL instance)
-    warning_msg = (
-        f":warning: *【ゾンビ課金アラート】ProxySQL停止漏れ検知*\n"
-        f"・プロジェクト: `{project_id}`\n"
-        f"・ゾーン: `{zone}`\n"
-        f"・インスタンス名: `{instance_name}`\n"
-        f"・検知時状態: `{status}`\n"
-        f"・処置: {'[DRY-RUN] 停止スキップ' if dry_run else '自動強制停止を実行しました。'}"
-    )
-    logger.warning(warning_msg)
-    send_slack_alert(warning_msg)
+        logger.warning(warning_msg)
+        send_slack_alert(warning_msg)
 
     if dry_run:
         return ResourceInspectionResult(
@@ -1137,6 +1167,7 @@ def check_and_stop_proxysql_mig(
     timeout_threshold_sec: float = DEFAULT_HUNG_THRESHOLD_SEC,
     dry_run: bool = False,
     fallback_to_instance: bool = False,
+    skip_traffic_check: bool = False,
 ) -> ResourceInspectionResult:
     """
     Checks if ProxySQL MIG target_size > 0.
@@ -1166,6 +1197,7 @@ def check_and_stop_proxysql_mig(
                 job_prefixes=job_prefixes,
                 grace_period_sec=grace_period_sec,
                 timeout_threshold_sec=timeout_threshold_sec,
+                skip_traffic_check=skip_traffic_check,
                 dry_run=dry_run,
             )
 
@@ -1381,6 +1413,123 @@ def check_and_stop_proxysql_mig(
     )
 
 
+def _read_gcs_json(blob_key: str, bucket_name: str | None = None) -> dict | None:
+    """GCS から JSON メタデータ（配信ハートビート等）を安全に読み込む (Issue #1849)"""
+    try:
+        import json
+
+        from google.cloud import storage
+
+        bucket_id = bucket_name or os.environ.get("STORAGE_BUCKET") or DEFAULT_GCS_BUCKET
+        client = storage.Client()
+        blob = client.bucket(bucket_id).blob(blob_key)
+        if not blob.exists():
+            return None
+        raw = blob.download_as_text(encoding="utf-8")
+        data = json.loads(raw) if raw else None
+        return data if isinstance(data, dict) else None
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Failed to read GCS JSON %s: %s", blob_key, e)
+        return None
+
+
+def _write_gcs_json(blob_key: str, payload: dict, bucket_name: str | None = None) -> bool:
+    """GCS へ JSON メタデータを安全に書き込む (Issue #1849)"""
+    try:
+        import json
+
+        from google.cloud import storage
+
+        bucket_id = bucket_name or os.environ.get("STORAGE_BUCKET") or DEFAULT_GCS_BUCKET
+        client = storage.Client()
+        blob = client.bucket(bucket_id).blob(blob_key)
+        blob.upload_from_string(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            content_type="application/json",
+        )
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Failed to write GCS JSON %s: %s", blob_key, e)
+        return False
+
+
+def check_daily_recommendation_delivery(
+    active_ml_jobs: list[CloudRunExecutionInfo],
+    *,
+    now_jst: datetime | None = None,
+    bucket_name: str | None = None,
+    dry_run: bool = False,
+) -> bool:
+    """当日 JST の割安物件通知が未配信である事をプロセス外から検知し Slack アラートを発報する (Issue #1849)"""
+    from datetime import timedelta, timezone
+
+    jst_tz = timezone(timedelta(hours=9))
+    current_jst = now_jst or datetime.now(jst_tz)
+    today_jst = current_jst.date().isoformat()
+
+    rec_hb = _read_gcs_json(RECOMMENDATION_HEARTBEAT_GCS_KEY, bucket_name=bucket_name)
+    if (
+        isinstance(rec_hb, dict)
+        and rec_hb.get("completed_date_jst") == today_jst
+        and rec_hb.get("status") == "ok"
+    ):
+        return False
+
+    if active_ml_jobs:
+        return False
+
+    ml_status = _read_gcs_json(ML_PIPELINE_STATUS_GCS_KEY, bucket_name=bucket_name)
+    ml_failed_today = (
+        isinstance(ml_status, dict)
+        and ml_status.get("date_jst") == today_jst
+        and ml_status.get("status") == "failed"
+    )
+    past_deadline = (current_jst.hour, current_jst.minute) >= (
+        RECOMMENDATION_DEADLINE_HOUR_JST,
+        RECOMMENDATION_DEADLINE_MINUTE_JST,
+    )
+    if not past_deadline and not ml_failed_today:
+        return False
+
+    alerted = _read_gcs_json(RECOMMENDATION_MISSING_ALERT_GCS_KEY, bucket_name=bucket_name)
+    if isinstance(alerted, dict) and alerted.get("alerted_date_jst") == today_jst:
+        return False
+
+    last_ok_date = rec_hb.get("completed_date_jst") if isinstance(rec_hb, dict) else "未記録"
+    failed_steps = (
+        ml_status.get("failed_steps", []) if isinstance(ml_status, dict) else []
+    )
+    reason_detail = (
+        "; ".join(str(s) for s in failed_steps[:3])
+        if failed_steps
+        else "MLパイプライン未完了またはコンテナ異常終了（OOM/タイムアウト等）の疑い"
+    )
+    msg = (
+        f"🚨 *【割安物件通知 未配信検知 (Safety-Net Watchdog)】*\n"
+        f"• *対象日 (JST)*: {today_jst}\n"
+        f"• *最終正常配信日*: {last_ok_date}\n"
+        f"• *推定原因*: {reason_detail}\n"
+        f"※ 日次 Auto-Heal 同期（`sync-auto-heal-issues.yml`）の修復キュー対象にも自動登録されます。"
+    )
+    if dry_run:
+        logger.info("[DRY-RUN] Would alert missing daily recommendation: %s", msg)
+        return True
+
+    send_slack_alert(msg)
+    dev_ch = os.environ.get("SLACK_DEV_CHANNEL", "dev-agent")
+    send_slack_alert(msg, channel=dev_ch)
+    _write_gcs_json(
+        RECOMMENDATION_MISSING_ALERT_GCS_KEY,
+        {
+            "alerted_date_jst": today_jst,
+            "alerted_at_utc": datetime.now(UTC).isoformat(),
+            "reason": reason_detail,
+        },
+        bucket_name=bucket_name,
+    )
+    return True
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Ensure GCP on-demand resources are safely stopped."
@@ -1430,6 +1579,11 @@ def main() -> int:
         help="ProxySQL Compute Engine Instance Zone",
     )
     parser.add_argument(
+        "--skip-traffic-check",
+        action="store_true",
+        help="Skip 10-minute network traffic check when stopping after local production job teardown (still enforces active Cloud Run job guard)",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Check only without resizing",
@@ -1448,6 +1602,7 @@ def main() -> int:
             job_prefixes=prefixes,
             grace_period_sec=args.grace_period_sec,
             timeout_threshold_sec=args.timeout_threshold_sec,
+            skip_traffic_check=args.skip_traffic_check,
             dry_run=args.dry_run,
         )
     else:
@@ -1460,7 +1615,22 @@ def main() -> int:
             timeout_threshold_sec=args.timeout_threshold_sec,
             dry_run=args.dry_run,
             fallback_to_instance=True,
+            skip_traffic_check=args.skip_traffic_check,
         )
+
+    # 当日 JST の割安物件通知未配信 Watchdog (Issue #1849)
+    try:
+        active_ml_jobs, _ = _get_active_cloud_run_executions(
+            project_id=args.project_id,
+            region=args.region,
+            job_prefixes=("realestate-ml-pipeline",),
+        )
+        check_daily_recommendation_delivery(
+            active_ml_jobs=active_ml_jobs,
+            dry_run=args.dry_run,
+        )
+    except Exception as wd_err:  # noqa: BLE001
+        logger.warning("Recommendation delivery watchdog skipped due to error: %s", wd_err)
 
     if result.was_leaked:
         if result.forced_stop:

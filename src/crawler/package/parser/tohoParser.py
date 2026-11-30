@@ -17,14 +17,36 @@ from package.models.mid_brokers import TohoMansion, TohoKodate, TohoTochi
 
 logger = logging.getLogger(__name__)
 
-def check_toho_listing_ended(response: BeautifulSoup, page_url: str = ""):
+def _is_unspecified_toho_price(price_str: str) -> bool:
+    return price_str.startswith(("----", "-万円")) or price_str in ("-", "--", "---")
+
+
+def _check_toho_specs_price_withdrawn(response: BeautifulSoup, page_url: str = "") -> None:
+    for dl in response.find_all("dl"):
+        for dt, dd in zip(dl.find_all("dt"), dl.find_all("dd")):
+            if dt.get_text(strip=True) in ("価格", "販売価格", "物件価格"):
+                dd_val = dd.get_text(strip=True)
+                if _is_unspecified_toho_price(dd_val):
+                    raise ListingEndedException(f"Toho listing ended (unspecified/withdrawn price '{dd_val}'): {page_url}")
+
+
+def _check_toho_heading_price_withdrawn(response: BeautifulSoup, page_url: str = "") -> None:
+    for heading_price in response.find_all(class_=re.compile(r"headingPrice|c-property__price", re.I)):
+        hp_text = heading_price.get_text(strip=True)
+        if _is_unspecified_toho_price(hp_text):
+            raise ListingEndedException(f"Toho listing ended (heading price '{hp_text}'): {page_url}")
+
+
+def check_toho_listing_ended(response: BeautifulSoup, page_url: str = "") -> None:
     if page_url and "/estate_list_seyaku/" in page_url:
         raise ListingEndedException(f"Toho seyaku (contracted) URL: {page_url}")
     title_text = response.title.get_text() if response.title else ""
     body_text = response.body.get_text() if response.body else ""
     all_text = f"{title_text} {body_text}"
-    if any(msg in all_text for msg in ["成約済", "お探しの物件は見つかりませんでした", "掲載を終了"]):
+    if any(msg in all_text for msg in ("成約済", "お探しの物件は見つかりませんでした", "掲載を終了")):
         raise ListingEndedException(f"Toho listing ended: {page_url}")
+    _check_toho_specs_price_withdrawn(response, page_url)
+    _check_toho_heading_price_withdrawn(response, page_url)
 
 
 class TohoBaseParser(ParserBase):
@@ -67,6 +89,14 @@ class TohoBaseParser(ParserBase):
         async for item in self.parsePropertyListPage(response):
             yield item
 
+    @staticmethod
+    def _extract_table_specs(response: BeautifulSoup, specs: dict[str, str]) -> None:
+        for tr in response.find_all("tr"):
+            for th, td in zip(tr.find_all("th"), tr.find_all("td")):
+                key = th.get_text(strip=True)
+                if key and key not in specs:
+                    specs[key] = td.get_text(" ", strip=True)
+
     def _get_specs(self, response: BeautifulSoup) -> dict[str, str]:
         cached = getattr(response, "_cached_specs", None)
         if cached is not None:
@@ -74,13 +104,18 @@ class TohoBaseParser(ParserBase):
 
         specs = {}
         for dl in response.find_all("dl"):
-            dt = dl.find("dt")
-            dd = dl.find("dd")
-            if dt and dd:
-                key = dt.get_text(strip=True)
-                val = dd.get_text(" ", strip=True)
-                specs[key] = val
+            for dt, dd in zip(dl.find_all("dt"), dl.find_all("dd")):
+                specs[dt.get_text(strip=True)] = dd.get_text(" ", strip=True)
 
+        for row in response.select("div.tab_std"):
+            t = row.select_one("div.hyo_t")
+            txt = row.select_one("div.hyo_txt")
+            if t and txt:
+                key = t.get_text(strip=True)
+                if key and key not in specs:
+                    specs[key] = txt.get_text(" ", strip=True)
+
+        self._extract_table_specs(response, specs)
         response._cached_specs = specs
         return specs
 
@@ -88,7 +123,9 @@ class TohoBaseParser(ParserBase):
         h1 = response.find("h1")
         if h1:
             raw_h1 = h1.get_text(" ", strip=True)
-            cleaned_h1 = re.sub(r"^(?:お気に入りに追加\s*)+", "", raw_h1).strip()
+            cleaned_h1 = raw_h1.strip()
+            while cleaned_h1.startswith("お気に入りに追加"):
+                cleaned_h1 = cleaned_h1[len("お気に入りに追加"):].strip()
             if cleaned_h1:
                 return cleaned_h1
         if response.title:
@@ -123,11 +160,35 @@ class TohoBaseParser(ParserBase):
 
     def _parseKenpei(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
-        return specs.get("建ぺい率", "") or specs.get("建蔽率", "")
+        val = specs.get("建ぺい率", "") or specs.get("建蔽率", "")
+        if not val:
+            combined = (
+                specs.get("建ぺい率/容積率", "")
+                or specs.get("建ぺい率／容積率", "")
+                or specs.get("建蔽率/容積率", "")
+                or specs.get("建蔽率／容積率", "")
+            )
+            if combined:
+                parts = re.split(r"[/／]", combined)
+                if parts:
+                    val = parts[0].strip()
+        return val
 
     def _parseYouseki(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
-        return specs.get("容積率", "")
+        val = specs.get("容積率", "")
+        if not val:
+            combined = (
+                specs.get("建ぺい率/容積率", "")
+                or specs.get("建ぺい率／容積率", "")
+                or specs.get("建蔽率/容積率", "")
+                or specs.get("建蔽率／容積率", "")
+            )
+            if combined:
+                parts = re.split(r"[/／]", combined)
+                if len(parts) >= 2:
+                    val = parts[1].strip()
+        return val
 
     def _parseRights(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
@@ -185,7 +246,7 @@ class TohoMansionParser(TohoBaseParser, MansionParserBase):
 
     def _parseFloor(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
-        raw = specs.get("所在階", "") or specs.get(SPEC_KEY_STRUCTURE_FLOORS, "")
+        raw = specs.get("所在階数", "") or specs.get("所在階", "") or specs.get(SPEC_KEY_STRUCTURE_FLOORS, "")
         if "階" in raw:
             idx = raw.find("階")
             start = idx

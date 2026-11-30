@@ -2,8 +2,7 @@ import json
 import logging
 import os
 import sys
-from datetime import datetime, timedelta
-from datetime import timezone as dt_timezone
+from datetime import UTC, datetime, timedelta
 
 # Django初期化設定
 sys.path.append(
@@ -17,68 +16,13 @@ realestateSettings.configure()
 import asyncio
 
 from django.utils import timezone
-from package.models.athome import (
-    AthomeInvestmentApartment,
-    AthomeKodate,
-    AthomeMansion,
-    AthomeTochi,
-)
 from package.models.evaluation import PropertyEvaluation
-from package.models.homes import (
-    HomesInvestmentApartment,
-    HomesKodate,
-    HomesMansion,
-    HomesTochi,
-)
-from package.models.misawa import (
-    MisawaInvestmentApartment,
-    MisawaInvestmentKodate,
-    MisawaKodate,
-    MisawaMansion,
-    MisawaTochi,
-)
-from package.models.mitsui import (
-    MitsuiInvestmentApartment,
-    MitsuiInvestmentKodate,
-    MitsuiKodate,
-    MitsuiMansion,
-    MitsuiTochi,
-)
-from package.models.nomura import (
-    NomuraInvestmentApartment,
-    NomuraInvestmentKodate,
-    NomuraKodate,
-    NomuraMansion,
-    NomuraTochi,
-)
-from package.models.odakyu import (
-    OdakyuInvestment,
-    OdakyuKodate,
-    OdakyuMansion,
-    OdakyuTochi,
-)
-from package.models.smtrc import (
-    SmtrcInvestment,
-    SmtrcKodate,
-    SmtrcMansion,
-    SmtrcTochi,
-)
-from package.models.sumifu import (
-    SumifuInvestmentApartment,
-    SumifuInvestmentKodate,
-    SumifuKodate,
-    SumifuMansion,
-    SumifuTochi,
-)
-from package.models.tokyu import (
-    TokyuInvestmentApartment,
-    TokyuInvestmentKodate,
-    TokyuKodate,
-    TokyuMansion,
-    TokyuTochi,
-)
+from package.site_registry import SiteRegistry
 from package.utils.data_validator import PropertyDataValidator
+from package.utils.open_data_cache_sync import should_sync_storage_cache
 from package.utils.slack import send_dev_report
+from package.utils.storage import get_storage_manager
+from package.utils.url_matcher import UrlMatcher
 
 try:
     from google import genai
@@ -92,62 +36,26 @@ try:
 except ImportError:
     httpx = None
 
-MODEL_MAP = {
-    ("mitsui", "mansion"): MitsuiMansion,
-    ("mitsui", "kodate"): MitsuiKodate,
-    ("mitsui", "tochi"): MitsuiTochi,
-    ("mitsui", "investment_kodate"): MitsuiInvestmentKodate,
-    ("mitsui", "investmentkodate"): MitsuiInvestmentKodate,
-    ("mitsui", "apartment"): MitsuiInvestmentApartment,
-    ("mitsui", "investmentapartment"): MitsuiInvestmentApartment,
-    ("sumifu", "mansion"): SumifuMansion,
-    ("sumifu", "kodate"): SumifuKodate,
-    ("sumifu", "tochi"): SumifuTochi,
-    ("sumifu", "investment_kodate"): SumifuInvestmentKodate,
-    ("sumifu", "investmentkodate"): SumifuInvestmentKodate,
-    ("sumifu", "apartment"): SumifuInvestmentApartment,
-    ("sumifu", "investmentapartment"): SumifuInvestmentApartment,
-    ("tokyu", "mansion"): TokyuMansion,
-    ("tokyu", "kodate"): TokyuKodate,
-    ("tokyu", "tochi"): TokyuTochi,
-    ("tokyu", "investment_kodate"): TokyuInvestmentKodate,
-    ("tokyu", "investmentkodate"): TokyuInvestmentKodate,
-    ("tokyu", "apartment"): TokyuInvestmentApartment,
-    ("tokyu", "investmentapartment"): TokyuInvestmentApartment,
-    ("nomura", "mansion"): NomuraMansion,
-    ("nomura", "kodate"): NomuraKodate,
-    ("nomura", "tochi"): NomuraTochi,
-    ("nomura", "investment_kodate"): NomuraInvestmentKodate,
-    ("nomura", "investmentkodate"): NomuraInvestmentKodate,
-    ("nomura", "apartment"): NomuraInvestmentApartment,
-    ("nomura", "investmentapartment"): NomuraInvestmentApartment,
-    ("misawa", "mansion"): MisawaMansion,
-    ("misawa", "kodate"): MisawaKodate,
-    ("misawa", "tochi"): MisawaTochi,
-    ("misawa", "investment_kodate"): MisawaInvestmentKodate,
-    ("misawa", "investmentkodate"): MisawaInvestmentKodate,
-    ("misawa", "apartment"): MisawaInvestmentApartment,
-    ("misawa", "investmentapartment"): MisawaInvestmentApartment,
-    ("athome", "mansion"): AthomeMansion,
-    ("athome", "kodate"): AthomeKodate,
-    ("athome", "tochi"): AthomeTochi,
-    ("athome", "apartment"): AthomeInvestmentApartment,
-    ("athome", "investmentapartment"): AthomeInvestmentApartment,
-    ("homes", "mansion"): HomesMansion,
-    ("homes", "kodate"): HomesKodate,
-    ("homes", "tochi"): HomesTochi,
-    ("homes", "apartment"): HomesInvestmentApartment,
-    ("homes", "investmentapartment"): HomesInvestmentApartment,
-    ("smtrc", "mansion"): SmtrcMansion,
-    ("smtrc", "kodate"): SmtrcKodate,
-    ("smtrc", "tochi"): SmtrcTochi,
-    ("smtrc", "investment"): SmtrcInvestment,
-    ("smtrc", "apartment"): SmtrcInvestment,
-    ("odakyu", "mansion"): OdakyuMansion,
-    ("odakyu", "kodate"): OdakyuKodate,
-    ("odakyu", "tochi"): OdakyuTochi,
-    ("odakyu", "investment"): OdakyuInvestment,
-}
+
+def _build_dynamic_model_map() -> dict[tuple[str, str], object]:
+    mapping: dict[tuple[str, str], object] = {}
+    for model_cls, comp, ptype in SiteRegistry.get_all_property_model_entries():
+        mapping[(comp, ptype)] = model_cls
+        if ptype == "invest_kodate":
+            mapping[(comp, "investment_kodate")] = model_cls
+            mapping[(comp, "investmentkodate")] = model_cls
+        elif ptype == "apartment":
+            mapping[(comp, "invest_apartment")] = model_cls
+            mapping[(comp, "investmentapartment")] = model_cls
+            mapping[(comp, "investment")] = model_cls
+    for comp, ptype in SiteRegistry.get_all_jobs():
+        resolved = SiteRegistry.resolve_model_class(comp, ptype)
+        if resolved is not None:
+            mapping[(comp, ptype)] = resolved
+    return mapping
+
+
+MODEL_MAP = _build_dynamic_model_map()
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
@@ -279,7 +187,7 @@ def summarize_errors_with_gemini(
         return default_summary
 
     consecutive_timeouts, cooldown_until = _load_cb_state()
-    now = datetime.now(dt_timezone.utc)
+    now = datetime.now(UTC)
     if cooldown_until and now < cooldown_until:
         logger.warning(
             "Gemini API circuit-breaker active until %s due to consecutive timeouts. Returning default summary.",
@@ -287,10 +195,15 @@ def summarize_errors_with_gemini(
         )
         return default_summary
 
-    # 環境変数からモデルを取得。gemini-2.5-flash等の非推奨・廃止モデルが指定されていた場合は最新3.8-flashへフォールバック
-    candidate_model = os.getenv("GEMINI_RECOMMEND_MODEL", "gemini-3.8-flash")
-    if candidate_model in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
-        candidate_model = "gemini-3.8-flash"
+    from package.utils.gemini_rate_limiter import (
+        DEFAULT_GEMINI_PRIMARY_MODEL,
+        generate_content_with_fallback,
+        resolve_gemini_model_chain,
+    )
+
+    candidate_model = resolve_gemini_model_chain(
+        os.getenv("GEMINI_RECOMMEND_MODEL", DEFAULT_GEMINI_PRIMARY_MODEL)
+    )[0]
 
     try:
         http_options = types.HttpOptions(timeout=15000) if types else None
@@ -309,9 +222,10 @@ def summarize_errors_with_gemini(
                 "3. **【推奨実行コマンド】**: テストやオートヒール実行のためのコマンド（例: `/auto-heal`, `pytest ...`）を明示する。\n"
                 "※ 冗長な挨拶は省き、実務的・具体的・Markdown形式で記述してください。"
             )
-            resp = client.models.generate_content(
-                model=candidate_model,
-                contents=prompt,
+            resp, candidate_model = generate_content_with_fallback(
+                client,
+                prompt,
+                primary_model=candidate_model,
             )
             summary_text = (getattr(resp, "text", "") or "").strip()
             if summary_text:
@@ -478,16 +392,38 @@ def parse_slack_message_to_targets(text: str, channel_name: str = "", ts: str = 
                     "source": "slack"
                 })
 
+    # 5. ログスタックトレース検知 ([AUTO_HEAL_TRACEBACK])
+    if "[AUTO_HEAL_TRACEBACK]" in text:
+        tb_pattern = re.compile(
+            r"サイト:\s*([a-zA-Z0-9_-]+)\s*\|\s*種別:\s*([a-zA-Z0-9_-]+)\s*\|\s*例外:\s*([^|]+)\|\s*箇所:\s*([^|]+)"
+        )
+        for m in tb_pattern.finditer(text):
+            site = m.group(1).lower().strip()
+            ptype = m.group(2).lower().strip()
+            exc = m.group(3).strip()
+            loc = m.group(4).strip()
+            targets.append({
+                "company": site,
+                "property_type": ptype,
+                "reason": f"スタックトレース検知: {exc} ({loc}) (#{channel_name})",
+                "url": f"https://www.{site}.co.jp/" if site not in ("pipeline", "unknown") else "",
+                "detected_at": ts,
+                "source": "slack",
+            })
+
     return targets
 
 
-async def fetch_all_slack_channel_messages(limit: int = 100) -> list[tuple[str, dict]]:
+async def fetch_all_slack_channel_messages(limit: int = 100, lookback_hours: int = 72) -> list[tuple[str, dict]]:
     token = os.environ.get("SLACK_BOT_TOKEN")
     if not token or os.getenv("PYTEST_CURRENT_TEST"):
         return []
 
+    import time
+
     import aiohttp
     headers = {"Authorization": f"Bearer {token}"}
+    oldest_ts = f"{time.time() - lookback_hours * 3600:.6f}"
     all_msgs = []
     try:
         timeout = aiohttp.ClientTimeout(total=10.0)
@@ -517,7 +453,11 @@ async def fetch_all_slack_channel_messages(limit: int = 100) -> list[tuple[str, 
                     continue
                 hist_url = "https://slack.com/api/conversations.history"
                 try:
-                    async with session.get(hist_url, headers=headers, params={"channel": ch["id"], "limit": limit}) as hresp:
+                    async with session.get(
+                        hist_url,
+                        headers=headers,
+                        params={"channel": ch["id"], "limit": limit, "oldest": oldest_ts},
+                    ) as hresp:
                         if hresp.status != 200:
                             logger.warning(f"conversations.history HTTP {hresp.status} for {ch_name}")
                             continue
@@ -548,6 +488,294 @@ async def fetch_slack_error_targets(limit: int = 100) -> list[dict]:
     return targets
 
 
+AUTO_HEAL_GCS_LATEST_KEY = "auto_heal/latest_instruction.json"
+
+
+def upload_instruction_to_gcs(instruction: dict) -> bool:
+    """Cloud Run / GCS 環境において自己修復指示書を GCS へ永続化し、ホスト /auto-heal から参照可能にする (Issue #1410)"""
+    if not should_sync_storage_cache():
+        return False
+    try:
+        payload = json.dumps(instruction, ensure_ascii=False, indent=2).encode("utf-8")
+        today_str = datetime.now(UTC).strftime("%Y-%m-%d")
+        sm = get_storage_manager()
+        sm.upload_bytes(payload, AUTO_HEAL_GCS_LATEST_KEY, content_type="application/json")
+        sm.upload_bytes(
+            payload,
+            f"auto_heal/history/{today_str}/auto_heal_instruction.json",
+            content_type="application/json",
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to upload auto_heal_instruction.json to GCS: %s", exc)
+        return False
+
+
+def pull_latest_instruction_from_gcs(dest_path: str | None = None) -> bool:
+    """GCS 上の最新 auto_heal/latest_instruction.json をローカル Temp/auto_heal_instruction.json へ取得する (Issue #1410)"""
+    target_path = dest_path or os.path.join(get_project_root(), "Temp", "auto_heal_instruction.json")
+    try:
+        raw_text = get_storage_manager().read_text(AUTO_HEAL_GCS_LATEST_KEY)
+        if not raw_text:
+            return False
+        parsed = json.loads(raw_text)
+        os.makedirs(os.path.dirname(os.path.abspath(target_path)), exist_ok=True)
+        with open(target_path, "w", encoding="utf-8") as f:
+            json.dump(parsed, f, ensure_ascii=False, indent=2)
+        logger.info("Pulled latest auto-heal instruction from GCS to %s", target_path)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not pull auto-heal instruction from GCS: %s", exc)
+        return False
+
+
+def _resolve_property_for_eval(ev, model):
+    prop_id = getattr(ev, "property_id", 0) or 0
+    if prop_id > 0:
+        try:
+            return model.objects.get(id=prop_id)
+        except model.DoesNotExist:
+            pass
+    prop_url = getattr(ev, "property_url", "") or ""
+    if prop_url:
+        try:
+            return UrlMatcher.find_match_in_queryset(model.objects, "pageUrl", prop_url)
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def _mark_eval_heal_requested(ev) -> None:
+    cur_status = getattr(ev, "heal_status", "detected")
+    if cur_status in ("healthy", "detected", ""):
+        try:
+            ev.heal_status = "heal_requested"
+            ev.save(update_fields=["heal_status"])
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Could not persist heal_requested status: %s", exc)
+
+
+def _extract_fallback_reason_from_prop(prop) -> str:
+    if getattr(prop, "price", None) and prop.price < 1000000:
+        return f"価格異常極小: {getattr(prop, 'priceStr', '')} ({prop.price}円)"
+    if getattr(prop, "tatemonoMenseki", 0) and prop.tatemonoMenseki < 5.0:
+        return f"建物面積異常極小: {prop.tatemonoMenseki}㎡"
+    if getattr(prop, "tochiMenseki", 0) and prop.tochiMenseki < 5.0:
+        return f"土地面積異常極小: {prop.tochiMenseki}㎡"
+    return ""
+
+
+def _is_source_data_invalid(ev) -> bool:
+    if getattr(ev, "heal_status", "") == "source_data_invalid":
+        return True
+    issue_text = str(getattr(ev, "data_quality_issue", "") or "")
+    return "[source_data_invalid]" in issue_text
+
+
+def _clear_stale_instruction_and_sync_zero(temp_dir: str) -> None:
+    logger.info("No scraping anomalies or pipeline failures found for AI healing.")
+    inst_path = os.path.join(temp_dir, "auto_heal_instruction.json")
+    if os.path.exists(inst_path):
+        os.remove(inst_path)
+        logger.info("Removed stale auto_heal_instruction.json")
+    upload_instruction_to_gcs(
+        {
+            "generated_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S"),
+            "total_anomalies_detected": 0,
+            "failed_pipeline_steps": [],
+            "ai_summary": "",
+            "targets": [],
+            "action_required": "",
+        }
+    )
+
+
+def _build_target_from_eval_anomaly(ev) -> dict | None:
+    if _is_source_data_invalid(ev):
+        return None
+
+    model = MODEL_MAP.get((ev.company, ev.property_type)) or SiteRegistry.resolve_model_class(
+        ev.company, ev.property_type
+    )
+    prop = _resolve_property_for_eval(ev, model) if model is not None else None
+
+    if prop is None:
+        # 初回詳細ページ取得で ParserFailureException となり property_id=0 のみのケースを救済 (Issue #1410)
+        prop_url = getattr(ev, "property_url", "") or ""
+        reason = getattr(ev, "data_quality_issue", "") or ""
+        if not prop_url or not reason:
+            return None
+        _mark_eval_heal_requested(ev)
+        return {
+            "url": prop_url,
+            "company": ev.company,
+            "property_type": ev.property_type,
+            "propertyName": "(初回パース失敗・未保存物件)",
+            "price": 0,
+            "reason": reason,
+            "detected_at": ev.analyzed_at.strftime("%Y-%m-%d %H:%M:%S") if getattr(ev, "analyzed_at", None) else None,
+        }
+
+    # 現行バリデータで再検証: すでに合格するレコードは自動的に不整合フラグを解消 (Issue #922)
+    is_valid, current_reasons = PropertyDataValidator.validate_property(prop, ev.property_type)
+    if is_valid:
+        if ev.needs_parser_fix or ev.data_quality_issue:
+            ev.needs_parser_fix = False
+            ev.data_quality_issue = ""
+            if hasattr(ev, "heal_status"):
+                ev.heal_status = "recrawled_pending_ml"
+            ev.save(update_fields=["needs_parser_fix", "data_quality_issue"])
+        return None
+
+    reason = "; ".join(current_reasons) if current_reasons else (ev.data_quality_issue or "")
+    if not reason:
+        reason = _extract_fallback_reason_from_prop(prop)
+
+    if (
+        hasattr(prop, "maguchi")
+        and prop.maguchi == 0
+        and prop.setsudou
+        and any(k in str(prop.setsudou) for k in ["間口", "接面"])
+    ):
+        maguchi_warn = f"間口パース漏れ警告 (接道: '{prop.setsudou}')"
+        reason = f"{reason}; {maguchi_warn}" if reason else maguchi_warn
+
+    if not reason:
+        return None
+
+    _mark_eval_heal_requested(ev)
+    return {
+        "url": prop.pageUrl,
+        "company": ev.company,
+        "property_type": ev.property_type,
+        "propertyName": prop.propertyName,
+        "price": float(prop.price) if prop.price else 0,
+        "reason": reason,
+        "detected_at": ev.analyzed_at.strftime("%Y-%m-%d %H:%M:%S") if ev.analyzed_at else None,
+    }
+
+
+def _infer_site_and_type_from_traceback(frames_text: str, exc_line: str) -> tuple[str, str]:
+    """スタックトレースのファイルパスやメソッド名からサイト名・物件種別を推定する。"""
+    import re
+
+    combined = f"{frames_text}\n{exc_line}".lower()
+    site = "pipeline"
+    m_site = re.search(r"([a-z0-9_]+?)(?:parser|crawler)\.py", combined)
+    if m_site:
+        site = m_site.group(1)
+
+    ptype = "unknown"
+    for cand in ("mansion", "kodate", "tochi", "apartment", "investment"):
+        if cand in combined:
+            ptype = cand
+            break
+    return site, ptype
+
+
+def scan_logs_for_tracebacks(
+    log_dirs: list[str] | None = None,
+    max_age_hours: int = 24,
+    max_targets: int = 20,
+) -> list[dict]:
+    """
+    logs/ 配下の直近ログファイルから Python のスタックトレース (Traceback) を検出し、
+    同一例外・発生箇所ごとにグルーピングして自己修復ターゲットリストを返す。
+    """
+    import re
+    import time
+
+    if log_dirs is None:
+        log_dirs = [os.path.join(get_project_root(), "logs")]
+
+    cutoff_ts = time.time() - max_age_hours * 3600
+    grouped: dict[tuple[str, str, str, str], dict] = {}
+    frame_re = re.compile(r'File\s+"([^"]+)",\s+line\s+(\d+),\s+in\s+([^\s]+)')
+
+    for log_dir in log_dirs:
+        if not log_dir or not os.path.isdir(log_dir):
+            continue
+        for root, _, files in os.walk(log_dir):
+            for fname in files:
+                if not fname.endswith(".log"):
+                    continue
+                fpath = os.path.join(root, fname)
+                try:
+                    if os.path.getmtime(fpath) < cutoff_ts:
+                        continue
+                    with open(fpath, "r", encoding="utf-8", errors="replace") as f:
+                        lines = f.readlines()
+                except OSError:
+                    continue
+
+                i = 0
+                n = len(lines)
+                while i < n:
+                    if "Traceback (most recent call last):" in lines[i]:
+                        block = [lines[i]]
+                        j = i + 1
+                        while j < n and (
+                            lines[j].startswith("  ")
+                            or lines[j].startswith("\t")
+                            or lines[j].strip() == ""
+                        ):
+                            block.append(lines[j])
+                            j += 1
+                        if j < n:
+                            block.append(lines[j])
+                            exc_line = lines[j].strip()
+                            j += 1
+                        else:
+                            exc_line = "UnknownException"
+
+                        frames_text = "".join(block)
+                        frames = frame_re.findall(frames_text)
+                        if frames:
+                            last_file, last_line, _ = frames[-1]
+                            location = f"{os.path.basename(last_file)}:{last_line}"
+                        else:
+                            location = fname
+
+                        site, ptype = _infer_site_and_type_from_traceback(frames_text, exc_line)
+                        key = (site, ptype, exc_line[:120], location)
+                        if key not in grouped:
+                            grouped[key] = {
+                                "company": site,
+                                "property_type": ptype,
+                                "reason": f"スタックトレース検知: {exc_line[:160]}",
+                                "exc_line": exc_line[:160],
+                                "location": location,
+                                "url": f"https://www.{site}.co.jp/" if site not in ("pipeline", "unknown") else "",
+                                "count": 0,
+                                "source": "log_traceback",
+                            }
+                        grouped[key]["count"] += 1
+                        i = j
+                    else:
+                        i += 1
+
+    results = sorted(grouped.values(), key=lambda x: x["count"], reverse=True)
+    return results[:max_targets]
+
+
+def notify_traceback_alerts(traceback_targets: list[dict]) -> bool:
+    """検出されたスタックトレースを Slack (#dev-agent) へ [AUTO_HEAL_TRACEBACK] として通知する。"""
+    if not traceback_targets:
+        return False
+    lines = [":rotating_light: [AUTO_HEAL_TRACEBACK] ログからスタックトレースを検知しました"]
+    for t in traceback_targets[:10]:
+        lines.append(
+            f"- サイト: {t.get('company', 'unknown')} | 種別: {t.get('property_type', 'unknown')} "
+            f"| 例外: {t.get('exc_line') or t.get('reason', '')} "
+            f"| 箇所: {t.get('location', 'unknown')} | 件数: {t.get('count', 1)}件"
+        )
+    try:
+        return bool(send_dev_report("\n".join(lines)))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to send traceback alert to Slack: %s", exc)
+        return False
+
+
 def scan_anomalies_and_generate_instructions(failed_steps: list[str] | None = None):
     """
     データ不整合（価格極小、面積極小、一棟面積不足、間口0m警告など）がある物件や、
@@ -570,77 +798,42 @@ def scan_anomalies_and_generate_instructions(failed_steps: list[str] | None = No
     except Exception as se:  # noqa: BLE001
         logger.warning(f"Could not load Slack error targets: {se}")
 
+    # ログファイル内のスタックトレース (Traceback) 検知 ➔ Slackアラート送信 ＆ 修復対象合流
+    try:
+        tb_targets = scan_logs_for_tracebacks()
+        if tb_targets:
+            notify_traceback_alerts(tb_targets)
+            for tt in tb_targets:
+                if tt not in heal_targets:
+                    heal_targets.append(tt)
+            logger.info(f"Detected {len(tb_targets)} traceback groups from logs and alerted Slack.")
+    except Exception as tbe:  # noqa: BLE001
+        logger.warning(f"Could not scan logs for tracebacks: {tbe}")
+
     three_days_ago = timezone.now() - timedelta(days=3)
-    # needs_parser_fix=True かつ 公開中 (is_published=True) の物件をスキャン (Issue #665)
+    # needs_parser_fix=True かつ 公開中 (is_published=True) かつ 直近3日以内に評価された物件をスキャン (Issue #665, #1468, #1444)
     eval_anomalies = PropertyEvaluation.objects.filter(
         needs_parser_fix=True,
         is_published=True,
+        analyzed_at__gte=three_days_ago,
     )
     if not eval_anomalies.exists():
         eval_anomalies = PropertyEvaluation.objects.filter(analyzed_at__gte=three_days_ago, is_published=True)
 
     for ev in eval_anomalies:
-        model = MODEL_MAP.get((ev.company, ev.property_type))
-        if not model:
+        # recrawl_anomalies.py で隔離済みの source_data_invalid レコードは除外し、ゾンビ再オープンを防ぐ (#1468)
+        if getattr(ev, "heal_status", None) == "source_data_invalid":
             continue
-        try:
-            prop = model.objects.get(id=ev.property_id)
-        except model.DoesNotExist:
-            continue
-
-        # 現行バリデータで再検証: すでに合格するレコードは自動的に不整合フラグを解消 (Issue #922)
-        is_valid, current_reasons = PropertyDataValidator.validate_property(prop, ev.property_type)
-        if is_valid:
-            if ev.needs_parser_fix or ev.data_quality_issue:
-                ev.needs_parser_fix = False
-                ev.data_quality_issue = ""
-                ev.save(update_fields=["needs_parser_fix", "data_quality_issue"])
-            continue
-
-        reason = "; ".join(current_reasons) if current_reasons else (ev.data_quality_issue or "")
-        if not reason:
-            if prop.price and prop.price < 1000000:
-                reason = f"価格異常極小: {prop.priceStr} ({prop.price}円)"
-            elif getattr(prop, "tatemonoMenseki", 0) and prop.tatemonoMenseki < 5.0:
-                reason = f"建物面積異常極小: {prop.tatemonoMenseki}㎡"
-            elif getattr(prop, "tochiMenseki", 0) and prop.tochiMenseki < 5.0:
-                reason = f"土地面積異常極小: {prop.tochiMenseki}㎡"
-
-        if (
-            hasattr(prop, "maguchi")
-            and prop.maguchi == 0
-            and prop.setsudou
-            and any(k in str(prop.setsudou) for k in ["間口", "接面"])
-        ):
-            maguchi_warn = f"間口パース漏れ警告 (接道: '{prop.setsudou}')"
-            reason = f"{reason}; {maguchi_warn}" if reason else maguchi_warn
-
-
-        if reason:
-            target = {
-                "url": prop.pageUrl,
-                "company": ev.company,
-                "property_type": ev.property_type,
-                "propertyName": prop.propertyName,
-                "price": float(prop.price) if prop.price else 0,
-                "reason": reason,
-                "detected_at": ev.analyzed_at.strftime("%Y-%m-%d %H:%M:%S")
-                if ev.analyzed_at
-                else None,
-            }
-            if target not in heal_targets:
-                heal_targets.append(target)
+        target = _build_target_from_eval_anomaly(ev)
+        if target and target not in heal_targets:
+            heal_targets.append(target)
 
     current_dir = os.path.dirname(os.path.abspath(__file__))
     project_root = get_project_root()
     temp_dir = os.path.join(project_root, "Temp")
 
     if not heal_targets and not failed_steps:
-        logger.info("No scraping anomalies or pipeline failures found for AI healing.")
-        inst_path = os.path.join(temp_dir, "auto_heal_instruction.json")
-        if os.path.exists(inst_path):
-            os.remove(inst_path)
-            logger.info("Removed stale auto_heal_instruction.json")
+        _clear_stale_instruction_and_sync_zero(temp_dir)
         return
 
     # 発生頻度順（Top 50）に優先順位付け
@@ -655,18 +848,25 @@ def scan_anomalies_and_generate_instructions(failed_steps: list[str] | None = No
     ).replace("\\", "/")
 
     instruction = {
-        "generated_at": datetime.now(dt_timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        "generated_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S"),
         "total_anomalies_detected": len(heal_targets),
         "failed_pipeline_steps": failed_steps or [],
         "ai_summary": ai_summary,
         "targets": top_targets,
-        "action_required": f"Please inspect the target URLs in prioritized order (Top-50 frequency first), analyze why their data parsed incorrectly, fix the corresponding parser inside {parser_rel_dir}/, resolve any pipeline failures, run verification tests, and commit/push/merge changes to master.",
+        "action_required": (
+            f"Please inspect the target URLs in prioritized order (Top-50 frequency first), analyze why their data parsed incorrectly, "
+            f"fix the corresponding parser inside {parser_rel_dir}/ in an isolated git worktree with SDD doc + TDD test updates, "
+            f"run verification tests, merge the PR to master, promote and merge the Release PR into production, "
+            f"and verify that the Deploy Production workflow succeeds on Cloud Run (stopping at PR creation or master merge is strictly prohibited)."
+        ),
     }
 
     os.makedirs(temp_dir, exist_ok=True)
     inst_path = os.path.join(temp_dir, "auto_heal_instruction.json")
     with open(inst_path, "w", encoding="utf-8") as f:
         json.dump(instruction, f, ensure_ascii=False, indent=2)
+
+    upload_instruction_to_gcs(instruction)
 
     logger.info(
         f"Successfully generated AI self-healing instruction at {inst_path} with {len(top_targets)} prioritized targets (total {len(heal_targets)} detected, failed_steps: {len(failed_steps or [])})."
@@ -689,11 +889,20 @@ if __name__ == "__main__":
         default=None,
         help="JSON-encoded list of failed pipeline step descriptions",
     )
+    parser.add_argument(
+        "--pull-from-gcs",
+        dest="pull_from_gcs",
+        action="store_true",
+        help="Pull latest auto_heal_instruction.json from GCS to Temp/ and exit",
+    )
     args = parser.parse_args()
+    if args.pull_from_gcs:
+        pull_latest_instruction_from_gcs()
+        sys.exit(0)
     failed_steps_list = None
     if args.failed_steps:
         try:
             failed_steps_list = json.loads(args.failed_steps)
-        except Exception:
+        except json.JSONDecodeError:
             failed_steps_list = [args.failed_steps]
     scan_anomalies_and_generate_instructions(failed_steps=failed_steps_list)
