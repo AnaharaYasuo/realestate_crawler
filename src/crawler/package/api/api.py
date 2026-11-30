@@ -327,14 +327,18 @@ def _is_pppoe_rotation_active() -> bool:
     return _is_kenbiya_pppoe_rotation_active()
 
 
-def _wait_for_active_fire_and_forget_threads(timeout: float | None = None) -> None:
-    """ルート main() 終了時に未完了の fire-and-forget スレッドの正常終了を待機"""
+def _unregister_kenbiya_list_active_safely() -> None:
     try:
         from package.utils.kenbiya_config import unregister_list_crawl_active  # noqa: PLC0415
 
         unregister_list_crawl_active()
     except Exception:
         pass
+
+
+def _wait_for_active_fire_and_forget_threads(timeout: float | None = None) -> None:
+    """ルート main() 終了時に未完了の fire-and-forget スレッドの正常終了を待機"""
+    _unregister_kenbiya_list_active_safely()
     if timeout is None:
         timeout = _get_fire_and_forget_wait_timeout()
 
