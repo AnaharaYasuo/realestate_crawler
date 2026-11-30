@@ -754,6 +754,10 @@ if __name__ == "__main__":
 
                 start_stop_time_watchdog(stop_deadline, _handle_stop_time_reached)
             _ensure_kenbiya_proxies_ready(company)
+            if company.lower() == "kenbiya":
+                from package.utils.kenbiya_config import register_list_crawl_active  # noqa: PLC0415
+
+                register_list_crawl_active()
             try:
                 # If it's a co-routine function, run it with asyncio
                 if inspect.iscoroutinefunction(func):
@@ -797,6 +801,10 @@ if __name__ == "__main__":
                     logger.warning(f"Failed to record failure telemetry: {fre}")
                 sys.exit(1)
             finally:
+                if company.lower() == "kenbiya":
+                    from package.utils.kenbiya_config import unregister_list_crawl_active  # noqa: PLC0415
+
+                    unregister_list_crawl_active()
                 _release_kenbiya_pppoe_if_last_process(company)
             _shutdown_local_worker_executor_nonblocking()
             try:
