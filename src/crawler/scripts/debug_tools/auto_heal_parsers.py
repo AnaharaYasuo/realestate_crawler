@@ -15,6 +15,7 @@ realestateSettings.configure()
 
 import asyncio
 
+from django.db.models import Q
 from django.utils import timezone
 from package.models.evaluation import PropertyEvaluation
 from package.site_registry import SiteRegistry
@@ -606,6 +607,7 @@ def _build_target_from_eval_anomaly(ev) -> dict | None:
         if not prop_url or not reason:
             return None
         _mark_eval_heal_requested(ev)
+        detected_ts = getattr(ev, "analyzed_at", None) or getattr(ev, "last_detail_fetched_at", None)
         return {
             "url": prop_url,
             "company": ev.company,
@@ -613,7 +615,7 @@ def _build_target_from_eval_anomaly(ev) -> dict | None:
             "propertyName": "(初回パース失敗・未保存物件)",
             "price": 0,
             "reason": reason,
-            "detected_at": ev.analyzed_at.strftime("%Y-%m-%d %H:%M:%S") if getattr(ev, "analyzed_at", None) else None,
+            "detected_at": detected_ts.strftime("%Y-%m-%d %H:%M:%S") if detected_ts else None,
         }
 
     # 現行バリデータで再検証: すでに合格するレコードは自動的に不整合フラグを解消 (Issue #922)
@@ -644,6 +646,7 @@ def _build_target_from_eval_anomaly(ev) -> dict | None:
         return None
 
     _mark_eval_heal_requested(ev)
+    detected_ts = getattr(ev, "analyzed_at", None) or getattr(ev, "last_detail_fetched_at", None)
     return {
         "url": prop.pageUrl,
         "company": ev.company,
@@ -651,7 +654,7 @@ def _build_target_from_eval_anomaly(ev) -> dict | None:
         "propertyName": prop.propertyName,
         "price": float(prop.price) if prop.price else 0,
         "reason": reason,
-        "detected_at": ev.analyzed_at.strftime("%Y-%m-%d %H:%M:%S") if ev.analyzed_at else None,
+        "detected_at": detected_ts.strftime("%Y-%m-%d %H:%M:%S") if detected_ts else None,
     }
 
 
@@ -811,14 +814,15 @@ def scan_anomalies_and_generate_instructions(failed_steps: list[str] | None = No
         logger.warning(f"Could not scan logs for tracebacks: {tbe}")
 
     three_days_ago = timezone.now() - timedelta(days=3)
-    # needs_parser_fix=True かつ 公開中 (is_published=True) かつ 直近3日以内に評価された物件をスキャン (Issue #665, #1468, #1444)
+    # needs_parser_fix=True かつ 公開中 (is_published=True) かつ 直近3日以内に評価または詳細取得/検証された物件をスキャン (Issue #665, #1468, #1444, #1951)
+    recent_q = Q(analyzed_at__gte=three_days_ago) | Q(last_detail_fetched_at__gte=three_days_ago)
     eval_anomalies = PropertyEvaluation.objects.filter(
+        recent_q,
         needs_parser_fix=True,
         is_published=True,
-        analyzed_at__gte=three_days_ago,
     )
     if not eval_anomalies.exists():
-        eval_anomalies = PropertyEvaluation.objects.filter(analyzed_at__gte=three_days_ago, is_published=True)
+        eval_anomalies = PropertyEvaluation.objects.filter(recent_q, is_published=True)
 
     for ev in eval_anomalies:
         # recrawl_anomalies.py で隔離済みの source_data_invalid レコードは除外し、ゾンビ再オープンを防ぐ (#1468)
