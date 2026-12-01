@@ -163,19 +163,37 @@ def is_defer_detail_dispatch_enabled() -> bool:
     return env_bool("KENBIYA_DEFER_DETAIL_DISPATCH", False)
 
 
+def _is_pid_alive_windows(pid: int) -> bool:
+    import ctypes  # noqa: PLC0415
+
+    process_query_limited_information = 0x1000
+    still_active = 259
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(process_query_limited_information, False, int(pid))
+    if not handle:
+        return False
+    try:
+        exit_code = ctypes.c_ulong()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return False
+        return exit_code.value == still_active
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _is_pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
-    try:
-        import psutil  # noqa: PLC0415
-
-        return bool(psutil.pid_exists(pid))
-    except Exception:
+    if os.name == "nt":
         try:
-            os.kill(pid, 0)
-            return True
-        except OSError:
+            return _is_pid_alive_windows(pid)
+        except Exception:
             return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
 
 
 def register_list_crawl_active(pid: int | None = None) -> Path:

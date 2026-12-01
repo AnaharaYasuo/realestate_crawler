@@ -442,6 +442,19 @@ def test_resolve_kenbiya_route_switches_detail_to_wan_pp2_when_no_list_active(mo
     assert route_after_list.rotate_wait_sec == 15.0
 
 
+def test_is_pid_alive_does_not_call_os_kill_on_windows(monkeypatch):
+    import os
+    from unittest.mock import patch
+    from package.utils import kenbiya_config as kc
+
+    if os.name != "nt":
+        return
+
+    with patch("os.kill", side_effect=AssertionError("os.kill must not be called on Windows")):
+        assert kc._is_pid_alive(os.getpid()) is True
+        assert kc._is_pid_alive(99999999) is False
+
+
 def test_kenbiya_config_centralized_defaults_and_resolvers(monkeypatch):
     from package.utils import kenbiya_config as kc
 
