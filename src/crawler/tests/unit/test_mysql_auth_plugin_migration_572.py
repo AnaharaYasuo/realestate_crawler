@@ -58,6 +58,15 @@ class TestMysqlAuthPluginMigration572:
             "terraform/database.tf should not contain 'mysql_native_password' in active code (Issue #572)"
         )
 
+    def test_database_tf_uses_mysql_8_4(self):
+        """Verify that terraform/database.tf targets MySQL 8.4 LTS (Issue #1970)."""
+        db_tf_path = REPO_ROOT / "terraform" / "database.tf"
+        assert db_tf_path.exists(), f"database.tf not found at {db_tf_path}"
+        clean_content = _strip_comments(db_tf_path.read_text(encoding="utf-8"))
+        assert re.search(r'database_version\s*=\s*"MYSQL_8_4"', clean_content), (
+            'terraform/database.tf must set database_version = "MYSQL_8_4" (Issue #1970)'
+        )
+
     def test_proxysql_tf_enables_use_ssl_for_backend(self):
         """Verify that proxysql.tf configures use_ssl=1 (and not use_ssl=0) on EVERY server definition in mysql_servers block."""
         proxysql_tf_path = REPO_ROOT / "terraform" / "proxysql.tf"
