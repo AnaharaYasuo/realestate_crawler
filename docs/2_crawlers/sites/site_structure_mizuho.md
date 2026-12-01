@@ -38,3 +38,4 @@
 #### 抽出ルール
 - **尚早な検証の排除**: 基底パーサー（`MizuhoParser`）では `clean_parsed_item` を呼び出さず、各派生クラス（`MizuhoMansionParser`, `MizuhoKodateParser`, `MizuhoTochiParser`）が種別固有フィールド（間取り、面積、構造等）を設定し終えた後、または `_parsePageCore` / `baseParser` の末尾で一括検証する。
 - **Playwright終了処理の安全性**: `mizuho_bypass.py` において、`async with async_playwright()` による自動終了後の二重クローズ例外を安全に処理し、偽陽性のERRORログを出力させない。
+- **戸建パーサーの投資用・非住宅混入ガード (Issue #1955)**: `MizuhoKodateParser._parsePropertyDetailPage` では URL に `/investors/` が含まれる場合、または物件名に非戸建・一棟キーワード（`一棟`, `工場`, `倉庫`, `アパート`, `ビル`, `事務所`, `店舗`）が含まれる場合に `SkipPropertyException` を送出し、一棟収益物件や工場の戸建テーブル混入を防止する。

@@ -504,7 +504,17 @@ class MizuhoKodateParser(MizuhoParser, KodateParserBase):
         return MizuhoKodate()
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
+        page_url = getattr(item, "url", "") or getattr(self, "_last_url", "") or ""
+        if "/investors/" in page_url:
+            raise SkipPropertyException(
+                f"MizuhoKodateParser rejected investor URL: {page_url}"
+            )
         item = super()._parsePropertyDetailPage(item, response)
+        prop_name = getattr(item, "propertyName", "") or ""
+        if any(kw in prop_name for kw in ("一棟", "工場", "倉庫", "アパート", "ビル", "事務所", "店舗")):
+            raise SkipPropertyException(
+                f"MizuhoKodateParser rejected non-kodate property: {prop_name}"
+            )
         specs = self._get_specs(response)
 
         # 土地面積
