@@ -120,8 +120,8 @@ class TestMysqlAuthPluginMigration572:
         assert re.search(r"^cryptography==", content, re.MULTILINE), (
             "requirements.txt must contain 'cryptography' for caching_sha2_password authentication"
         )
-        assert re.search(r"^mysqlclient==", content, re.MULTILINE), (
-            "requirements.txt must contain 'mysqlclient'"
+        assert re.search(r"^mysqlclient==2\.3\.2\b", content, re.MULTILINE), (
+            "requirements.txt must pin 'mysqlclient==2.3.2' for MySQL 8.4 compatibility (Issue #1977)"
         )
 
     def test_django_mysql_runtime_configuration_environments(self, monkeypatch):
