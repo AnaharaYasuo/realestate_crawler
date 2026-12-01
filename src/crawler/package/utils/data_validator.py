@@ -130,6 +130,7 @@ class PropertyDataValidator:
             and _blank(getattr(item, "chikunengetsu", None))
             and _blank(getattr(item, "chikunengetsuStr", None))
             and not cls._is_under_construction(item)
+            and not cls._is_invest_unit_mansion(item)
         ):
             reasons.append(ERR_MISSING_AGE)
 
@@ -167,6 +168,8 @@ class PropertyDataValidator:
             return False
         if price_num < 100000:
             return False
+        if ptype == "tochi" and price_num >= 300000:
+            return True
         if ptype not in ("tochi", "kodate", "invest_kodate"):
             return False
         addr = str(getattr(item, "address", "") or "")
@@ -187,7 +190,7 @@ class PropertyDataValidator:
             return True
 
         url_str = str(getattr(item, "pageUrl", "") or "").lower()
-        if "toushi" in url_str or "invest" in url_str:
+        if "toushi" in url_str or "invest" in url_str or "kenbiya.com" in url_str:
             return True
 
         if ptype not in cls._INVEST_PTYPES:
@@ -204,7 +207,7 @@ class PropertyDataValidator:
     def _is_invest_unit_mansion(cls, item: Any) -> bool:
         """投資ポータル由来または利回り・想定年収を伴う投資用区分マンション判定"""
         url_str = str(getattr(item, "pageUrl", "") or "").lower()
-        if "toushi" in url_str or "invest" in url_str:
+        if "toushi" in url_str or "invest" in url_str or "kenbiya.com" in url_str:
             return True
         raw_yield = getattr(item, "yieldRate", None) or getattr(item, "grossYield", None)
         if raw_yield is not None:
@@ -285,7 +288,16 @@ class PropertyDataValidator:
         if area <= min_area and not cls._is_invest_area_exempt(item, ptype):
             reasons.append(f"面積異常 ({area:.1f}㎡: {min_area:.0f}㎡以下)")
         elif area > 10000.0 and ptype in ["mansion", "kodate", "invest_kodate"]:
-            reasons.append(f"面積異常 ({area:.1f}㎡: 住宅用として過大)")
+            tatemono = cls._parse_candidate_float(getattr(item, "tatemonoMenseki", None))
+            is_valid_large_lot_kodate = (
+                ptype in ("kodate", "invest_kodate")
+                and (
+                    cls._is_invest_area_exempt(item, ptype)
+                    or (tatemono is not None and 0.0 < tatemono <= 10000.0)
+                )
+            )
+            if not is_valid_large_lot_kodate:
+                reasons.append(f"面積異常 ({area:.1f}㎡: 住宅用として過大)")
         return area
 
     @classmethod
@@ -301,27 +313,27 @@ class PropertyDataValidator:
 
 
     @staticmethod
-    def _validate_age(item: Any, ptype: str, reasons: list[str]) -> None:
-        current_year = datetime.now(UTC).year
+    def _check_year_bounds(year: int, min_year: int, max_year: int, reasons: list[str]) -> None:
+        if year < min_year:
+            reasons.append(f"築年数異常 ({year}年: {min_year}年以前)")
+        elif year > max_year:
+            reasons.append(f"築年数異常 ({year}年: 未来年)")
+
+    @classmethod
+    def _validate_age(cls, item: Any, ptype: str, reasons: list[str]) -> None:
+        max_year = datetime.now(UTC).year + 3
         # 戸建て・古民家（京町家等）は明治初期（1850年以降）を許容、マンション・投資等は1900年以降
         min_year = 1850 if "kodate" in ptype else 1900
         chikunengetsu = getattr(item, "chikunengetsu", None)
         if chikunengetsu and isinstance(chikunengetsu, datetime):
-            if chikunengetsu.year < min_year:
-                reasons.append(f"築年数異常 ({chikunengetsu.year}年: {min_year}年以前)")
-            elif chikunengetsu.year > current_year + 3:
-                reasons.append(f"築年数異常 ({chikunengetsu.year}年: 未来年)")
+            cls._check_year_bounds(chikunengetsu.year, min_year, max_year, reasons)
             return
 
         chikunen_str = getattr(item, "chikunengetsuStr", None)
         if chikunen_str and isinstance(chikunen_str, str):
             match = re.search(r"(\d{4})年", chikunen_str)
             if match:
-                y = int(match.group(1))
-                if y < min_year:
-                    reasons.append(f"築年数異常 ({y}年: {min_year}年以前)")
-                elif y > current_year + 3:
-                    reasons.append(f"築年数異常 ({y}年: 未来年)")
+                cls._check_year_bounds(int(match.group(1)), min_year, max_year, reasons)
 
     @classmethod
     def _validate_type_specific_specs(cls, item: Any, ptype: str, reasons: list[str]) -> None:
@@ -412,8 +424,8 @@ class PropertyDataValidator:
             except (ValueError, TypeError):
                 reasons.append(ERR_MISSING_TOCHI)
 
-    @staticmethod
-    def _check_tochi_specs(item: Any, reasons: list[str]) -> None:
+    @classmethod
+    def _check_tochi_specs(cls, item: Any, reasons: list[str]) -> None:
         tochi = getattr(item, "tochiMenseki", None)
         try:
             if not tochi or float(tochi) <= 0:
@@ -422,7 +434,7 @@ class PropertyDataValidator:
             reasons.append(ERR_MISSING_TOCHI)
 
         # 土地物件で建ぺい率・容積率フィールドが存在する場合の検査（取得可能な土地物件での欠損検知）
-        if hasattr(item, "_meta") and hasattr(item._meta, "get_fields"):
+        if not cls._is_low_price_allowed(item, "tochi") and hasattr(item, "_meta") and hasattr(item._meta, "get_fields"):
             field_names = {f.name for f in item._meta.get_fields()}
             if "kenpei" in field_names and _blank(getattr(item, "kenpei", None)) and _blank(getattr(item, "kenpeiStr", None)):
                 reasons.append(ERR_MISSING_KENPEI)
@@ -508,7 +520,7 @@ def resolve_canonical_eval_property_type(item: Any, fallback_ptype: str) -> str:
             resolved_company, resolved_ptype = resolve_company_and_type(cls_name)
             if resolved_company != "unknown" and resolved_ptype:
                 return resolved_ptype
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S110
             pass
     return fallback_ptype
 
