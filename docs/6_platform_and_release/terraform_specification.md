@@ -62,7 +62,7 @@ terraform/
 - `google_compute_global_address`: 内部接続用プライベート IP 範囲
 - `google_service_networking_connection`: Google プライベート サービス アクセス接続
 - `google_sql_database_instance`:
-  - データベースバージョン: `MYSQL_8_0`
+  - データベースバージョン: `MYSQL_8_4`
   - プライベート IP 有効 (`private_network = google_compute_network.id`)
   - パラメータ: `character_set_server = utf8mb4`, `collation_server = utf8mb4_unicode_ci`, `max_connections = 1000`
   - セキュリティフラグ: `cloudsql_iam_authentication = on`, `local_infile = off`, `skip_show_database = on`
