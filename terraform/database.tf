@@ -25,7 +25,7 @@ resource "google_sql_database_instance" "mysql_instance" {
   # checkov:skip=CKV_GCP_60:VPC internal private IP only; unencrypted connections allowed inside VPC
   # checkov:skip=CKV_GCP_6:VPC internal private IP only; ProxySQL terminates connections inside VPC
   name             = "realestate-mysql-${var.environment}-${random_id.db_suffix.hex}"
-  database_version = "MYSQL_8_0"
+  database_version = "MYSQL_8_4"
   region           = var.region
 
   depends_on = [
