@@ -99,3 +99,4 @@ AIサブエージェントが修正コードをコミット・PR作成する前�
 - `scan_anomalies_and_generate_instructions()` は `needs_parser_fix=True` かつ `is_published=True`（かつ `heal_status != "source_data_invalid"`）のレコードのみを対象とする。`needs_parser_fix=True` が 0 件のときに全公開物件へフォールバックする N+1 スキャンは禁止とする。
 - `run_ml_pipeline.py` の `run_command()` は `timeout_sec` をサポートし、Step 1.5/5 (`auto_heal_parsers.py`) には `timeout_sec=600` を設定する。Step 1.5/5 が失敗またはタイムアウトしても警告ログを出力して後続のバルクML評価・割安物件Slack通知（Step 4/5）を継続する。
 - Step 3/5 (`run_bulk_ml_evaluation.py` / `package/ml/evaluation/runner.py`) では 2GiB RAM 制約下での OOM (`exit code -9`, Issue #1872) を防止するため、`PropertyEvaluation` 既存マップを全種別一括ではなく物件種別（`property_type`）および対象会社（`company`）単位で分割ロードし、各種別完了時に既存マップ・MLモデルレジストリ・実物件キャッシュ・候補プールキャッシュを解放して `gc.collect()` を実行する。
+- `PropertyDataValidator` (`package/utils/data_validator.py`) では投資用不動産ポータル（`kenbiya.com` 等、ホスト名厳格判定）の投資用物件・建ぺい率/容積率未記載・築年月未記載、建物面積が正常範囲内の広大敷地付き戸建て、および 30 万円以上の地方安価土地を正常データとして許容し、実在データに対する誤検知を防止する（Issues #1447〜#1959）。

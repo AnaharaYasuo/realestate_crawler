@@ -1,6 +1,7 @@
 import re
 from datetime import UTC, datetime
 from typing import Any, ClassVar
+from urllib.parse import urlparse
 
 # Error messages (Sonar S1192 constant reuse)
 ERR_MISSING_SENYU = "必須項目欠損 (専有面積が未抽出)"
@@ -175,6 +176,13 @@ class PropertyDataValidator:
         addr = str(getattr(item, "address", "") or "")
         return any(rk in addr for rk in cls._RURAL_KEYWORDS)
 
+    @staticmethod
+    def _is_kenbiya_url(url_str: str) -> bool:
+        if not url_str:
+            return False
+        host = (urlparse(url_str).hostname or "").lower()
+        return host == "kenbiya.com" or host.endswith(".kenbiya.com")
+
     @classmethod
     def _is_low_price_allowed(cls, item: Any, ptype: str) -> bool:
         """山林・原野・雑種地・農地・持分売買・投資区分・ヘルスケア・リゾート等低価格（10万〜100万円未満）が正常なケース"""
@@ -190,7 +198,7 @@ class PropertyDataValidator:
             return True
 
         url_str = str(getattr(item, "pageUrl", "") or "").lower()
-        if "toushi" in url_str or "invest" in url_str or "kenbiya.com" in url_str:
+        if "toushi" in url_str or "invest" in url_str or cls._is_kenbiya_url(url_str):
             return True
 
         if ptype not in cls._INVEST_PTYPES:
@@ -207,7 +215,7 @@ class PropertyDataValidator:
     def _is_invest_unit_mansion(cls, item: Any) -> bool:
         """投資ポータル由来または利回り・想定年収を伴う投資用区分マンション判定"""
         url_str = str(getattr(item, "pageUrl", "") or "").lower()
-        if "toushi" in url_str or "invest" in url_str or "kenbiya.com" in url_str:
+        if "toushi" in url_str or "invest" in url_str or cls._is_kenbiya_url(url_str):
             return True
         raw_yield = getattr(item, "yieldRate", None) or getattr(item, "grossYield", None)
         if raw_yield is not None:
