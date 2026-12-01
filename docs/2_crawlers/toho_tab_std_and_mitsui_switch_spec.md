@@ -6,4 +6,6 @@
 
 ## 2. 仕様
 - `TohoBaseParser._get_specs` は `<dl>` に加えて `div.tab_std` (`div.hyo_t` / `div.hyo_txt`) からもスペック辞書を抽出する。
+- `TohoMansionParser._parseKouzou` および `TohoKodateParser._parseKouzou` は、`構造・階建て`・`構造` に加えて `div.tab_std` の `建物構造` ラベルもフォールバック抽出する（#1981）。
+- `UrlRouter` の小田急不動産ルートは `odakyu-chukai.com/(?:kodate|house)/` および `odakyu-chukai.com/(?:tochi|land)/` の両方を受け付ける（#1981）。
 - `MitsuiMansionParser` / `MitsuiTochiParser` / `MitsuiKodateParser` は `getattr(item, "_switched_from_property_type", None)` が設定されている場合、URL パスガードをバイパスして切替後種別でパース・登録する。

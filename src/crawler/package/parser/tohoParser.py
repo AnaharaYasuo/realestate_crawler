@@ -242,7 +242,7 @@ class TohoMansionParser(TohoBaseParser, MansionParserBase):
 
     def _parseKouzou(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
-        return specs.get(SPEC_KEY_STRUCTURE_FLOORS, "") or specs.get("構造", "")
+        return specs.get(SPEC_KEY_STRUCTURE_FLOORS, "") or specs.get("構造", "") or specs.get("建物構造", "")
 
     def _parseFloor(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
@@ -317,7 +317,7 @@ class TohoKodateParser(TohoBaseParser, KodateParserBase):
 
     def _parseKouzou(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
-        return specs.get(SPEC_KEY_STRUCTURE_FLOORS, "") or specs.get("構造", "")
+        return specs.get(SPEC_KEY_STRUCTURE_FLOORS, "") or specs.get("構造", "") or specs.get("建物構造", "")
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         check_toho_listing_ended(response, getattr(item, 'pageUrl', ''))

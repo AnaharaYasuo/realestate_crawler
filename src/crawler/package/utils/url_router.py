@@ -751,7 +751,7 @@ class UrlRouter:
             "model_cls": "OdakyuMansion",
         },
         {
-            "pattern": re.compile(r"odakyu-chukai\.com/kodate/"),
+            "pattern": re.compile(r"odakyu-chukai\.com/(?:kodate|house)/"),
             "site": "odakyu",
             "property_type": "kodate",
             "parser_module": ODAKYU_PARSER_MODULE,
@@ -760,7 +760,7 @@ class UrlRouter:
             "model_cls": "OdakyuKodate",
         },
         {
-            "pattern": re.compile(r"odakyu-chukai\.com/tochi/"),
+            "pattern": re.compile(r"odakyu-chukai\.com/(?:tochi|land)/"),
             "site": "odakyu",
             "property_type": "tochi",
             "parser_module": ODAKYU_PARSER_MODULE,

@@ -218,6 +218,14 @@ def _try_notify_progress(model_name: str, cnt: int, skp: int, evaluated_count: i
         return False
 
 
+def _load_existing_eval_map(ptype: str, companies: list[str]) -> dict[str, Any]:
+    """2GiB RAM 制約下の OOM 防止のため、物件種別・対象会社単位で既存評価マップを分割ロードする (Issue #1872)"""
+    qs = PropertyEvaluation.objects.filter(property_type=ptype)
+    if companies:
+        qs = qs.filter(company__in=companies)
+    return {e.property_url: e for e in qs.only(*EVAL_MAP_FIELDS)}
+
+
 def run_bulk_evaluation(
     force: bool = False,
     limit_per_model: int | None = None,
@@ -240,11 +248,6 @@ def run_bulk_evaluation(
     )
     metrics = BatchMetrics(job_name="Bulk ML Evaluation")
 
-    existing_eval_map = {
-        e.property_url: e
-        for e in PropertyEvaluation.objects.all().only(*EVAL_MAP_FIELDS)
-    }
-
     model_getter = globals().get("get_all_property_models", get_all_property_models)
     models = model_getter(skip_portals=skip_portals, skip_uncrawled=skip_uncrawled)
     slack_notifier = globals().get("notify_slack", notify_slack)
@@ -265,7 +268,8 @@ def run_bulk_evaluation(
     failed_models: list[str] = []
     slack_progress_active = True
 
-    # 2GiB RAM 制約下の OOM 防止のため、物件種別ごとにグループ化して処理し、種別切替時にモデルキャッシュを解放 (Issue #1872)
+    # 2GiB RAM 制約下の OOM 防止のため、物件種別ごとにグループ化して処理し、
+    # 種別切替時に既存評価マップ・モデルキャッシュ・重複照合キャッシュを解放 (Issue #1872)
     from package.ml.inference.model_registry import get_default_registry
 
     models_by_ptype: dict[str, list[Any]] = {}
@@ -273,7 +277,9 @@ def run_bulk_evaluation(
         _, ptype = resolve_company_and_type(m.__name__)
         models_by_ptype.setdefault(ptype, []).append(m)
 
-    for ptype_models in models_by_ptype.values():
+    for ptype, ptype_models in models_by_ptype.items():
+        ptype_companies = sorted({resolve_company_and_type(m.__name__)[0] for m in ptype_models})
+        existing_eval_map = _load_existing_eval_map(ptype, ptype_companies)
         with ThreadPoolExecutor(max_workers=concurrency) as executor:
             future_to_model = {
                 executor.submit(
@@ -298,7 +304,12 @@ def run_bulk_evaluation(
                     failed_models.append(m.__name__)
                     metrics.record_failed(1)
                     logger.exception("Failed evaluating %s", m.__name__)
+        existing_eval_map.clear()
+        del existing_eval_map
         get_default_registry().clear_models()
+        clear_real_property_cache()
+        clear_candidate_pool_cache()
+        gc.collect()
 
     metrics.total_count = evaluated_count + skipped_count
     metrics.finish()
