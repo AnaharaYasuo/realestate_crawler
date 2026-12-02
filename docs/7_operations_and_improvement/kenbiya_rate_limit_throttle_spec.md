@@ -104,3 +104,5 @@
 - **一時的な HTTP 500/502/504 のリトライ・単件スキップ ＆ 中断イベント時の誤 `TimeoutError` 防止（Issue #1993）**:
   - `KenbiyaParserBase._handle_curl_cffi_response()` にて HTTP 500 / 502 / 504 を受信した場合、即座に `ServerBusyException`（全詳細ワーカー打ち切り）を送出せず、短時間バックオフ後に `None` を返してリトライし、リトライ上限超過時は当該 1 件のみスキップして他物件の処理を継続する（503 は従来どおり PPPoE IP 切替で復旧）。
   - `api.py` の `_check_wait_results()` にて、`_server_busy_abort_event.is_set()` が立っている場合も `STOP_FLAG_FILE` と同様に実行中スレッドに対する誤 `TimeoutError` 送出を抑止する。
+
+- **[#1998] 詳細ページ用 `curl_cffi` セッションの IP ローテーション連動リセット**: `KenbiyaParserBase._get_or_create_detail_cffi_session()` でも `_waf_cookie_version` を追跡し、いずれかの並行プロセスで 503 による IP ローテーション（`_invalidate_waf_cookies()`）が発生した際に、詳細用セッションと旧 IP 紐づき Cookie を全並行プロセスで破棄・再作成する。
