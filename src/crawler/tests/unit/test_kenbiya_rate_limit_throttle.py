@@ -562,3 +562,36 @@ def test_rotate_pppoe_ip_uses_url_specific_interface(monkeypatch, tmp_path):
         )
         disconnect_mock.assert_called_with(interface="wan_pp2")
         reconnect_mock.assert_called_with(interface="wan_pp2")
+
+
+def test_detail_cffi_session_resets_on_waf_cookie_version_change():
+    """IPローテーションによる _waf_cookie_version 更新時に詳細用 curl_cffi セッションが破棄・再作成されることを検証"""
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from package.parser.kenbiyaParser import KenbiyaMansionParser, KenbiyaParserBase
+
+    parser = KenbiyaMansionParser()
+    created_sessions = []
+
+    def fake_async_session(impersonate=None):
+        sess = MagicMock()
+        sess.close = AsyncMock()
+        sess.impersonate = impersonate
+        created_sessions.append(sess)
+        return sess
+
+    async def _run():
+        with patch("curl_cffi.requests.AsyncSession", side_effect=fake_async_session):
+            s1 = await parser._get_or_create_detail_cffi_session("chrome131")
+            s2 = await parser._get_or_create_detail_cffi_session("chrome131")
+            assert s1 is s2
+            assert len(created_sessions) == 1
+
+            # IPローテーション相当: 全プロセス共通の _invalidate_waf_cookies() でバージョン更新
+            KenbiyaParserBase._invalidate_waf_cookies()
+
+            s3 = await parser._get_or_create_detail_cffi_session("chrome131")
+            assert s3 is not s1
+            assert len(created_sessions) == 2
+            s1.close.assert_awaited_once()
+
+    asyncio.run(_run())
