@@ -246,7 +246,13 @@ class TohoMansionParser(TohoBaseParser, MansionParserBase):
 
     def _parseFloor(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
-        raw = specs.get("所在階数", "") or specs.get("所在階", "") or specs.get(SPEC_KEY_STRUCTURE_FLOORS, "")
+        raw = (
+            specs.get("所在階数", "")
+            or specs.get("所在階", "")
+            or specs.get("所在階／階数", "")
+            or specs.get("所在階/階数", "")
+            or specs.get(SPEC_KEY_STRUCTURE_FLOORS, "")
+        )
         if "階" in raw:
             idx = raw.find("階")
             start = idx
