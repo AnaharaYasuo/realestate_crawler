@@ -77,9 +77,11 @@ async def test_kenbiya_handle_curl_cffi_response_404_and_429():
         assert res is None
         mock_sleep.assert_awaited_once_with(3)
 
-    from package.parser.baseParser import ListingEndedException, ServerBusyException
-    with pytest.raises(ServerBusyException):
-        await parser._handle_curl_cffi_response(500, b"", "https://www.kenbiya.com/test")
+    with patch("asyncio.sleep", new=AsyncMock()) as mock_sleep_500:
+        res_500 = await parser._handle_curl_cffi_response(500, b"", "https://www.kenbiya.com/test")
+        assert res_500 is None
+        mock_sleep_500.assert_awaited_once_with(3)
+    from package.parser.baseParser import ServerBusyException
     with pytest.raises(ServerBusyException):
         await parser._handle_curl_cffi_response(503, b"", "https://www.kenbiya.com/test")
 
@@ -453,6 +455,38 @@ def test_is_pid_alive_does_not_call_os_kill_on_windows(monkeypatch):
     with patch("os.kill", side_effect=AssertionError("os.kill must not be called on Windows")):
         assert kc._is_pid_alive(os.getpid()) is True
         assert kc._is_pid_alive(99999999) is False
+
+
+@pytest.mark.asyncio
+async def test_handle_curl_cffi_response_retries_500_502_504_without_server_busy():
+    from unittest.mock import AsyncMock, patch
+    from package.parser.kenbiyaParser import KenbiyaMansionParser
+
+    parser = KenbiyaMansionParser()
+    url = "https://www.kenbiya.com/pp1/s/tokyo/re_12345/"
+    with patch("package.parser.kenbiyaParser.asyncio.sleep", new_callable=AsyncMock) as sleep_mock:
+        for code in (500, 502, 504):
+            res = await parser._handle_curl_cffi_response(code, b"", url, attempt=0)
+            assert res is None
+        assert sleep_mock.await_count == 3
+
+
+def test_check_wait_results_does_not_raise_timeout_when_server_busy_abort_set():
+    from unittest.mock import MagicMock
+    from package.api import api as crawler_api
+
+    fake_future = MagicMock()
+    fake_future.done.return_value = False
+    crawler_api._server_busy_abort_event.set()
+    with crawler_api._active_threads_lock:
+        crawler_api._active_fire_and_forget_futures.add(fake_future)
+    try:
+        # Must not raise TimeoutError when _server_busy_abort_event is set
+        crawler_api._check_wait_results(43200.0, crawler_api.threading.current_thread())
+    finally:
+        crawler_api._server_busy_abort_event.clear()
+        with crawler_api._active_threads_lock:
+            crawler_api._active_fire_and_forget_futures.discard(fake_future)
 
 
 def test_kenbiya_config_centralized_defaults_and_resolvers(monkeypatch):

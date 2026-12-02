@@ -386,9 +386,14 @@ def test_dynamic_live_html_smoke_suumo_toushi_and_jreit():
         "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
     }
 
+    def _assert_live_ok(resp, label: str) -> None:
+        if resp.status_code in (403, 429, 500, 502, 503, 504):
+            pytest.skip(f"{label} temporarily unavailable in CI (HTTP {resp.status_code})")
+        assert resp.status_code == 200
+
     r_suumo = requests.get("https://suumo.jp/chintai/soba/tokyo/sc_chiyoda/?ts=1", headers=headers, timeout=15)
     r_suumo.encoding = r_suumo.apparent_encoding or "utf-8"
-    assert r_suumo.status_code == 200
+    _assert_live_ok(r_suumo, "SUUMO")
     t0 = time.perf_counter()
     live_suumo = parse_suumo_rent_table(r_suumo.text, prefecture="東京都", city="千代田区", building_type="mansion")
     assert (time.perf_counter() - t0) * 1000.0 < 1000.0
@@ -396,7 +401,7 @@ def test_dynamic_live_html_smoke_suumo_toushi_and_jreit():
 
     r_toushi = requests.get("https://toushi.homes.co.jp/owner/tokyo/city13101/", headers=headers, timeout=15)
     r_toushi.encoding = "utf-8"
-    assert r_toushi.status_code == 200
+    _assert_live_ok(r_toushi, "HOMES Toushi")
     t1 = time.perf_counter()
     live_toushi = parse_homes_toushi_page(r_toushi.text, prefecture="東京都", city="千代田区")
     assert (time.perf_counter() - t1) * 1000.0 < 1000.0
@@ -405,7 +410,7 @@ def test_dynamic_live_html_smoke_suumo_toushi_and_jreit():
 
     r_jreit = requests.get("https://www.japan-reit.com/list/rimawari/", headers=headers, timeout=15)
     r_jreit.encoding = r_jreit.apparent_encoding or "utf-8"
-    assert r_jreit.status_code == 200
+    _assert_live_ok(r_jreit, "Japan-REIT")
     t2 = time.perf_counter()
     live_jreit = parse_japan_reit_rimawari(r_jreit.text, jgb_10y_yield=1.15)
     assert (time.perf_counter() - t2) * 1000.0 < 1000.0

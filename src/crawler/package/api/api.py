@@ -194,7 +194,7 @@ def _check_wait_results(timeout: float, curr: threading.Thread) -> None:
         failures = list(_failed_fire_and_forget_dispatches)
         _failed_fire_and_forget_dispatches.clear()
 
-    if remaining and not os.path.exists(STOP_FLAG_FILE):
+    if remaining and not os.path.exists(STOP_FLAG_FILE) and not _server_busy_abort_event.is_set():
         env_comp = os.getenv("CRAWLER_JOB_COMPANY", "unknown")
         env_type = os.getenv("CRAWLER_JOB_TYPE", "unknown")
         try:
