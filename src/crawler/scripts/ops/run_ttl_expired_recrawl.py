@@ -704,6 +704,34 @@ def _is_company_allowed(
     return not (exclude_companies and comp in exclude_companies)
 
 
+def _maybe_build_eval_target(
+    ev: dict[str, Any],
+    key: str,
+    raw_url: str,
+    model_meta_by_key: dict[str, dict[str, Any]],
+    queued_keys: set[str],
+    now: Any,
+    ttl_days: int,
+    company_filter: set[str] | None,
+    exclude_companies: set[str] | None,
+) -> TtlTarget | None:
+    comp = str(ev.get("company") or "unknown").lower()
+    if not ev.get("is_published", True) or not _is_company_allowed(comp, company_filter, exclude_companies):
+        return None
+    # 読み取り不可やパーサー不備としてマークされている物件は別枠管理のため通常TTL再取得から除外
+    if ev.get("needs_parser_fix") or ev.get("needs_recrawl"):
+        return None
+    if key in queued_keys or not _should_queue_published_eval(ev, model_meta_by_key.get(key), now, ttl_days):
+        return None
+    return TtlTarget(
+        property_url=raw_url,
+        company=comp,
+        property_type=str(ev.get("property_type") or "unknown"),
+        property_id=int(ev.get("property_id") or 0),
+        evaluation_id=ev.get("id"),
+    )
+
+
 def _extract_expired_from_evaluations(
     eval_rows: list[dict[str, Any]],
     model_meta_by_key: dict[str, dict[str, Any]],
@@ -722,26 +750,12 @@ def _extract_expired_from_evaluations(
         if not key:
             continue
         seen_eval_keys.add(key)
-
-        comp = str(ev.get("company") or "unknown").lower()
-        if not ev.get("is_published", True) or not _is_company_allowed(comp, company_filter, exclude_companies):
-            continue
-        # 読み取り不可やパーサー不備としてマークされている物件は別枠管理のため通常TTL再取得から除外
-        if ev.get("needs_parser_fix") or ev.get("needs_recrawl"):
-            continue
-        if key in queued_keys or not _should_queue_published_eval(ev, model_meta_by_key.get(key), now, ttl_days):
-            continue
-
-        queued_keys.add(key)
-        targets.append(
-            TtlTarget(
-                property_url=raw_url,
-                company=comp,
-                property_type=str(ev.get("property_type") or "unknown"),
-                property_id=int(ev.get("property_id") or 0),
-                evaluation_id=ev.get("id"),
-            )
+        target = _maybe_build_eval_target(
+            ev, key, raw_url, model_meta_by_key, queued_keys, now, ttl_days, company_filter, exclude_companies
         )
+        if target is not None:
+            queued_keys.add(key)
+            targets.append(target)
     return targets, seen_eval_keys, queued_keys
 
 
@@ -1092,7 +1106,14 @@ def _index_existing_by_norm_url(rows: list[Any], url_attr: str) -> dict[str, Any
     for row in rows:
         raw = str(getattr(row, url_attr, "") or "")
         key = _normalize_url_key(raw)
-        if key and key not in indexed:
+        if not key:
+            continue
+        existing = indexed.get(key)
+        if existing is None:
+            indexed[key] = row
+            continue
+        existing_raw = str(getattr(existing, url_attr, "") or "")
+        if raw == UrlMatcher.normalize(raw) and existing_raw != UrlMatcher.normalize(existing_raw):
             indexed[key] = row
     return indexed
 
@@ -1168,6 +1189,22 @@ def _prepare_single_active_model_entry(
     to_update[int(existing.pk)] = item
 
 
+def _backfill_created_model_ids(model_class: Any, entries: list[_FetchedOutcomeItem]) -> None:
+    need_ids = [e.item for e in entries if getattr(e.item, "id", None) is None]
+    if not need_ids:
+        return
+    refetched = list(
+        model_class.objects.filter(
+            pageUrl__in=_build_url_lookup_candidates([i.pageUrl for i in need_ids])
+        )
+    )
+    refetched_map = _index_existing_by_norm_url(refetched, "pageUrl")
+    for created_item in need_ids:
+        matched = refetched_map.get(_normalize_url_key(created_item.pageUrl))
+        if matched is not None:
+            created_item.id = matched.id
+
+
 def _flush_active_models_for_class(
     model_class: Any,
     entries: list[_FetchedOutcomeItem],
@@ -1206,85 +1243,92 @@ def _flush_active_models_for_class(
 
     if to_create:
         model_class.objects.bulk_create(to_create, batch_size=batch_size, ignore_conflicts=True)
-        need_ids = [e.item for e in entries if getattr(e.item, "id", None) is None]
-        if need_ids:
-            refetched = list(
-                model_class.objects.filter(
-                    pageUrl__in=_build_url_lookup_candidates([i.pageUrl for i in need_ids])
-                )
-            )
-            refetched_map = _index_existing_by_norm_url(refetched, "pageUrl")
-            for created_item in need_ids:
-                matched = refetched_map.get(_normalize_url_key(created_item.pageUrl))
-                if matched is not None:
-                    created_item.id = matched.id
+        _backfill_created_model_ids(model_class, entries)
 
 
-def _apply_eval_entry_mutation(
+def _apply_delisted_eval_mutation(
     entry: _FetchedOutcomeItem,
     eval_rec: PropertyEvaluation | None,
+    key: str,
+    comp: str,
+    ptype: str,
+    now_ts: datetime.datetime,
+    eval_updates: dict[int, PropertyEvaluation],
+    eval_creates: dict[str, PropertyEvaluation],
+) -> str:
+    if eval_rec is not None:
+        eval_rec.is_published = False
+        eval_rec.delisted_at = now_ts
+        eval_rec.needs_parser_fix = bool(eval_rec.needs_parser_fix)
+        eval_rec.needs_recrawl = False
+        if not eval_rec.needs_parser_fix:
+            eval_rec.heal_status = "healthy"
+        eval_updates[int(eval_rec.pk)] = eval_rec
+    else:
+        eval_creates[key] = PropertyEvaluation(
+            property_url=entry.target.property_url,
+            company=comp,
+            property_type=ptype,
+            property_id=entry.target.property_id or 0,
+            is_published=False,
+            delisted_at=now_ts,
+            needs_recrawl=False,
+            heal_status="healthy",
+            analysis_status="skipped_by_budget",
+        )
+    return "delisted"
+
+
+def _apply_parser_failed_eval_mutation(
+    entry: _FetchedOutcomeItem,
+    eval_rec: PropertyEvaluation | None,
+    key: str,
+    comp: str,
+    ptype: str,
+    cur_sha: str,
+    eval_updates: dict[int, PropertyEvaluation],
+    eval_creates: dict[str, PropertyEvaluation],
+) -> str:
+    issue_txt = str(entry.error_msg)[:500]
+    if eval_rec is not None:
+        eval_rec.needs_parser_fix = True
+        eval_rec.needs_recrawl = True
+        eval_rec.heal_status = "detected"
+        eval_rec.failed_git_sha = cur_sha
+        eval_rec.data_quality_issue = issue_txt
+        eval_rec.first_stage_predicted_price = None
+        eval_rec.second_stage_predicted_price = None
+        eval_rec.dcf_theoretical_price = None
+        eval_rec.is_first_stage_passed = False
+        eval_updates[int(eval_rec.pk)] = eval_rec
+    else:
+        eval_creates[key] = PropertyEvaluation(
+            property_url=entry.target.property_url,
+            company=comp,
+            property_type=ptype,
+            property_id=entry.target.property_id or 0,
+            is_published=True,
+            needs_parser_fix=True,
+            needs_recrawl=True,
+            heal_status="detected",
+            failed_git_sha=cur_sha,
+            data_quality_issue=issue_txt,
+            analysis_status="skipped_by_budget",
+        )
+    return "parser_failed"
+
+
+def _apply_active_eval_mutation(
+    entry: _FetchedOutcomeItem,
+    eval_rec: PropertyEvaluation | None,
+    key: str,
+    comp: str,
+    ptype: str,
     now_ts: datetime.datetime,
     cur_sha: str,
     eval_updates: dict[int, PropertyEvaluation],
     eval_creates: dict[str, PropertyEvaluation],
 ) -> str:
-    norm_url = UrlMatcher.normalize(entry.target.property_url)
-    key = _normalize_url_key(norm_url)
-    comp = entry.target.company or "unknown"
-    ptype = entry.target.property_type or "unknown"
-
-    if entry.kind == "delisted":
-        if eval_rec is not None:
-            eval_rec.is_published = False
-            eval_rec.delisted_at = now_ts
-            eval_rec.needs_parser_fix = bool(eval_rec.needs_parser_fix)
-            eval_rec.needs_recrawl = False
-            if not eval_rec.needs_parser_fix:
-                eval_rec.heal_status = "healthy"
-            eval_updates[int(eval_rec.pk)] = eval_rec
-        else:
-            eval_creates[key] = PropertyEvaluation(
-                property_url=entry.target.property_url,
-                company=comp,
-                property_type=ptype,
-                property_id=entry.target.property_id or 0,
-                is_published=False,
-                delisted_at=now_ts,
-                needs_recrawl=False,
-                heal_status="healthy",
-                analysis_status="skipped_by_budget",
-            )
-        return "delisted"
-
-    if entry.kind == "parser_failed":
-        issue_txt = str(entry.error_msg)[:500]
-        if eval_rec is not None:
-            eval_rec.needs_parser_fix = True
-            eval_rec.needs_recrawl = True
-            eval_rec.heal_status = "detected"
-            eval_rec.failed_git_sha = cur_sha
-            eval_rec.data_quality_issue = issue_txt
-            eval_rec.first_stage_predicted_price = None
-            eval_rec.second_stage_predicted_price = None
-            eval_rec.dcf_theoretical_price = None
-            eval_rec.is_first_stage_passed = False
-            eval_updates[int(eval_rec.pk)] = eval_rec
-        else:
-            eval_creates[key] = PropertyEvaluation(
-                property_url=entry.target.property_url,
-                company=comp,
-                property_type=ptype,
-                property_id=entry.target.property_id or 0,
-                is_published=True,
-                needs_parser_fix=True,
-                needs_recrawl=True,
-                heal_status="detected",
-                failed_git_sha=cur_sha,
-                data_quality_issue=issue_txt,
-                analysis_status="skipped_by_budget",
-            )
-        return "parser_failed"
-
     item = entry.item
     detected_comp = ParseDetailPageAsyncBase._detect_company_name(item) or comp
     detected_ptype = PropertyTypeDetector.detect_from_object(item) or ptype
@@ -1321,6 +1365,26 @@ def _apply_eval_entry_mutation(
         eval_updates[int(eval_rec.pk)] = eval_rec
 
     return "refreshed" if is_valid else "invalid_saved"
+
+
+def _apply_eval_entry_mutation(
+    entry: _FetchedOutcomeItem,
+    eval_rec: PropertyEvaluation | None,
+    now_ts: datetime.datetime,
+    cur_sha: str,
+    eval_updates: dict[int, PropertyEvaluation],
+    eval_creates: dict[str, PropertyEvaluation],
+) -> str:
+    norm_url = UrlMatcher.normalize(entry.target.property_url)
+    key = _normalize_url_key(norm_url)
+    comp = entry.target.company or "unknown"
+    ptype = entry.target.property_type or "unknown"
+
+    if entry.kind == "delisted":
+        return _apply_delisted_eval_mutation(entry, eval_rec, key, comp, ptype, now_ts, eval_updates, eval_creates)
+    if entry.kind == "parser_failed":
+        return _apply_parser_failed_eval_mutation(entry, eval_rec, key, comp, ptype, cur_sha, eval_updates, eval_creates)
+    return _apply_active_eval_mutation(entry, eval_rec, key, comp, ptype, now_ts, cur_sha, eval_updates, eval_creates)
 
 
 def _flush_fetched_batch_sync_once(
@@ -1949,6 +2013,39 @@ async def _should_skip_before_fetch(
     return False
 
 
+async def _process_one_deque_target(
+    target: TtlTarget,
+    pending: deque[TtlTarget],
+    comp_sem: asyncio.Semaphore,
+    comp_limit: int,
+    stats_lock: asyncio.Lock,
+    state: _BatchRunState,
+    timeout_sec: int,
+    shared_session: aiohttp.ClientSession,
+    db_runner: _BoundedDbExecutor,
+    db_batch_buffer: _TtlDbBatchBuffer | None,
+) -> None:
+    async with comp_sem:
+        if await _should_skip_before_fetch(stats_lock, state, pending):
+            return
+        try:
+            outcome = await _execute_one_worker_target(
+                target,
+                timeout_sec,
+                shared_session,
+                db_runner,
+                comp_limit,
+                db_batch_buffer,
+            )
+        except Exception:
+            logger.exception("[TTLRecrawl] Unexpected error crawling %s", target.property_url)
+            outcome = "error"
+
+        if outcome is not None:
+            async with stats_lock:
+                state.record_outcome(outcome)
+
+
 async def _consume_target_deque(
     pending: deque[TtlTarget],
     domain_sems: dict[str, asyncio.Semaphore],
@@ -1972,25 +2069,18 @@ async def _consume_target_deque(
         comp_key = (target.company or "unknown").lower()
         comp_limit = domain_limits.get(comp_key, default_domain_limit)
         comp_sem = domain_sems[comp_key]
-        async with comp_sem:
-            if await _should_skip_before_fetch(stats_lock, state, pending):
-                continue
-            try:
-                outcome = await _execute_one_worker_target(
-                    target,
-                    timeout_sec,
-                    shared_session,
-                    db_runner,
-                    comp_limit,
-                    db_batch_buffer,
-                )
-            except Exception:
-                logger.exception("[TTLRecrawl] Unexpected error crawling %s", target.property_url)
-                outcome = "error"
-
-            if outcome is not None:
-                async with stats_lock:
-                    state.record_outcome(outcome)
+        await _process_one_deque_target(
+            target,
+            pending,
+            comp_sem,
+            comp_limit,
+            stats_lock,
+            state,
+            timeout_sec,
+            shared_session,
+            db_runner,
+            db_batch_buffer,
+        )
 
 
 def _build_company_semaphores(
