@@ -496,6 +496,12 @@ class DaikyoMansionParser(DaikyoParser, MansionParserBase):
         item.saikouKadobeya = specs.get("角部屋", "")
         item.kadobeya = item.saikouKadobeya
 
+        if getattr(item, "traffic", None):
+            from package.parser.baseParser import SkipPropertyException
+            from package.utils.data_validator import PropertyDataValidator
+            if not PropertyDataValidator._has_traffic_minutes(item):
+                raise SkipPropertyException(f"Daikyo mansion missing source traffic minutes: {item.traffic}")
+
         return item
 
 class DaikyoKodateParser(DaikyoParser, KodateParserBase):

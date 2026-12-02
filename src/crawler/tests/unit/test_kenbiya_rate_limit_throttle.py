@@ -577,6 +577,7 @@ def test_detail_cffi_session_resets_on_waf_cookie_version_change():
     def fake_async_session(impersonate=None):
         sess = MagicMock()
         sess.close = AsyncMock()
+        sess.get = AsyncMock()
         sess.impersonate = impersonate
         created_sessions.append(sess)
         return sess
@@ -591,17 +592,27 @@ def test_detail_cffi_session_resets_on_waf_cookie_version_change():
             sys.modules,
             {"curl_cffi": fake_curl_cffi_mod, "curl_cffi.requests": fake_requests_mod},
         ):
-            s1 = await parser._get_or_create_detail_cffi_session("chrome131")
-            s2 = await parser._get_or_create_detail_cffi_session("chrome131")
+            s1 = await parser._get_or_create_detail_cffi_session(
+                "chrome131", proxy_url="http://192.168.8.1:8881"
+            )
+            s2 = await parser._get_or_create_detail_cffi_session(
+                "chrome131", proxy_url="http://192.168.8.1:8881"
+            )
             assert s1 is s2
             assert len(created_sessions) == 1
+            s1.get.assert_awaited_once()
+            assert s1.get.call_args.kwargs.get("proxy") == "http://192.168.8.1:8881"
 
             # IPローテーション相当: 全プロセス共通の _invalidate_waf_cookies() でバージョン更新
             KenbiyaParserBase._invalidate_waf_cookies()
 
-            s3 = await parser._get_or_create_detail_cffi_session("chrome131")
+            s3 = await parser._get_or_create_detail_cffi_session(
+                "chrome131", proxy_url="http://192.168.8.1:8882"
+            )
             assert s3 is not s1
             assert len(created_sessions) == 2
             s1.close.assert_awaited_once()
+            s3.get.assert_awaited_once()
+            assert s3.get.call_args.kwargs.get("proxy") == "http://192.168.8.1:8882"
 
     asyncio.run(_run())

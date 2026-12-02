@@ -850,10 +850,8 @@ class KenbiyaParserBase(ParserBase):
         return False
 
     _IMPERSONATE_PROFILES = (
-        "edge99", "edge101",
-        "chrome110", "chrome116", "chrome119", "chrome120", "chrome123", "chrome124",
-        "chrome131", "chrome133a", "chrome136", "chrome142", "chrome145", "chrome146",
-        "safari15_3", "safari15_5", "safari17_0", "safari18_0", "safari184",
+        "chrome124", "chrome131", "chrome133a", "chrome136", "chrome142", "chrome145", "chrome146",
+        "safari17_0", "safari18_0", "safari184",
         "firefox133", "firefox135", "firefox144", "firefox147",
     )
     _ACCEPT_LANGUAGES = (
@@ -924,8 +922,14 @@ class KenbiyaParserBase(ParserBase):
             return None
         return get_detail_proxy_url()
 
-    async def _get_or_create_detail_cffi_session(self, impersonate: str) -> Any:
-        """詳細ページ専用の独立 curl_cffi セッション（一覧用 Cookie と完全分離）を返す。"""
+    async def _get_or_create_detail_cffi_session(
+        self, impersonate: str, proxy_url: str | None = None
+    ) -> Any:
+        """詳細ページ専用の独立 curl_cffi セッション（一覧用 Cookie と完全分離）を返す。
+
+        新規作成・IPローテーション後の再作成時には、詳細用プロキシ経由でトップページへ
+        軽量ウォームアップ GET を行い、詳細セッション固有の初期 Cookie を取得する。
+        """
         from curl_cffi.requests import AsyncSession
 
         current_loop = asyncio.get_running_loop()
@@ -944,6 +948,14 @@ class KenbiyaParserBase(ParserBase):
             except Exception as close_exc:
                 logging.debug(f"Failed to close previous detail curl_cffi session: {close_exc}")
         session = AsyncSession(impersonate=impersonate)
+        if not env_bool("KENBIYA_WAF_WARMUP_DISABLED", False):
+            warmup_kwargs: dict[str, Any] = {"timeout": DEFAULT_HTTP_REQUEST_TIMEOUT_SEC}
+            if proxy_url:
+                warmup_kwargs["proxy"] = proxy_url
+            try:
+                await session.get(KENBIYA_HOME_URL, **warmup_kwargs)
+            except Exception as warmup_exc:
+                logging.debug(f"Detail session home warmup skipped/failed: {warmup_exc}")
         self._detail_cffi_session = session
         self._detail_cffi_session_loop = current_loop
         self._detail_cffi_session_version = self._waf_cookie_version
@@ -975,7 +987,9 @@ class KenbiyaParserBase(ParserBase):
         if not is_detail_route and self._waf_user_agent:
             req_headers["User-Agent"] = self._waf_user_agent
         cffi_session = (
-            await self._get_or_create_detail_cffi_session(impersonate)
+            await self._get_or_create_detail_cffi_session(
+                impersonate, proxy_url=active_route.proxy_url
+            )
             if is_detail_route
             else await self._get_or_create_cffi_session(impersonate)
         )

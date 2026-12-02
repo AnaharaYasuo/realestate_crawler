@@ -39,3 +39,4 @@
 - **尚早な検証の排除**: 基底パーサー（`MizuhoParser`）では `clean_parsed_item` を呼び出さず、各派生クラス（`MizuhoMansionParser`, `MizuhoKodateParser`, `MizuhoTochiParser`）が種別固有フィールド（間取り、面積、構造等）を設定し終えた後、または `_parsePageCore` / `baseParser` の末尾で一括検証する。
 - **Playwright終了処理の安全性**: `mizuho_bypass.py` において、`async with async_playwright()` による自動終了後の二重クローズ例外を安全に処理し、偽陽性のERRORログを出力させない。
 - **戸建パーサーの投資用・非住宅混入ガード (Issue #1955)**: `MizuhoKodateParser._parsePropertyDetailPage` では URL に `/investors/` が含まれる場合、または物件名に非戸建・一棟キーワード（`一棟`, `工場`, `倉庫`, `アパート`, `ビル`, `事務所`, `店舗`）が含まれる場合に `SkipPropertyException` を送出し、一棟収益物件や工場の戸建テーブル混入を防止する。
+- **交通アクセス所要時間未記載ガード (Issue #1955, #1956)**: 居住用物件（戸建・マンション）において、元HTMLの「交通」欄がバス停名・駅名のみで所要時間（徒歩・バス・車・距離等）の記載自体が存在しない場合は、`SkipPropertyException` を送出して不完全データの登録を防止する。

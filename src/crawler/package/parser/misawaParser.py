@@ -134,40 +134,38 @@ class MisawaParser(ParserBase):
             price = self._extract_card_price(section)
             yield ListItem(url=full_url, price=price)
 
-    async def parseNextPage(self, response: BeautifulSoup):
-        # 検索結果（物件一覧）が空の場合は次ページが存在しても探索を打ち切る (無限ループ防止 Issue #1092)
-        # searchList要素が存在し、かつ物件セクションや詳細リンクが0件の場合は空結果ページとみなす
-        search_list = response.select_one('div.searchList')
-        if search_list is not None:
-            has_items = bool(
-                search_list.select('div.section')
-                or search_list.select(_DETAIL_LINK_SELECTOR)
-            )
-            if not has_items:
-                return ""
-
-        # 多重セレクターおよびテキスト・属性探索によるフォールバック
-        next_tag = (
-            response.select_one('li.next a')
-            or response.select_one('.pager .next a')
-            or response.select_one('.pagination .next a')
-            or response.select_one('a[rel="next"]')
-            or response.select_one('a.next')
-        )
-        if next_tag is not None:
-            href = next_tag.get('href')
-            if href:
-                return self.getRootDestUrl(href)
-
-        # テキスト・記号マッチフォールバック
+    @staticmethod
+    def _find_next_page_href_by_text(response: BeautifulSoup) -> str:
         for a in response.select('.pager a, .pagination a, ul.paging a'):
             text = a.get_text().strip()
             if "次" in text or "next" in text.lower() or text in (">", "»", "＞"):
                 href = a.get('href')
                 if href:
+                    return href
+        return ""
+
+    @staticmethod
+    def _has_search_list_items(response: BeautifulSoup) -> bool:
+        search_list = response.select_one('div.searchList')
+        if search_list is None:
+            return True
+        return bool(search_list.select('div.section') or search_list.select(_DETAIL_LINK_SELECTOR))
+
+    async def parseNextPage(self, response: BeautifulSoup):
+        # 検索結果（物件一覧）が空の場合は次ページが存在しても探索を打ち切る (無限ループ防止 Issue #1092)
+        if not self._has_search_list_items(response):
+            return ""
+
+        # 多重セレクターおよびテキスト・属性探索によるフォールバック
+        for sel in ('li.next a', '.pager .next a', '.pagination .next a', 'a[rel="next"]', 'a.next'):
+            next_tag = response.select_one(sel)
+            if next_tag is not None:
+                href = next_tag.get('href')
+                if href:
                     return self.getRootDestUrl(href)
 
-        return ""
+        fallback_href = self._find_next_page_href_by_text(response)
+        return self.getRootDestUrl(fallback_href) if fallback_href else ""
 
     def getRootXpath(self):
         return self.selectors.get('root_xpath', "//ul[contains(@class, 'bukken-list')]/li/a/@href")
@@ -802,7 +800,13 @@ class MisawaKodateParser(MisawaParser, KodateParserBase):
         if item.tochiMenseki and getattr(item, 'maguchi', None) and item.maguchi > 0:
             item.okuyuki = round(item.tochiMenseki / item.maguchi, 2)
             item.okuyukiStr = f"{item.okuyuki}m"
-            
+
+        if getattr(item, "traffic", None):
+            from package.parser.baseParser import SkipPropertyException
+            from package.utils.data_validator import PropertyDataValidator
+            if not PropertyDataValidator._has_traffic_minutes(item):
+                raise SkipPropertyException(f"Misawa kodate missing source traffic minutes: {item.traffic}")
+
         return item
 
     def _parseTochiMensekiStr(self, response, specs=None):
