@@ -144,20 +144,25 @@ class MisawaParser(ParserBase):
                     return href
         return ""
 
+    @staticmethod
+    def _has_search_list_items(response: BeautifulSoup) -> bool:
+        search_list = response.select_one('div.searchList')
+        if search_list is None:
+            return True
+        return bool(search_list.select('div.section') or search_list.select(_DETAIL_LINK_SELECTOR))
+
     async def parseNextPage(self, response: BeautifulSoup):
         # 検索結果（物件一覧）が空の場合は次ページが存在しても探索を打ち切る (無限ループ防止 Issue #1092)
-        search_list = response.select_one('div.searchList')
-        if search_list is not None and not (
-            search_list.select('div.section') or search_list.select(_DETAIL_LINK_SELECTOR)
-        ):
+        if not self._has_search_list_items(response):
             return ""
 
         # 多重セレクターおよびテキスト・属性探索によるフォールバック
         for sel in ('li.next a', '.pager .next a', '.pagination .next a', 'a[rel="next"]', 'a.next'):
             next_tag = response.select_one(sel)
-            href = next_tag.get('href') if next_tag is not None else None
-            if href:
-                return self.getRootDestUrl(href)
+            if next_tag is not None:
+                href = next_tag.get('href')
+                if href:
+                    return self.getRootDestUrl(href)
 
         fallback_href = self._find_next_page_href_by_text(response)
         return self.getRootDestUrl(fallback_href) if fallback_href else ""
