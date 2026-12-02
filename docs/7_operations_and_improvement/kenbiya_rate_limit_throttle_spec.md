@@ -101,3 +101,6 @@
   - `kenbiya_config.py` に一覧稼働中マーカー（`register_list_crawl_active()` / `unregister_list_crawl_active()` / `is_any_list_crawl_active()`、PID 生存確認付き）と `KenbiyaRoute(proxy_url, interface, rotate_wait_sec)` / `resolve_kenbiya_route_for_url(url)` を導入する。Windows 環境では `os.kill(pid, 0)` がコンソールプロセス群へ `CTRL_C_EVENT` (SIGINT) を送信してしまうため、`_is_pid_alive()` は Win32 `OpenProcess` / `GetExitCodeProcess`（`ctypes`）で安全に生存判定を行う（Issue #1976）。
   - 各プロセスは一覧クロール開始時にマーカーを登録し、一覧終了時（`_wait_for_active_fire_and_forget_threads()` 開始時および `main.py` の `finally`）にマーカーを解除する。全プロセスの一覧クロールが完了（マーカー 0 件）すると、詳細ページも自動的に高速な一覧側ルート（`wan_pp2` / `KENBIYA_LIST_PROXY` / 15 秒ローテーション）へ切り替わる。
   - `KenbiyaParserBase` はリクエストごとに解決した `KenbiyaRoute` を `self._active_route` として変数保持し、503 検知時の切断・待機・再接続は必ず `self._active_route.interface` / `self._active_route.rotate_wait_sec` を参照して制御することで、切替境界での PPPoE インターフェース取り違えを構造的に防止する。
+- **一時的な HTTP 500/502/504 のリトライ・単件スキップ ＆ 中断イベント時の誤 `TimeoutError` 防止（Issue #1993）**:
+  - `KenbiyaParserBase._handle_curl_cffi_response()` にて HTTP 500 / 502 / 504 を受信した場合、即座に `ServerBusyException`（全詳細ワーカー打ち切り）を送出せず、短時間バックオフ後に `None` を返してリトライし、リトライ上限超過時は当該 1 件のみスキップして他物件の処理を継続する（503 は従来どおり PPPoE IP 切替で復旧）。
+  - `api.py` の `_check_wait_results()` にて、`_server_busy_abort_event.is_set()` が立っている場合も `STOP_FLAG_FILE` と同様に実行中スレッドに対する誤 `TimeoutError` 送出を抑止する。

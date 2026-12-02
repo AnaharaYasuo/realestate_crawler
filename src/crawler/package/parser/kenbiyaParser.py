@@ -1029,8 +1029,14 @@ class KenbiyaParserBase(ParserBase):
             KenbiyaParserBase._invalidate_waf_cookies()
             await asyncio.sleep(3)
             return None
-        if last_status in (500, 502, 503, 504):
-            if last_status == 503 and await self._handle_503_with_pppoe_recovery(
+        if last_status in (500, 502, 504):
+            logging.warning(
+                f"[KenbiyaTransient5xx] HTTP {last_status} for {url} (attempt {attempt}); backing off before retry."
+            )
+            await asyncio.sleep(3)
+            return None
+        if last_status == 503:
+            if await self._handle_503_with_pppoe_recovery(
                 url, route=getattr(self, "_active_route", None)
             ):
                 return None
