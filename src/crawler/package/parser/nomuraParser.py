@@ -825,6 +825,12 @@ class NomuraMansionParser(NomuraParser, MansionParserBase):
         
         item.chikunengetsuStr = self._parseChikunengetsuStr(response)
         item.chikunengetsu = self._parseChikunengetsu(response)
+        if item.chikunengetsu and getattr(item.chikunengetsu, "year", 9999) < 1900:
+            raise SkipPropertyException(f"Nomura mansion invalid source built year skipped: {item.chikunengetsuStr}")
+        if item.chikunengetsuStr:
+            year_match = re.search(r"(\d{4})年", str(item.chikunengetsuStr))
+            if year_match and int(year_match.group(1)) < 1900:
+                raise SkipPropertyException(f"Nomura mansion invalid source built year skipped: {item.chikunengetsuStr}")
         item.soukosuStr = self._parseSoukosuStr(response)
         item.soukosu = self._parseSouKosu(response)
 

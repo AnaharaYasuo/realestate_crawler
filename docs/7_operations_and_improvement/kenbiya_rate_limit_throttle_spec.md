@@ -106,3 +106,6 @@
   - `api.py` の `_check_wait_results()` にて、`_server_busy_abort_event.is_set()` が立っている場合も `STOP_FLAG_FILE` と同様に実行中スレッドに対する誤 `TimeoutError` 送出を抑止する。
 
 - **[#1998] 詳細ページ用 `curl_cffi` セッションの IP ローテーション連動リセット**: `KenbiyaParserBase._get_or_create_detail_cffi_session()` でも `_waf_cookie_version` を追跡し、いずれかの並行プロセスで 503 による IP ローテーション（`_invalidate_waf_cookies()`）が発生した際に、詳細用セッションと旧 IP 紐づき Cookie を全並行プロセスで破棄・再作成する。
+
+- **[#2000] 詳細セッションのホーム画面軽量ウォームアップ＆モダンブラウザ指紋への限定**: `KenbiyaParserBase._get_or_create_detail_cffi_session()` の新規作成・IPローテーション後再作成時に、詳細ルート用プロキシ経由で `KENBIYA_HOME_URL` への軽量ウォームアップ GET を実行して初期 Cookie を取得する（`KENBIYA_WAF_WARMUP_DISABLED=true` で無効化可）。あわせて `_IMPERSONATE_PROFILES` から古いブラウザプロファイル（`edge99`, `chrome110`, `safari15_3` 等）を除外しモダンプロファイルに限定する。
+- **[#2000] IPローテーション復帰時のスタガー待機をデフォルト無効化**: 全プロセス共通ファイルロック（`_throttle_before_request`）でリクエスト間隔が直列化されているため、`DEFAULT_RECOVERY_RESUME_JITTER_MIN_SEC` / `DEFAULT_RECOVERY_RESUME_JITTER_MAX_SEC` を `0.0` に変更し、復帰時の不要な空白待機（最大45秒）を廃止する。

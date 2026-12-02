@@ -444,6 +444,11 @@ class MizuhoMansionParser(MizuhoParser, MansionParserBase):
         item.balconyMensekiStr = specs.get("バルコニー面積", "")
         item.saikou = specs.get("主要採光面", "")
 
+        if getattr(item, "traffic", None):
+            from package.utils.data_validator import PropertyDataValidator
+            if not PropertyDataValidator._has_traffic_minutes(item):
+                raise SkipPropertyException(f"Mizuho mansion missing source traffic minutes: {item.traffic}")
+
         return item
 
 class MizuhoKodateParser(MizuhoParser, KodateParserBase):
@@ -551,6 +556,11 @@ class MizuhoKodateParser(MizuhoParser, KodateParserBase):
         item.kuiki = specs.get("都市計画", "")
         item.setsudou = self._parseSetsudou(response, specs)
         apply_road_details_to_item(item, item.setsudou)
+
+        if getattr(item, "traffic", None):
+            from package.utils.data_validator import PropertyDataValidator
+            if not PropertyDataValidator._has_traffic_minutes(item):
+                raise SkipPropertyException(f"Mizuho kodate missing source traffic minutes: {item.traffic}")
 
         return item
 
