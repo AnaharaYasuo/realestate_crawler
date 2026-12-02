@@ -930,7 +930,13 @@ class KenbiyaParserBase(ParserBase):
 
         current_loop = asyncio.get_running_loop()
         existing = getattr(self, "_detail_cffi_session", None)
-        if existing is not None and getattr(self, "_detail_cffi_session_loop", None) is current_loop:
+        existing_loop = getattr(self, "_detail_cffi_session_loop", None)
+        existing_ver = getattr(self, "_detail_cffi_session_version", -1)
+        if (
+            existing is not None
+            and existing_loop is current_loop
+            and existing_ver == self._waf_cookie_version
+        ):
             return existing
         if existing is not None:
             try:
@@ -940,6 +946,7 @@ class KenbiyaParserBase(ParserBase):
         session = AsyncSession(impersonate=impersonate)
         self._detail_cffi_session = session
         self._detail_cffi_session_loop = current_loop
+        self._detail_cffi_session_version = self._waf_cookie_version
         return session
 
     async def _get_with_curl_cffi(
