@@ -566,6 +566,8 @@ def test_rotate_pppoe_ip_uses_url_specific_interface(monkeypatch, tmp_path):
 
 def test_detail_cffi_session_resets_on_waf_cookie_version_change():
     """IPローテーションによる _waf_cookie_version 更新時に詳細用 curl_cffi セッションが破棄・再作成されることを検証"""
+    import sys
+    import types
     from unittest.mock import AsyncMock, MagicMock, patch
     from package.parser.kenbiyaParser import KenbiyaMansionParser, KenbiyaParserBase
 
@@ -579,8 +581,16 @@ def test_detail_cffi_session_resets_on_waf_cookie_version_change():
         created_sessions.append(sess)
         return sess
 
+    fake_requests_mod = types.ModuleType("curl_cffi.requests")
+    fake_requests_mod.AsyncSession = fake_async_session
+    fake_curl_cffi_mod = types.ModuleType("curl_cffi")
+    fake_curl_cffi_mod.requests = fake_requests_mod
+
     async def _run():
-        with patch("curl_cffi.requests.AsyncSession", side_effect=fake_async_session):
+        with patch.dict(
+            sys.modules,
+            {"curl_cffi": fake_curl_cffi_mod, "curl_cffi.requests": fake_requests_mod},
+        ):
             s1 = await parser._get_or_create_detail_cffi_session("chrome131")
             s2 = await parser._get_or_create_detail_cffi_session("chrome131")
             assert s1 is s2
