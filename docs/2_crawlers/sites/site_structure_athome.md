@@ -20,8 +20,10 @@
   - タイトル・スペックテーブルいずれにも所在階表記が存在せず、「タウンハウス」「テラスハウス」等の低層連棟住宅（`物件種目` がタウンハウス）である場合は、居住用戸建類似物件として `SkipPropertyException` でスキップし、パースエラー・必須項目欠損アラートの誤検知を防止する (Issue #1402)。
 
 
-## PropertyTypeSwitch 後の `/buy_other/` ガード仕様 (#1808)
+## PropertyTypeSwitch 後の `/buy_other/` ガード仕様 (#1808, #1463)
 - `AthomeMansionParser._parsePropertyDetailPage`: 区分マンションには土地面積が不要なため、`_check_buy_other_land_area` 呼び出しを行わない。
 - `AthomeKodateParser._parsePropertyDetailPage`: `PropertyTypeSwitch` により `invest_kodate` 等へスイッチされた場合（`_switched_from_property_type` が設定されている場合）は、`PATH_BUY_OTHER` / `PATH_TOUSHI` による一律スキップを適用しない。
+  - `/buy_other/` ページでは建物面積が「使用部分面積」ラベルで記載されるため、`tatemonoMensekiStr` のフォールバックに `specs.get("使用部分面積", "")` を含める (#1463)。
+  - `/buy_other/` ページで元サイト側に土地面積または建物面積の記載がない（`tochiMenseki` または `tatemonoMenseki` が未抽出または 0 以下）場合は `SkipPropertyException` でスキップし、欠損レコードの保存を防止する (#1463)。
 - `AthomeParser._extract_walk_minutes` / `_apply_bus_minutes_to_item`: 分譲地・複数区画物件等で表記されるレンジ形式の所要時間（例: `徒歩19～20分`, `徒歩1500～1600m`, `バス10～12分`）の下限値を確実に抽出し、`railwayWalkMinute*` / `busWalkMinute*` の欠損を防ぐ。
 - `AthomeKodateParser._parsePropertyDetailPage`: 種別スイッチ（`_switched_from_property_type`）経由で `/buy_other/`（売その他）が戸建パーサーへ流入した場合、`tatemonoMenseki` または `tochiMenseki` が欠損・5.0㎡以下（`0.0㎡` 等）の物件は `SkipPropertyException` で除外する。

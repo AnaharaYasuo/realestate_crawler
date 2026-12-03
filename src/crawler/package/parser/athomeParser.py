@@ -1072,13 +1072,13 @@ class AthomeKodateParser(AthomeParser, KodateParserBase):
                 f"Athome kodate buy_other invalid/missing tochiMenseki ({item.tochiMenseki}) skipped: {page_url}"
             )
 
-    def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
-        page_url = getattr(item, "pageUrl", "") or ""
-        name = self._parsePropertyName(response)
-        specs_pre = self._get_specs_table(response)
-        shumoku = str(specs_pre.get("物件種目", "") or specs_pre.get("種別", ""))
+    def _guard_non_kodate_property(self, item, page_url: str, name: str, shumoku: str) -> bool:
         switched = bool(getattr(item, "_switched_from_property_type", None))
-        non_kodate_paths = (PATH_BLDG, "/mansion/", PATH_TOCHI) if switched else (PATH_BUY_OTHER, PATH_TOUSHI, PATH_BLDG, "/mansion/", PATH_TOCHI)
+        non_kodate_paths = (
+            (PATH_BLDG, "/mansion/", PATH_TOCHI)
+            if switched
+            else (PATH_BUY_OTHER, PATH_TOUSHI, PATH_BLDG, "/mansion/", PATH_TOCHI)
+        )
         if (
             any(kw in page_url for kw in non_kodate_paths)
             or any(kw in name for kw in ("一棟売アパート", "一棟売マンション"))
@@ -1086,32 +1086,31 @@ class AthomeKodateParser(AthomeParser, KodateParserBase):
             or "売地" in shumoku
         ):
             raise SkipPropertyException(f"Non-kodate property skipped: {page_url} ({name} / {shumoku})")
+        return switched
+
+    def _apply_kodate_areas(self, item, response: BeautifulSoup, specs: dict) -> None:
+        tochi_keys = ("土地面積", "敷地面積", "区画面積", "公簿面積", "実測面積", "面積")
+        tatemono_keys = ("建物面積", "延床面積", "延べ面積", "延床", "使用部分面積")
+
+        item.tochiMensekiStr = next((specs[k] for k in tochi_keys if specs.get(k)), "") or self.get_tochi_menseki_str(response)
+        if item.tochiMensekiStr:
+            item.tochiMenseki = converter.parse_menseki(item.tochiMensekiStr)
+
+        item.tatemonoMensekiStr = next((specs[k] for k in tatemono_keys if specs.get(k)), "") or self.get_tatemono_menseki_str(response)
+        if item.tatemonoMensekiStr:
+            item.tatemonoMenseki = converter.parse_menseki(item.tatemonoMensekiStr)
+
+    def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
+        page_url = getattr(item, "pageUrl", "") or ""
+        name = self._parsePropertyName(response)
+        specs_pre = self._get_specs_table(response)
+        shumoku = str(specs_pre.get("物件種目", "") or specs_pre.get("種別", ""))
+        switched = self._guard_non_kodate_property(item, page_url, name, shumoku)
         item = super()._parsePropertyDetailPage(item, response)
         specs = specs_pre
 
         item.madori = self._parseMadori(response, specs) or self.get_madori(response)
-
-        item.tochiMensekiStr = (
-            specs.get("土地面積", "")
-            or specs.get("敷地面積", "")
-            or specs.get("区画面積", "")
-            or specs.get("公簿面積", "")
-            or specs.get("実測面積", "")
-            or specs.get("面積", "")
-            or self.get_tochi_menseki_str(response)
-        )
-        if item.tochiMensekiStr:
-            item.tochiMenseki = converter.parse_menseki(item.tochiMensekiStr)
-
-        item.tatemonoMensekiStr = (
-            specs.get("建物面積", "")
-            or specs.get("延床面積", "")
-            or specs.get("延べ面積", "")
-            or specs.get("延床", "")
-            or self.get_tatemono_menseki_str(response)
-        )
-        if item.tatemonoMensekiStr:
-            item.tatemonoMenseki = converter.parse_menseki(item.tatemonoMensekiStr)
+        self._apply_kodate_areas(item, response, specs)
 
         self._validate_switched_buy_other_areas(item, page_url, switched)
 
