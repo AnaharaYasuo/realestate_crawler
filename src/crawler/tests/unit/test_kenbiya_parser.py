@@ -831,12 +831,12 @@ async def test_cffi_session_reuse_and_invalidation(monkeypatch):
     await s3.close()
 
 
-def test_fire_and_forget_wait_timeout_default_is_12_hours(monkeypatch):
-    """CRAWLER_FIRE_AND_FORGET_WAIT_TIMEOUT のデフォルトが 86400.0 秒（24時間）であることを検証"""
+def test_fire_and_forget_wait_timeout_default_is_disabled(monkeypatch):
+    """CRAWLER_FIRE_AND_FORGET_WAIT_TIMEOUT のデフォルトが 0.0（タイムアウト無効）であることを検証"""
     from package.api import api as api_mod
 
     monkeypatch.delenv("CRAWLER_FIRE_AND_FORGET_WAIT_TIMEOUT", raising=False)
-    assert api_mod._get_fire_and_forget_wait_timeout() == 86400.0
+    assert api_mod._get_fire_and_forget_wait_timeout() == 0.0
 
 
 @pytest.mark.asyncio
