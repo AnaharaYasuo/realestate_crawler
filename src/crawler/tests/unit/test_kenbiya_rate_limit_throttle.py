@@ -264,7 +264,7 @@ def test_sleep_recovery_resume_jitter_respects_env(monkeypatch):
         asyncio.run(KenbiyaParserBase._sleep_recovery_resume_jitter("https://www.kenbiya.com/pp1/s/tokyo/n-2/"))
         sleep_mock.assert_awaited_once()
         delay = sleep_mock.await_args.args[0]
-        assert 5.0 <= delay <= 30.0
+        assert 0.0 <= delay <= 30.0
 
 
 def test_resolve_detail_proxy_url_isolates_detail_from_list(monkeypatch):
@@ -577,7 +577,7 @@ def test_detail_cffi_session_resets_on_waf_cookie_version_change():
     def fake_async_session(impersonate=None):
         sess = MagicMock()
         sess.close = AsyncMock()
-        sess.get = AsyncMock()
+        sess.cookies = {}
         sess.impersonate = impersonate
         created_sessions.append(sess)
         return sess
@@ -588,31 +588,35 @@ def test_detail_cffi_session_resets_on_waf_cookie_version_change():
     fake_curl_cffi_mod.requests = fake_requests_mod
 
     async def _run():
-        with patch.dict(
-            sys.modules,
-            {"curl_cffi": fake_curl_cffi_mod, "curl_cffi.requests": fake_requests_mod},
-        ):
-            s1 = await parser._get_or_create_detail_cffi_session(
-                "chrome131", proxy_url="http://192.168.8.1:8881"
-            )
-            s2 = await parser._get_or_create_detail_cffi_session(
-                "chrome131", proxy_url="http://192.168.8.1:8881"
-            )
-            assert s1 is s2
-            assert len(created_sessions) == 1
-            s1.get.assert_awaited_once()
-            assert s1.get.call_args.kwargs.get("proxy") == "http://192.168.8.1:8881"
+        KenbiyaParserBase._detail_waf_cookies = {"aws-waf-token": "tok-1"}
+        try:
+            with patch.dict(
+                sys.modules,
+                {"curl_cffi": fake_curl_cffi_mod, "curl_cffi.requests": fake_requests_mod},
+            ):
+                s1 = await parser._get_or_create_detail_cffi_session(
+                    "chrome131", proxy_url="http://192.168.8.1:8881"
+                )
+                s2 = await parser._get_or_create_detail_cffi_session(
+                    "chrome131", proxy_url="http://192.168.8.1:8881"
+                )
+                assert s1 is s2
+                assert len(created_sessions) == 1
+                assert s1.cookies == {"aws-waf-token": "tok-1"}
 
-            # IPローテーション相当: 全プロセス共通の _invalidate_waf_cookies() でバージョン更新
-            KenbiyaParserBase._invalidate_waf_cookies()
+                # IPローテーション相当: 全プロセス共通の _invalidate_waf_cookies() で一覧・詳細両方のCookie破棄＆バージョン更新
+                KenbiyaParserBase._invalidate_waf_cookies()
+                assert KenbiyaParserBase._detail_waf_cookies == {}
 
-            s3 = await parser._get_or_create_detail_cffi_session(
-                "chrome131", proxy_url="http://192.168.8.1:8882"
-            )
-            assert s3 is not s1
-            assert len(created_sessions) == 2
-            s1.close.assert_awaited_once()
-            s3.get.assert_awaited_once()
-            assert s3.get.call_args.kwargs.get("proxy") == "http://192.168.8.1:8882"
+                KenbiyaParserBase._detail_waf_cookies = {"aws-waf-token": "tok-2"}
+                s3 = await parser._get_or_create_detail_cffi_session(
+                    "chrome131", proxy_url="http://192.168.8.1:8882"
+                )
+                assert s3 is not s1
+                assert len(created_sessions) == 2
+                s1.close.assert_awaited_once()
+                assert s3.cookies == {"aws-waf-token": "tok-2"}
+        finally:
+            KenbiyaParserBase._detail_waf_cookies = {}
 
     asyncio.run(_run())

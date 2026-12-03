@@ -766,14 +766,84 @@ class KenbiyaParserBase(ParserBase):
     _waf_user_agent: str | None = None
     _waf_cookies_fetched_at: float = 0.0
     _waf_cookie_version: int = 0
+    _detail_waf_cookies: dict[str, str] = {}
+    _detail_waf_user_agent: str | None = None
+    _detail_waf_cookies_fetched_at: float = 0.0
+    _detail_waf_proxy_url: str | None = None
     WAF_COOKIE_TTL_SEC: float = env_float("KENBIYA_WAF_COOKIE_TTL_SEC", DEFAULT_WAF_COOKIE_TTL_SEC)
 
     @classmethod
     def _invalidate_waf_cookies(cls) -> None:
-        """キャッシュ済み WAF Cookie を破棄し、再利用中の curl_cffi セッションを次回リセットさせる。"""
+        """キャッシュ済み WAF Cookie（一覧・詳細両方）を破棄し、再利用中の curl_cffi セッションを次回リセットさせる。"""
         cls._waf_cookies = {}
         cls._waf_cookies_fetched_at = 0.0
+        cls._detail_waf_cookies = {}
+        cls._detail_waf_cookies_fetched_at = 0.0
+        cls._detail_waf_proxy_url = None
         cls._waf_cookie_version += 1
+
+    @classmethod
+    async def _fetch_chrome_waf_cookies(
+        cls, proxy_url: str | None = None
+    ) -> tuple[dict[str, str], str | None]:
+        """実 Chrome (headless=False) でトップページを開き WAF Cookie と User-Agent を取得する。"""
+        from playwright.async_api import async_playwright
+
+        async with async_playwright() as p:
+            launch_kwargs: dict[str, Any] = {
+                "channel": "chrome",
+                "headless": False,
+                "args": ["--disable-blink-features=AutomationControlled"],
+            }
+            if proxy_url:
+                launch_kwargs["proxy"] = {"server": proxy_url}
+            browser = await p.chromium.launch(**launch_kwargs)
+            try:
+                context = await browser.new_context()
+                page = await context.new_page()
+                await page.add_init_script(
+                    "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
+                )
+                await page.goto(
+                    KENBIYA_HOME_URL,
+                    wait_until="domcontentloaded",
+                    timeout=DEFAULT_WAF_WARMUP_GOTO_TIMEOUT_MS,
+                )
+                ua = await page.evaluate("navigator.userAgent")
+                cookies = {c["name"]: c["value"] for c in await context.cookies()}
+                return cookies, ua
+            finally:
+                await browser.close()
+
+    @classmethod
+    async def _warmup_detail_waf_cookies(
+        cls, proxy_url: str | None = None, force: bool = False
+    ) -> None:
+        """実 Chrome (headless=False) を詳細ルート用プロキシ経由で起動し、詳細専用 WAF Cookie と User-Agent を取得する。"""
+        if env_bool("KENBIYA_WAF_WARMUP_DISABLED", False):
+            return
+        proxy_changed = bool(cls._detail_waf_proxy_url and proxy_url and cls._detail_waf_proxy_url != proxy_url)
+        is_expired = (
+            cls._detail_waf_cookies_fetched_at > 0.0
+            and (time.monotonic() - cls._detail_waf_cookies_fetched_at) >= cls.WAF_COOKIE_TTL_SEC
+        )
+        if cls._detail_waf_cookies and not force and not is_expired and not proxy_changed:
+            return
+        if is_expired or proxy_changed:
+            cls._detail_waf_cookies = {}
+            cls._detail_waf_cookies_fetched_at = 0.0
+            cls._detail_waf_proxy_url = None
+        try:
+            cookies, ua = await cls._fetch_chrome_waf_cookies(proxy_url=proxy_url)
+            if cookies:
+                cls._detail_waf_cookies = cookies
+                cls._detail_waf_cookies_fetched_at = time.monotonic()
+                cls._detail_waf_proxy_url = proxy_url
+                cls._waf_cookie_version += 1
+            if ua:
+                cls._detail_waf_user_agent = ua
+        except Exception as e:
+            logging.warning(f"Kenbiya detail WAF cookie warmup skipped: {e}")
 
     @classmethod
     async def _warmup_waf_cookies(cls, force: bool = False) -> None:
@@ -789,35 +859,13 @@ class KenbiyaParserBase(ParserBase):
         if is_expired:
             cls._invalidate_waf_cookies()
         try:
-            from playwright.async_api import async_playwright
-
-            async with async_playwright() as p:
-                browser = await p.chromium.launch(
-                    channel="chrome",
-                    headless=False,
-                    args=["--disable-blink-features=AutomationControlled"],
-                )
-                try:
-                    context = await browser.new_context()
-                    page = await context.new_page()
-                    await page.add_init_script(
-                        "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
-                    )
-                    await page.goto(
-                        KENBIYA_HOME_URL,
-                        wait_until="domcontentloaded",
-                        timeout=DEFAULT_WAF_WARMUP_GOTO_TIMEOUT_MS,
-                    )
-                    ua = await page.evaluate("navigator.userAgent")
-                    cookies = {c["name"]: c["value"] for c in await context.cookies()}
-                    if cookies:
-                        cls._waf_cookies = cookies
-                        cls._waf_cookies_fetched_at = time.monotonic()
-                        cls._waf_cookie_version += 1
-                    if ua:
-                        cls._waf_user_agent = ua
-                finally:
-                    await browser.close()
+            cookies, ua = await cls._fetch_chrome_waf_cookies()
+            if cookies:
+                cls._waf_cookies = cookies
+                cls._waf_cookies_fetched_at = time.monotonic()
+                cls._waf_cookie_version += 1
+            if ua:
+                cls._waf_user_agent = ua
         except Exception as e:
             logging.warning(f"Kenbiya WAF cookie warmup skipped: {e}")
 
@@ -927,8 +975,8 @@ class KenbiyaParserBase(ParserBase):
     ) -> Any:
         """詳細ページ専用の独立 curl_cffi セッション（一覧用 Cookie と完全分離）を返す。
 
-        新規作成・IPローテーション後の再作成時には、詳細用プロキシ経由でトップページへ
-        軽量ウォームアップ GET を行い、詳細セッション固有の初期 Cookie を取得する。
+        新規作成・IPローテーション後・プロキシ切替後の再作成時には、実 Chrome で取得した
+        詳細専用 WAF Cookie（`_detail_waf_cookies`）をセッションへ反映する。
         """
         from curl_cffi.requests import AsyncSession
 
@@ -936,10 +984,12 @@ class KenbiyaParserBase(ParserBase):
         existing = getattr(self, "_detail_cffi_session", None)
         existing_loop = getattr(self, "_detail_cffi_session_loop", None)
         existing_ver = getattr(self, "_detail_cffi_session_version", -1)
+        existing_proxy = getattr(self, "_detail_cffi_session_proxy", None)
         if (
             existing is not None
             and existing_loop is current_loop
             and existing_ver == self._waf_cookie_version
+            and existing_proxy == proxy_url
         ):
             return existing
         if existing is not None:
@@ -948,17 +998,12 @@ class KenbiyaParserBase(ParserBase):
             except Exception as close_exc:
                 logging.debug(f"Failed to close previous detail curl_cffi session: {close_exc}")
         session = AsyncSession(impersonate=impersonate)
-        if not env_bool("KENBIYA_WAF_WARMUP_DISABLED", False):
-            warmup_kwargs: dict[str, Any] = {"timeout": DEFAULT_HTTP_REQUEST_TIMEOUT_SEC}
-            if proxy_url:
-                warmup_kwargs["proxy"] = proxy_url
-            try:
-                await session.get(KENBIYA_HOME_URL, **warmup_kwargs)
-            except Exception as warmup_exc:
-                logging.debug(f"Detail session home warmup skipped/failed: {warmup_exc}")
+        if self._detail_waf_cookies:
+            session.cookies.update(dict(self._detail_waf_cookies))
         self._detail_cffi_session = session
         self._detail_cffi_session_loop = current_loop
         self._detail_cffi_session_version = self._waf_cookie_version
+        self._detail_cffi_session_proxy = proxy_url
         return session
 
     async def _get_with_curl_cffi(
@@ -967,7 +1012,9 @@ class KenbiyaParserBase(ParserBase):
         active_route = resolve_kenbiya_route_for_url(url)
         self._active_route = active_route
         is_detail_route = is_kenbiya_detail_url(url) and bool(active_route.proxy_url)
-        if not is_detail_route:
+        if is_detail_route:
+            await self._warmup_detail_waf_cookies(proxy_url=active_route.proxy_url)
+        else:
             await self._warmup_waf_cookies()
         if KenbiyaParserBase._session_impersonate is None:
             KenbiyaParserBase._session_impersonate = os.getenv(
@@ -984,7 +1031,9 @@ class KenbiyaParserBase(ParserBase):
         req_headers.setdefault("Referer", random.choice(self._REFERERS))
         req_headers.setdefault("DNT", "1")
         req_headers.setdefault("Upgrade-Insecure-Requests", "1")
-        if not is_detail_route and self._waf_user_agent:
+        if is_detail_route and self._detail_waf_user_agent:
+            req_headers["User-Agent"] = self._detail_waf_user_agent
+        elif not is_detail_route and self._waf_user_agent:
             req_headers["User-Agent"] = self._waf_user_agent
         cffi_session = (
             await self._get_or_create_detail_cffi_session(

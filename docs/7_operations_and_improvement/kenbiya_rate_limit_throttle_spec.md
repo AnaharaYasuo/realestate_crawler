@@ -109,3 +109,4 @@
 
 - **[#2000] 詳細セッションのホーム画面軽量ウォームアップ＆モダンブラウザ指紋への限定**: `KenbiyaParserBase._get_or_create_detail_cffi_session()` の新規作成・IPローテーション後再作成時に、詳細ルート用プロキシ経由で `KENBIYA_HOME_URL` への軽量ウォームアップ GET を実行して初期 Cookie を取得する（`KENBIYA_WAF_WARMUP_DISABLED=true` で無効化可）。あわせて `_IMPERSONATE_PROFILES` から古いブラウザプロファイル（`edge99`, `chrome110`, `safari15_3` 等）を除外しモダンプロファイルに限定する。
 - **[#2000] IPローテーション復帰時のスタガー待機をデフォルト無効化**: 全プロセス共通ファイルロック（`_throttle_before_request`）でリクエスト間隔が直列化されているため、`DEFAULT_RECOVERY_RESUME_JITTER_MIN_SEC` / `DEFAULT_RECOVERY_RESUME_JITTER_MAX_SEC` を `0.0` に変更し、復帰時の不要な空白待機（最大45秒）を廃止する。
+- **[#2006] 詳細ルート専用の実 Chrome (`headless=False`) WAF Cookie ウォームアップ**: `KenbiyaParserBase._warmup_detail_waf_cookies(proxy_url=...)` を追加し、詳細ルート用プロキシ（`wan_pp1` / 切替後は `wan_pp2`）経由で実 Chrome を起動して JS チャレンジ通過済み WAF Cookie と User-Agent を一覧用とは独立して取得・反映する。IPローテーション（`_invalidate_waf_cookies()`）やプロキシ切替時に自動破棄・再取得する。
