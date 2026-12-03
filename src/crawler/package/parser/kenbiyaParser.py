@@ -783,6 +783,39 @@ class KenbiyaParserBase(ParserBase):
         cls._waf_cookie_version += 1
 
     @classmethod
+    async def _fetch_chrome_waf_cookies(
+        cls, proxy_url: str | None = None
+    ) -> tuple[dict[str, str], str | None]:
+        """実 Chrome (headless=False) でトップページを開き WAF Cookie と User-Agent を取得する。"""
+        from playwright.async_api import async_playwright
+
+        async with async_playwright() as p:
+            launch_kwargs: dict[str, Any] = {
+                "channel": "chrome",
+                "headless": False,
+                "args": ["--disable-blink-features=AutomationControlled"],
+            }
+            if proxy_url:
+                launch_kwargs["proxy"] = {"server": proxy_url}
+            browser = await p.chromium.launch(**launch_kwargs)
+            try:
+                context = await browser.new_context()
+                page = await context.new_page()
+                await page.add_init_script(
+                    "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
+                )
+                await page.goto(
+                    KENBIYA_HOME_URL,
+                    wait_until="domcontentloaded",
+                    timeout=DEFAULT_WAF_WARMUP_GOTO_TIMEOUT_MS,
+                )
+                ua = await page.evaluate("navigator.userAgent")
+                cookies = {c["name"]: c["value"] for c in await context.cookies()}
+                return cookies, ua
+            finally:
+                await browser.close()
+
+    @classmethod
     async def _warmup_detail_waf_cookies(
         cls, proxy_url: str | None = None, force: bool = False
     ) -> None:
@@ -801,39 +834,14 @@ class KenbiyaParserBase(ParserBase):
             cls._detail_waf_cookies_fetched_at = 0.0
             cls._detail_waf_proxy_url = None
         try:
-            from playwright.async_api import async_playwright
-
-            async with async_playwright() as p:
-                launch_kwargs: dict[str, Any] = {
-                    "channel": "chrome",
-                    "headless": False,
-                    "args": ["--disable-blink-features=AutomationControlled"],
-                }
-                if proxy_url:
-                    launch_kwargs["proxy"] = {"server": proxy_url}
-                browser = await p.chromium.launch(**launch_kwargs)
-                try:
-                    context = await browser.new_context()
-                    page = await context.new_page()
-                    await page.add_init_script(
-                        "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
-                    )
-                    await page.goto(
-                        KENBIYA_HOME_URL,
-                        wait_until="domcontentloaded",
-                        timeout=DEFAULT_WAF_WARMUP_GOTO_TIMEOUT_MS,
-                    )
-                    ua = await page.evaluate("navigator.userAgent")
-                    cookies = {c["name"]: c["value"] for c in await context.cookies()}
-                    if cookies:
-                        cls._detail_waf_cookies = cookies
-                        cls._detail_waf_cookies_fetched_at = time.monotonic()
-                        cls._detail_waf_proxy_url = proxy_url
-                        cls._waf_cookie_version += 1
-                    if ua:
-                        cls._detail_waf_user_agent = ua
-                finally:
-                    await browser.close()
+            cookies, ua = await cls._fetch_chrome_waf_cookies(proxy_url=proxy_url)
+            if cookies:
+                cls._detail_waf_cookies = cookies
+                cls._detail_waf_cookies_fetched_at = time.monotonic()
+                cls._detail_waf_proxy_url = proxy_url
+                cls._waf_cookie_version += 1
+            if ua:
+                cls._detail_waf_user_agent = ua
         except Exception as e:
             logging.warning(f"Kenbiya detail WAF cookie warmup skipped: {e}")
 
@@ -851,35 +859,13 @@ class KenbiyaParserBase(ParserBase):
         if is_expired:
             cls._invalidate_waf_cookies()
         try:
-            from playwright.async_api import async_playwright
-
-            async with async_playwright() as p:
-                browser = await p.chromium.launch(
-                    channel="chrome",
-                    headless=False,
-                    args=["--disable-blink-features=AutomationControlled"],
-                )
-                try:
-                    context = await browser.new_context()
-                    page = await context.new_page()
-                    await page.add_init_script(
-                        "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
-                    )
-                    await page.goto(
-                        KENBIYA_HOME_URL,
-                        wait_until="domcontentloaded",
-                        timeout=DEFAULT_WAF_WARMUP_GOTO_TIMEOUT_MS,
-                    )
-                    ua = await page.evaluate("navigator.userAgent")
-                    cookies = {c["name"]: c["value"] for c in await context.cookies()}
-                    if cookies:
-                        cls._waf_cookies = cookies
-                        cls._waf_cookies_fetched_at = time.monotonic()
-                        cls._waf_cookie_version += 1
-                    if ua:
-                        cls._waf_user_agent = ua
-                finally:
-                    await browser.close()
+            cookies, ua = await cls._fetch_chrome_waf_cookies()
+            if cookies:
+                cls._waf_cookies = cookies
+                cls._waf_cookies_fetched_at = time.monotonic()
+                cls._waf_cookie_version += 1
+            if ua:
+                cls._waf_user_agent = ua
         except Exception as e:
             logging.warning(f"Kenbiya WAF cookie warmup skipped: {e}")
 

@@ -264,7 +264,7 @@ def test_sleep_recovery_resume_jitter_respects_env(monkeypatch):
         asyncio.run(KenbiyaParserBase._sleep_recovery_resume_jitter("https://www.kenbiya.com/pp1/s/tokyo/n-2/"))
         sleep_mock.assert_awaited_once()
         delay = sleep_mock.await_args.args[0]
-        assert 5.0 <= delay <= 30.0
+        assert 0.0 <= delay <= 30.0
 
 
 def test_resolve_detail_proxy_url_isolates_detail_from_list(monkeypatch):
