@@ -1059,6 +1059,19 @@ class AthomeKodateParser(AthomeParser, KodateParserBase):
     def createEntity(self):
         return AthomeKodate()
 
+    @staticmethod
+    def _validate_switched_buy_other_areas(item, page_url: str, switched: bool) -> None:
+        if not switched or PATH_BUY_OTHER not in page_url:
+            return
+        if not item.tatemonoMenseki or float(item.tatemonoMenseki) <= 5.0:
+            raise SkipPropertyException(
+                f"Athome kodate buy_other invalid/missing tatemonoMenseki ({item.tatemonoMenseki}) skipped: {page_url}"
+            )
+        if not item.tochiMenseki or float(item.tochiMenseki) <= 5.0:
+            raise SkipPropertyException(
+                f"Athome kodate buy_other invalid/missing tochiMenseki ({item.tochiMenseki}) skipped: {page_url}"
+            )
+
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         page_url = getattr(item, "pageUrl", "") or ""
         name = self._parsePropertyName(response)
@@ -1099,6 +1112,8 @@ class AthomeKodateParser(AthomeParser, KodateParserBase):
         )
         if item.tatemonoMensekiStr:
             item.tatemonoMenseki = converter.parse_menseki(item.tatemonoMensekiStr)
+
+        self._validate_switched_buy_other_areas(item, page_url, switched)
 
         item.kaisuStr = specs.get(LABEL_KAIDATE_KAI, "")
         item.tyusyajo = specs.get("駐車場", "")
