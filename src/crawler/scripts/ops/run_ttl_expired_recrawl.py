@@ -1122,7 +1122,11 @@ def _updatable_model_field_names(model_class: Any) -> list[str]:
     meta = getattr(model_class, "_meta", None)
     if meta is None or not hasattr(meta, "concrete_fields"):
         return []
-    return [f.name for f in meta.concrete_fields if not getattr(f, "primary_key", False)]
+    return [
+        f.name
+        for f in meta.concrete_fields
+        if not getattr(f, "primary_key", False) and f.name != "pageUrl"
+    ]
 
 
 def _prepare_single_active_model_entry(

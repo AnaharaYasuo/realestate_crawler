@@ -30,6 +30,7 @@ from package.api.middleware import CrawlerMiddleware, LoggingMiddleware
 from package.api.registry import ApiRegistry
 from package.models.evaluation import PropertyEvaluation, PropertyPriceHistory
 from package.parser.baseParser import (
+    IncompatiblePropertyTypeException,
     ListingEndedException,
     LoadPropertyPageException,
     ParserBase,
@@ -2387,6 +2388,9 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
         if isinstance(exc, ServerBusyException):
             logging.warning(f"ServerBusy detected{suffix} ({type(exc).__name__} for URL: {self.url}); aborting remaining detail workers.")
             _server_busy_abort_event.set()
+            return None, False, None
+        if isinstance(exc, IncompatiblePropertyTypeException):
+            logging.info(f"Skipping property{suffix} (IncompatiblePropertyType): {type(exc).__name__} for URL: {self.url}")
             return None, False, None
         if isinstance(exc, SkipPropertyException):
             host = urlparse(str(self.url)).netloc.lower()
