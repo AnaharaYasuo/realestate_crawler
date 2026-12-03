@@ -2,8 +2,17 @@ import pytest
 from unittest.mock import patch, MagicMock
 from package.api.api import (
     _get_fire_and_forget_drain_timeout,
+    _get_fire_and_forget_wait_timeout,
     _wait_for_active_fire_and_forget_threads,
 )
+
+
+def test_get_fire_and_forget_wait_timeout_defaults_to_unlimited():
+    with patch.dict("os.environ", {}, clear=True):
+        assert _get_fire_and_forget_wait_timeout() == 0.0
+
+    with patch.dict("os.environ", {"CRAWLER_FIRE_AND_FORGET_WAIT_TIMEOUT": "3600"}):
+        assert _get_fire_and_forget_wait_timeout() == 3600.0
 
 
 def test_get_fire_and_forget_drain_timeout_defaults_and_env():
