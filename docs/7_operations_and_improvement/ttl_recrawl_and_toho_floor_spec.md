@@ -10,3 +10,7 @@
   - 参照キーに `所在階／階数` および `所在階/階数` を追加し、先頭の `<数字>階` を抽出する。
 - **`run_ttl_expired_recrawl._index_existing_by_norm_url`**:
   - 同一正規化キーに対して複数行が存在する場合、既に正規化済みURL（`raw == UrlMatcher.normalize(raw)`）を保持する行を優先してマップに登録する。
+- **`run_ttl_expired_recrawl._updatable_model_field_names` (#2003)**:
+  - `bulk_update` の更新対象フィールドからユニークキー `pageUrl` を除外し、既存レコード更新時の `1062 Duplicate entry` 衝突を構造的に防止する。
+- **`ParseDetailPageAsyncBase._classify_fetch_exception` (#2003)**:
+  - `IncompatiblePropertyTypeException` を `SkipPropertyException` より先に分岐し、正常な種別不一致フィルタリングによるサーキットブレーカー（`CIRCUIT_BREAKER_OPEN`）およびクールダウンの誤発動を防止する。
