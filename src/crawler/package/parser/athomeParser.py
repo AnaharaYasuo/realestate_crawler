@@ -1085,7 +1085,10 @@ class AthomeKodateParser(AthomeParser, KodateParserBase):
             or "マンション" in shumoku
             or "売地" in shumoku
         ):
-            raise SkipPropertyException(f"Non-kodate property skipped: {page_url} ({name} / {shumoku})")
+            raise SkipPropertyException(
+                f"Non-kodate property skipped: {page_url} ({name} / {shumoku})",
+                permanent=True,
+            )
         item = super()._parsePropertyDetailPage(item, response)
         specs = specs_pre
 

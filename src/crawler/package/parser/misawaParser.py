@@ -805,7 +805,10 @@ class MisawaKodateParser(MisawaParser, KodateParserBase):
             from package.parser.baseParser import SkipPropertyException
             from package.utils.data_validator import PropertyDataValidator
             if not PropertyDataValidator._has_traffic_minutes(item):
-                raise SkipPropertyException(f"Misawa kodate missing source traffic minutes: {item.traffic}")
+                raise SkipPropertyException(
+                    f"Misawa kodate missing source traffic minutes: {item.traffic}",
+                    permanent=True,
+                )
 
         return item
 
