@@ -163,5 +163,46 @@ def test_athome_kodate_skips_buy_other_non_kodate_listing():
     parser = AthomeKodateParser()
     item = parser.createEntity()
     item.pageUrl = "https://www.athome.co.jp/buy_other/1171717507/"
-    with pytest.raises(SkipPropertyException, match="Non-kodate"):
+    with pytest.raises(SkipPropertyException, match="Non-kodate") as exc_info:
         parser._parsePropertyDetailPage(item, BeautifulSoup(html, "html.parser"))
+    assert exc_info.value.permanent is True
+
+
+def test_classify_fetch_exception_delists_permanent_skip_without_circuit_breaker():
+    """永続的SkipPropertyException・IncompatiblePropertyTypeExceptionはdelist扱いとし一時スキップと区別すること."""
+    from package.api.api import ParseDetailPageAsyncBase
+    from package.parser.baseParser import IncompatiblePropertyTypeException
+
+    class _DummyProc(ParseDetailPageAsyncBase):
+        def _generateParser(self):
+            return None
+
+        def _getApiKey(self):
+            return ""
+
+        def _getCloudPararellLimit(self):
+            return 1
+
+        def _getLocalPararellLimit(self):
+            return 1
+
+        def _getTimeOutSecond(self):
+            return 30
+
+    proc = _DummyProc()
+    proc.url = "https://www.nomu.com/mansion/id/RE570726/"
+
+    item, is_delisted, err = proc._classify_fetch_exception(
+        SkipPropertyException("invalid source built year", permanent=True)
+    )
+    assert (item, is_delisted, err) == (None, True, None)
+
+    item2, is_delisted2, err2 = proc._classify_fetch_exception(
+        IncompatiblePropertyTypeException("type mismatch")
+    )
+    assert (item2, is_delisted2, err2) == (None, False, None)
+
+    item3, is_delisted3, err3 = proc._classify_fetch_exception(
+        SkipPropertyException("temporary timeout", permanent=False)
+    )
+    assert (item3, is_delisted3, err3) == (None, False, None)
