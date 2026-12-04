@@ -84,6 +84,10 @@ class LoadPropertyPageException(Exception):
 class SkipPropertyException(Exception):
     """Base exception to skip a property without logging an error."""
 
+    def __init__(self, *args, permanent: bool = False):
+        super().__init__(*args)
+        self.permanent = permanent
+
 
 class ListingEndedException(SkipPropertyException):
     """Raised when a property listing has ended."""

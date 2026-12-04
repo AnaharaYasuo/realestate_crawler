@@ -500,7 +500,10 @@ class DaikyoMansionParser(DaikyoParser, MansionParserBase):
             from package.parser.baseParser import SkipPropertyException
             from package.utils.data_validator import PropertyDataValidator
             if not PropertyDataValidator._has_traffic_minutes(item):
-                raise SkipPropertyException(f"Daikyo mansion missing source traffic minutes: {item.traffic}")
+                raise SkipPropertyException(
+                    f"Daikyo mansion missing source traffic minutes: {item.traffic}",
+                    permanent=True,
+                )
 
         return item
 

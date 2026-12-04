@@ -447,7 +447,10 @@ class MizuhoMansionParser(MizuhoParser, MansionParserBase):
         if getattr(item, "traffic", None):
             from package.utils.data_validator import PropertyDataValidator
             if not PropertyDataValidator._has_traffic_minutes(item):
-                raise SkipPropertyException(f"Mizuho mansion missing source traffic minutes: {item.traffic}")
+                raise SkipPropertyException(
+                    f"Mizuho mansion missing source traffic minutes: {item.traffic}",
+                    permanent=True,
+                )
 
         return item
 
@@ -560,7 +563,10 @@ class MizuhoKodateParser(MizuhoParser, KodateParserBase):
         if getattr(item, "traffic", None):
             from package.utils.data_validator import PropertyDataValidator
             if not PropertyDataValidator._has_traffic_minutes(item):
-                raise SkipPropertyException(f"Mizuho kodate missing source traffic minutes: {item.traffic}")
+                raise SkipPropertyException(
+                    f"Mizuho kodate missing source traffic minutes: {item.traffic}",
+                    permanent=True,
+                )
 
         return item
 

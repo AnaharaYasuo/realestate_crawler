@@ -2391,8 +2391,11 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
             return None, False, None
         if isinstance(exc, IncompatiblePropertyTypeException):
             logging.info(f"Skipping property{suffix} (IncompatiblePropertyType): {type(exc).__name__} for URL: {self.url}")
-            return None, False, None
+            return None, True, None
         if isinstance(exc, SkipPropertyException):
+            if getattr(exc, "permanent", False):
+                logging.info(f"Skipping property permanently{suffix} (Delisting stale record): {exc} for URL: {self.url}")
+                return None, True, None
             host = urlparse(str(self.url)).netloc.lower()
             cooldown_cfg = self._get_cooldown_config()
             if cooldown_cfg is not None:
