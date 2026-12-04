@@ -9,5 +9,6 @@
    - 一時障害（タイムアウト・メンテナンス・アクセスブロック等）はデフォルト `permanent=False` とし、既存レコードの公開状態は変更せずサーキットブレーカー／クールダウン判定の対象とする。
    - 元サイトデータ不備・非対象種別など永続的に除外すべき物件は `permanent=True` で `SkipPropertyException` を送出する（対象: `daikyoParser.py`, `mizuhoParser.py`, `misawaParser.py`, `nomuraParser.py`, `athomeParser.py`）。
 2. **`ParseDetailPageAsyncBase._classify_fetch_exception` の分類動作**:
-   - `IncompatiblePropertyTypeException` および `SkipPropertyException(permanent=True)` は `(None, True, None)`（`is_listing_ended=True`）を返し、サーキットブレーカー／クールダウンを加算しない。
+   - `SkipPropertyException(permanent=True)` は `(None, True, None)`（`is_listing_ended=True`）を返し、サーキットブレーカー／クールダウンを加算しない。
+   - `IncompatiblePropertyTypeException` は別種別テーブル対象物件のスキップであり、従来通り `(None, False, None)` を返す。
    - 呼び出し元の `_treatPage` ➔ `_handle_skipped_property()` ➔ `_sync_persist_delisted()` により、既存 `PropertyEvaluation` を `is_published=False, delisted_at=now_utc, needs_recrawl=False` として確定除外する。

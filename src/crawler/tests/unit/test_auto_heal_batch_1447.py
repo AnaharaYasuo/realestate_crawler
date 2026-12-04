@@ -200,7 +200,7 @@ def test_classify_fetch_exception_delists_permanent_skip_without_circuit_breaker
     item2, is_delisted2, err2 = proc._classify_fetch_exception(
         IncompatiblePropertyTypeException("type mismatch")
     )
-    assert (item2, is_delisted2, err2) == (None, True, None)
+    assert (item2, is_delisted2, err2) == (None, False, None)
 
     item3, is_delisted3, err3 = proc._classify_fetch_exception(
         SkipPropertyException("temporary timeout", permanent=False)
