@@ -2710,6 +2710,9 @@ class ParserBase(metaclass=ABCMeta):
         # 東急リバブルの /fudosan-toushi/ は投資用物件の正規パスのため mansion へ切り替えない
         if "/fudosan-toushi/" in str(url) and detected_type == "mansion":
             return (self, item)
+        # RE-Guideの /investment/ は投資用区分マンションを含む収益物件の正規パスのため mansion へ切り替えない
+        if "re-guide.jp/investment/" in str(url) and self.property_type == "investment" and detected_type == "mansion":
+            return (self, item)
         log_prefix = f"[PropertyTypeSwitch] URL {url}: expected '{self.property_type}'"
         if (
             self.sectional_unit_guard_enabled

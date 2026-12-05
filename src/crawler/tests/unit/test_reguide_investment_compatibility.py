@@ -34,3 +34,36 @@ def test_reguide_maybe_switch_parser_investment_compatibility():
     
     assert target_parser is parser
     assert isinstance(target_item, ReguideInvestment)
+
+
+def test_reguide_maybe_switch_parser_sectional_investment_mansion():
+    """RE-Guideの投資用区分マンションページでmansion誤切り替えによるIncompatiblePropertyTypeExceptionを防ぎ自身を維持するテスト"""
+    parser = ReguideInvestmentParser()
+    item = parser.createEntity()
+
+    html = """
+    <html>
+    <head><title>ライオンズプラザ新宿 投資用マンション(区分) | 不動産投資なら RE-Guide収益物件</title></head>
+    <body>
+        <h1>ライオンズプラザ新宿</h1>
+        <table>
+            <tr><th>価格(税込)</th><td>2,980万円</td></tr>
+            <tr><th>建物構造</th><td>SRC造</td></tr>
+        </table>
+    </body>
+    </html>
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    specs = {"価格(税込)": "2,980万円", "建物構造": "SRC造"}
+    url = "https://re-guide.jp/investment/420069/"
+
+    target_parser, target_item = parser._maybe_switch_parser(
+        url=url,
+        title="ライオンズプラザ新宿 投資用マンション(区分) | 不動産投資なら RE-Guide収益物件",
+        soup=soup,
+        specs=specs,
+        item=item,
+    )
+
+    assert target_parser is parser
+    assert isinstance(target_item, ReguideInvestment)
