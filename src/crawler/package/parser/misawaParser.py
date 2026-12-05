@@ -593,14 +593,46 @@ class MisawaMansionParser(MisawaParser, MansionParserBase):
         
     def _parsePropertyDetailPage(self, item, response):
         item = super()._parsePropertyDetailPage(item, response)
-        
+        from package.parser.baseParser import SkipPropertyException
+
+        specs = self._get_specs(response)
+        prop_type_str = str(specs.get("物件種別", "") or "")
+        prop_name = str(getattr(item, "propertyName", "") or "")
+        non_mansion_keywords = (
+            "戸建",
+            "売地",
+            "土地",
+            "一棟",
+            "アパート",
+            "店舗",
+            "事務所",
+            "倉庫",
+            "工場",
+            "事業用",
+            "収益",
+        )
+        if any(kw in prop_type_str for kw in non_mansion_keywords) or any(
+            kw in prop_name for kw in ("一棟", "中古戸建", "新築戸建", "売地", "アパート")
+        ):
+            raise SkipPropertyException(
+                f"MisawaMansion: Non-kubun mansion property skipped ({prop_type_str} / {prop_name[:40]})",
+                permanent=True,
+            )
+
         item.senyuMensekiStr = self._parseSenyuMensekiStr(response)
         item.senyuMenseki = self._parseSenyuMenseki(response)
+        if (
+            (not item.senyuMenseki or float(item.senyuMenseki) <= 1.0)
+            and (specs.get("土地面積") or specs.get("建物面積"))
+        ):
+            raise SkipPropertyException(
+                f"MisawaMansion: Whole-building/non-kubun property without valid senyuMenseki ({item.senyuMenseki}) skipped.",
+                permanent=True,
+            )
         item.balconyMensekiStr = self._parseBalconyMensekiStr(response)
         item.balconyMenseki = self._parseBalconyMenseki(response)
         item.madori = self._parseMadori(response)
         if not getattr(item, "price", None) and not item.senyuMenseki and not item.madori:
-            from package.parser.baseParser import SkipPropertyException
             raise SkipPropertyException("MisawaMansion: Listing ended or empty detail page.")
         item.kaisu = self._parseKaisu(response)
         item.kouzou = self._parseKouzou(response)
