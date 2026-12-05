@@ -1072,6 +1072,21 @@ class AthomeKodateParser(AthomeParser, KodateParserBase):
                 f"Athome kodate buy_other invalid/missing tochiMenseki ({item.tochiMenseki}) skipped: {page_url}"
             )
 
+    @staticmethod
+    def _validate_kodate_price_and_area(item, page_url: str) -> None:
+        if item.price and 0 < int(item.price) < 1_000_000:
+            raise SkipPropertyException(
+                f"Athome kodate anomalous low price ({item.price}) skipped: {page_url}",
+                permanent=True,
+            )
+        if (item.tatemonoMenseki and float(item.tatemonoMenseki) > 10000.0) or (
+            item.tochiMenseki and float(item.tochiMenseki) > 10000.0
+        ):
+            raise SkipPropertyException(
+                f"Athome kodate excessive area (tatemono={item.tatemonoMenseki}, tochi={item.tochiMenseki}) skipped: {page_url}",
+                permanent=True,
+            )
+
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         page_url = getattr(item, "pageUrl", "") or ""
         name = self._parsePropertyName(response)
@@ -1117,6 +1132,7 @@ class AthomeKodateParser(AthomeParser, KodateParserBase):
             item.tatemonoMenseki = converter.parse_menseki(item.tatemonoMensekiStr)
 
         self._validate_switched_buy_other_areas(item, page_url, switched)
+        self._validate_kodate_price_and_area(item, page_url)
 
         item.kaisuStr = specs.get(LABEL_KAIDATE_KAI, "")
         item.tyusyajo = specs.get("駐車場", "")
