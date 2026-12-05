@@ -815,6 +815,11 @@ class NomuraMansionParser(NomuraParser, MansionParserBase):
         item.madori = self._parseMadori(response)
         item.senyuMensekiStr = self._parseSenyuMensekiStr(response)
         item.senyuMenseki = self._parseSenyuMenseki(response)
+        if item.senyuMenseki and float(item.senyuMenseki) > 1000.0:
+            raise SkipPropertyException(
+                f"Nomura mansion anomalous senyuMenseki ({item.senyuMenseki}) skipped: {getattr(item, 'pageUrl', '')}",
+                permanent=True,
+            )
         item.balconyMensekiStr = self._parseBalconyMensekiStr(response)
         item.balconyMenseki = self._parseBalconyMenseki(response)
         item.saikou = self._parseSaikou(response)
