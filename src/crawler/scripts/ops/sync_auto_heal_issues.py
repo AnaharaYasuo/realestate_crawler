@@ -176,9 +176,15 @@ class SubprocessGhClient:
         data["labels"] = self._normalize_labels(data.get("labels", []))
         return data
 
+    @staticmethod
+    def _normalize_markdown_body(body: str) -> str:
+        """Normalize CRLF to LF and collapse runaway blank lines to prevent GitHub 65536-char overflow."""
+        normalized = body.replace("\r\n", "\n").replace("\r", "\n")
+        return re.sub(r"\n{3,}", "\n\n", normalized)
+
     def create_issue(self, title: str, body: str, labels: list[str]) -> int:
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as tf:
-            tf.write(body)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="\n", suffix=".md", delete=False) as tf:
+            tf.write(self._normalize_markdown_body(body))
             tmp_path = tf.name
         try:
             cmd = ["issue", "create", "--title", title, "--body-file", tmp_path]
@@ -191,8 +197,8 @@ class SubprocessGhClient:
             Path(tmp_path).unlink(missing_ok=True)
 
     def update_issue_body(self, number: int, body: str) -> None:
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as tf:
-            tf.write(body)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="\n", suffix=".md", delete=False) as tf:
+            tf.write(self._normalize_markdown_body(body))
             tmp_path = tf.name
         try:
             self._run_gh(["issue", "edit", str(number), "--body-file", tmp_path])
@@ -200,8 +206,8 @@ class SubprocessGhClient:
             Path(tmp_path).unlink(missing_ok=True)
 
     def comment_issue(self, number: int, body: str) -> None:
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as tf:
-            tf.write(body)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="\n", suffix=".md", delete=False) as tf:
+            tf.write(self._normalize_markdown_body(body))
             tmp_path = tf.name
         try:
             self._run_gh(["issue", "comment", str(number), "--body-file", tmp_path])
