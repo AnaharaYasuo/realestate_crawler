@@ -105,6 +105,55 @@ class TestYieldAndValidatorThresholds(unittest.TestCase):
         is_valid, reasons = PropertyDataValidator.validate_property(item, "investment")
         self.assertTrue(is_valid, f"Expected valid, got: {reasons}")
 
+    def test_validator_allows_aged_mansion_at_50man(self):
+        item = MagicMock()
+        item.pageUrl = "https://sumikae.ttfuhan.co.jp/mansion/TBE250113/"
+        item.propertyName = "田園ハイツ３号棟"
+        item.address = "埼玉県川越市中台３丁目"
+        item.traffic = "東武鉄道東上線 川越駅"
+        item.station1 = "川越"
+        item.price = 500000
+        item.senyuMenseki = 53.83
+        item.tatemonoMenseki = None
+        item.tochiMenseki = None
+        item.floorType_kai = 4
+        item.madori = "3DK"
+        item.chikunengetsu = None
+        item.chikunengetsuStr = "1974年1月"
+        item.biko = ""
+        item.chimoku = ""
+
+        is_valid, reasons = PropertyDataValidator.validate_property(item, "mansion")
+        self.assertTrue(is_valid, f"Expected valid for aged 50man mansion, got: {reasons}")
+
+    def test_validator_allows_large_rural_tochi_unit_price_2_yen(self):
+        item = MagicMock()
+        item.pageUrl = "https://www.kenbiya.com/pp5/s/saitama/chichibu-shi/re_48164296nd/"
+        item.propertyName = "秩父市売地"
+        item.address = "埼玉県秩父市"
+        item.traffic = "秩父鉄道 秩父駅"
+        item.station1 = "秩父"
+        item.price = 100000
+        item.tochiMenseki = 50000.0
+        item.senyuMenseki = None
+        item.tatemonoMenseki = None
+        item.biko = ""
+        item.chimoku = "山林"
+
+        is_valid, reasons = PropertyDataValidator.validate_property(item, "tochi")
+        self.assertTrue(is_valid, f"Expected valid for large rural tochi at 2 yen/m2, got: {reasons}")
+
+    def test_kenbiya_kodate_skips_pp5_land_url(self):
+        from bs4 import BeautifulSoup
+        from package.parser.baseParser import SkipPropertyException
+        from package.parser.kenbiyaParser import KenbiyaKodateParser
+
+        parser = KenbiyaKodateParser()
+        item = parser.createEntity()
+        item.pageUrl = "https://www.kenbiya.com/pp5/s/tokyo/shinjuku-ku/re_4881237dbz/"
+        with self.assertRaises(SkipPropertyException):
+            parser._parsePropertyDetailPage(item, BeautifulSoup("<html></html>", "html.parser"))
+
 
 if __name__ == "__main__":
     unittest.main()
