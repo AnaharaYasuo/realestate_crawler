@@ -139,3 +139,17 @@ class TestAthomeKodateAnomalyGuard:
         item.pageUrl = "https://www.athome.co.jp/kodate/6992563981/"
         with pytest.raises(SkipPropertyException):
             parser._parsePropertyDetailPage(item, soup)
+
+    def test_rejects_anomalous_low_unit_price(self):
+        parser = AthomeKodateParser()
+        soup = self._make_athome_kodate_html("495万円", "6,000.00㎡", "120.00㎡")
+        item = parser.createEntity()
+        item.pageUrl = "https://www.athome.co.jp/kodate/6984021776?RECOMMFLG=1"
+        with pytest.raises(SkipPropertyException):
+            parser._parsePropertyDetailPage(item, soup)
+
+    def test_sync_auto_heal_issues_normalizes_crlf_and_blank_lines(self):
+        from scripts.ops.sync_auto_heal_issues import SubprocessGhClient
+
+        raw = "line1\r\n\r\n\r\n\r\nline2\r\nline3\r\r\n\r\nline4"
+        assert SubprocessGhClient._normalize_markdown_body(raw) == "line1\n\nline2\nline3\n\nline4"
