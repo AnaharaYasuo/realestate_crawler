@@ -184,6 +184,22 @@ class PropertyDataValidator:
         return host == "kenbiya.com" or host.endswith(".kenbiya.com")
 
     @classmethod
+    def _is_aged_low_price_mansion(cls, item: Any, ptype: str) -> bool:
+        """築40年以上かつ50万円以上の実在する築古マンション・団地を許容"""
+        if ptype != "mansion":
+            return False
+        price_num = cls._parse_candidate_float(getattr(item, "price", None))
+        if price_num is None or price_num < 500000.0:
+            return False
+        cutoff_year = datetime.now(UTC).year - 40
+        chikunengetsu = getattr(item, "chikunengetsu", None)
+        if chikunengetsu and isinstance(chikunengetsu, datetime):
+            return chikunengetsu.year <= cutoff_year
+        chikunen_str = str(getattr(item, "chikunengetsuStr", "") or "")
+        m = re.search(r"(\d{4})年", chikunen_str)
+        return bool(m and int(m.group(1)) <= cutoff_year)
+
+    @classmethod
     def _is_low_price_allowed(cls, item: Any, ptype: str) -> bool:
         """山林・原野・雑種地・農地・持分売買・投資区分・ヘルスケア・リゾート等低価格（10万〜100万円未満）が正常なケース"""
         chimoku = str(getattr(item, "chimoku", "") or "")
@@ -195,6 +211,9 @@ class PropertyDataValidator:
             return True
 
         if cls._is_rural_or_tochi_low_price(item, ptype, full_text):
+            return True
+
+        if cls._is_aged_low_price_mansion(item, ptype):
             return True
 
         url_str = str(getattr(item, "pageUrl", "") or "").lower()
@@ -312,8 +331,12 @@ class PropertyDataValidator:
     def _validate_unit_price(cls, item: Any, ptype: str, price_val: float, area: float, reasons: list[str]) -> None:
         if price_val > 0 and area > 5.0:
             unit_price = price_val / area
-            # 山林・原野・安価な土地/投資物件は単価10円/㎡まで許容
-            min_unit = 10.0 if cls._is_low_price_allowed(item, ptype) else 1000.0
+            # 山林・原野・安価な土地/投資物件は単価10円/㎡（10,000㎡以上の広大土地は1円/㎡）まで許容
+            low_price_ok = cls._is_low_price_allowed(item, ptype)
+            if low_price_ok and ptype == "tochi" and area >= 10000.0:
+                min_unit = 1.0
+            else:
+                min_unit = 10.0 if low_price_ok else 1000.0
             if unit_price < min_unit:
                 reasons.append(f"単価異常 (平米単価 {unit_price:.0f}円: {min_unit:.0f}円/㎡未満)")
             elif unit_price > 50000000.0:

@@ -1820,6 +1820,11 @@ class KenbiyaMansionParser(KenbiyaParserBase, MansionParserBase):
         return converter.parse_yen(val) if val else None
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
+        page_url = str(getattr(item, "pageUrl", "") or "")
+        if "/pp5/" in page_url:
+            from package.parser.baseParser import SkipPropertyException
+            raise SkipPropertyException(f"KenbiyaKodate: Non-kodate land URL (/pp5/) skipped: {page_url}")
+
         specs = self._populate_common_fields(item, response)
         item.monthlyRent = self._parseMonthlyRent(response, specs)
         item.chikunengetsu = self._parseChikunengetsu(response, specs)
@@ -1879,6 +1884,11 @@ class KenbiyaKodateParser(KenbiyaParserBase, KodateParserBase):
         return val
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
+        page_url = str(getattr(item, "pageUrl", "") or "")
+        if "/pp5/" in page_url:
+            from package.parser.baseParser import SkipPropertyException
+            raise SkipPropertyException(f"KenbiyaKodate: Non-kodate land URL (/pp5/) skipped: {page_url}")
+
         specs = self._populate_common_fields(item, response)
         item.monthlyRent = self._parseMonthlyRent(response, specs)
         item.chikunengetsu = self._parseChikunengetsu(response, specs)
