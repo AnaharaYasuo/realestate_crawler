@@ -1535,13 +1535,22 @@ class MitsuiInvestmentParser(MitsuiParser, InvestmentParserBase):
             or specs.get("想定賃料（年間）")
             or specs.get("想定賃料")
             or specs.get("想定年額")
+            or specs.get("現行賃料(年間)")
+            or specs.get("現行賃料（年間）")
+            or specs.get("現行賃料 (年間)")
+            or specs.get("現行賃料")
             or ""
         )
         if rent_val:
             return rent_val
         for k, v in specs.items():
             ks = re.sub(r"\s+", "", str(k))
-            if ("想定" in ks and "賃料" in ks) or ("想定" in ks and "年収" in ks):
+            if (
+                ("想定" in ks and "賃料" in ks)
+                or ("想定" in ks and "年収" in ks)
+                or ("現行" in ks and "賃料" in ks)
+                or ("現行" in ks and "年収" in ks)
+            ):
                 return v
         return ""
 
