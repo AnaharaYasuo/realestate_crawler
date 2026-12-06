@@ -294,11 +294,140 @@ def notify_auto_heal_request(
         logger.warning(f"Failed to send auto-heal Slack notification: {e}")
 
 
+_SELF_AGENT_OR_LOOP_MARKERS = (
+    "[AUTO_HEAL_REQ]",
+    "Antigravity Agent 本体を起動中",
+    "Antigravity Agent 実行完了",
+    "Antigravity Agent タスク完了",
+    "Antigravity Agent 実行中",
+)
+
+_DEV_AGENT_PROBLEM_KEYWORDS = (
+    "エラー",
+    "失敗",
+    "異常",
+    "タイムアウト",
+    "timeout",
+    "exception",
+    "traceback",
+    "error",
+    "warning",
+    "警告",
+    "乖離",
+    "劣化",
+    "改善アクション",
+    "未達",
+    "critical",
+    "問題",
+    "不具合",
+    "欠損",
+    "停止",
+    "❌",
+    "🚨",
+    "⚠️",
+    ":x:",
+    ":warning:",
+)
+
+
+def _is_ignored_slack_message(text: str) -> bool:
+    """自己発報・進捗メッセージなど無限ループの原因となるメッセージを除外する。"""
+    return any(marker in text for marker in _SELF_AGENT_OR_LOOP_MARKERS)
+
+
+def _extract_clean_urls(text: str, limit: int = 5) -> list[str]:
+    """Slack メッセージ本文からクリーンな HTTP(S) URL を重複除去して抽出する。"""
+    import re
+
+    urls: list[str] = []
+    for raw_url in re.findall(r"https?://[^\s>|\"'）)]+", text):
+        cleaned = raw_url.rstrip(".,;:")
+        if cleaned and cleaned not in urls:
+            urls.append(cleaned)
+            if len(urls) >= limit:
+                break
+    return urls
+
+
+def _parse_daily_prediction_diagnostics(text: str, channel_name: str, ts: str) -> list[dict]:
+    """日次価格推定精度診断（MdAPE・乖離ワースト物件・AI改善アクション）を修復ターゲットに変換する。"""
+    import re
+
+    if "日次価格推定精度診断" not in text and "乖離ワースト物件" not in text:
+        return []
+
+    kpi_match = re.search(r"主KPI\s*\(MdAPE\)\s*[:：]\s*([^\n]+)", text)
+    kpi_summary = kpi_match.group(1).strip() if kpi_match else "MdAPE目標未達/乖離検知"
+
+    insight_summary = ""
+    if "AI 診断インサイト" in text:
+        after_insight = text.split("AI 診断インサイト", 1)[1].strip()
+        compact_insight = " ".join(line.strip() for line in after_insight.splitlines() if line.strip())
+        insight_summary = compact_insight[:220]
+
+    reason_base = f"日次価格推定精度診断 ({kpi_summary})"
+    if insight_summary:
+        reason_base = f"{reason_base} | {insight_summary}"
+    if channel_name:
+        reason_base = f"{reason_base} (#{channel_name})"
+
+    urls = _extract_clean_urls(text, limit=5)
+    if not urls:
+        return [
+            {
+                "company": "ml_diagnostics",
+                "property_type": "price_prediction",
+                "reason": reason_base,
+                "url": "",
+                "detected_at": ts,
+                "source": "slack",
+            }
+        ]
+
+    return [
+        {
+            "company": "ml_diagnostics",
+            "property_type": "price_prediction",
+            "reason": reason_base,
+            "url": url,
+            "detected_at": ts,
+            "source": "slack",
+        }
+        for url in urls
+    ]
+
+
+def _parse_dev_agent_generic_issue(text: str, channel_name: str, ts: str) -> list[dict]:
+    """#dev-agent に投稿された既存パターン以外の問題点レポートを漏れなく修復ターゲット化する。"""
+    if channel_name.lower() != "dev-agent":
+        return []
+
+    text_lower = text.lower()
+    if not any(kw in text_lower for kw in _DEV_AGENT_PROBLEM_KEYWORDS):
+        return []
+
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    summary = " / ".join(lines)[:240]
+    urls = _extract_clean_urls(text, limit=1)
+    return [
+        {
+            "company": "dev_agent",
+            "property_type": "general_issue",
+            "reason": f"dev-agent問題点検知: {summary} (#{channel_name})",
+            "url": urls[0] if urls else "",
+            "detected_at": ts,
+            "source": "slack",
+        }
+    ]
+
+
 def parse_slack_message_to_targets(text: str, channel_name: str = "", ts: str = "") -> list[dict]:
     """
-    Slackメッセージ本文から、0件取得警告、パース例外、低件数異常を抽出し、自己修復ターゲット辞書のリストを生成する。
+    Slackメッセージ本文から、0件取得警告、パース例外、低件数異常、
+    日次価格推定精度診断および #dev-agent の問題点レポートを抽出し、
+    自己修復ターゲット辞書のリストを生成する。
     """
-    if not text:
+    if not text or _is_ignored_slack_message(text):
         return []
 
     targets = []
@@ -411,6 +540,13 @@ def parse_slack_message_to_targets(text: str, channel_name: str = "", ts: str = 
                 "detected_at": ts,
                 "source": "slack",
             })
+
+    # 6. 日次価格推定精度診断（MdAPE・乖離ワースト物件・AI改善アクション）
+    targets.extend(_parse_daily_prediction_diagnostics(text, channel_name=channel_name, ts=ts))
+
+    # 7. #dev-agent 汎用問題点レポート（上記パターンに未一致の問題投稿をすべて拾う）
+    if not targets:
+        targets.extend(_parse_dev_agent_generic_issue(text, channel_name=channel_name, ts=ts))
 
     return targets
 
