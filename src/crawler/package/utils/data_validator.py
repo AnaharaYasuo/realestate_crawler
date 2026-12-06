@@ -185,11 +185,11 @@ class PropertyDataValidator:
 
     @classmethod
     def _is_aged_low_price_mansion(cls, item: Any, ptype: str) -> bool:
-        """築40年以上かつ50万円以上の実在する築古マンション・団地を許容"""
+        """築40年以上かつ50万円以上100万円未満の実在する築古マンション・団地を許容"""
         if ptype != "mansion":
             return False
         price_num = cls._parse_candidate_float(getattr(item, "price", None))
-        if price_num is None or price_num < 500000.0:
+        if price_num is None or price_num < 500000.0 or price_num >= 1000000.0:
             return False
         cutoff_year = datetime.now(UTC).year - 40
         chikunengetsu = getattr(item, "chikunengetsu", None)
@@ -211,9 +211,6 @@ class PropertyDataValidator:
             return True
 
         if cls._is_rural_or_tochi_low_price(item, ptype, full_text):
-            return True
-
-        if cls._is_aged_low_price_mansion(item, ptype):
             return True
 
         url_str = str(getattr(item, "pageUrl", "") or "").lower()
@@ -257,8 +254,13 @@ class PropertyDataValidator:
             price_val = 0.0
 
         price_man = price_val / 10000.0
-        # 100万円未満の価格チェック: 山林や投資用区分・持分等は1万円以上を許容
-        min_price_man = 1.0 if cls._is_low_price_allowed(item, ptype) else 100.0
+        # 100万円未満の価格チェック: 山林や投資用区分・持分等は1万円以上、築40年以上の実在築古マンションは50万円以上を許容
+        if cls._is_low_price_allowed(item, ptype):
+            min_price_man = 1.0
+        elif cls._is_aged_low_price_mansion(item, ptype):
+            min_price_man = 50.0
+        else:
+            min_price_man = 100.0
         if price_man <= 0 or price_man < min_price_man:
             reasons.append(f"価格異常 ({price_man:.1f}万円: {min_price_man:.0f}万円未満または0円)")
         elif price_man > 500000.0:
