@@ -484,7 +484,9 @@ class RearieMansionParser(RearieParser, MansionParserBase):
         item.senyuMensekiStr = specs.get("専有面積", "")
         if item.senyuMensekiStr:
             item.senyuMenseki = converter.parse_menseki(item.senyuMensekiStr)
-        if not getattr(item, "propertyName", "") and not getattr(item, "price", None):
+        pname = str(getattr(item, "propertyName", "") or "").strip()
+        is_empty_or_default = (not pname) or pname.startswith("- パナソニック ホームズ")
+        if is_empty_or_default and not getattr(item, "price", None) and not getattr(item, "senyuMenseki", None):
             from package.parser.baseParser import SkipPropertyException
             raise SkipPropertyException("RearieMansion: Listing ended or empty detail page.")
 

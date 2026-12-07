@@ -60,6 +60,14 @@ _get_regressor = get_regressor
 _load_single_ptype_models = _train_single_ptype_models
 
 
+def _is_non_detail_listing_url(page_url: str) -> bool:
+    """ポータルの一覧・特集ページURLが誤混入した場合に学習・推論対象から除外する。"""
+    if not page_url:
+        return False
+    # 健美家の一覧/特集URL（/pp<N>/s/... で個別物件ID re_ を含まない）
+    return "kenbiya.com/" in page_url and "/s/" in page_url and "/re_" not in page_url
+
+
 def _load_company_properties(company, qs, duplicate_urls, eval_map):
     """既存テスト互換用関数"""
     records = []
@@ -68,7 +76,7 @@ def _load_company_properties(company, qs, duplicate_urls, eval_map):
         if not price or price <= 0:
             continue
         page_url = getattr(p, "pageUrl", "")
-        if page_url in duplicate_urls:
+        if page_url in duplicate_urls or _is_non_detail_listing_url(page_url):
             continue
         price_man = float(price) / 10000.0
         interior_score, layout_score = eval_map.get(page_url, (3.0, 3.0))

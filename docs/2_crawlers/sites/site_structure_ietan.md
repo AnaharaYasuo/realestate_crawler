@@ -41,3 +41,6 @@
 ### 掲載終了検知
 - HTTP 404
 - 本文中の「お探しの物件は見つかりませんでした」「掲載を終了いたしました」検知で `ListingEndedException` 送出。
+
+## 更新履歴 (Auto-Heal Batch #1465)
+- `IetanMansionParser._parsePropertyDetailPage`: URLに `/kodate/` または `/land/` が含まれる非マンション物件を `SkipPropertyException` で除外する4層物件種別防衛ガードを追加。

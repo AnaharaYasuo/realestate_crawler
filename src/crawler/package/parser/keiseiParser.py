@@ -317,6 +317,12 @@ class KeiseiMansionParser(KeiseiParser, MansionParserBase):
             m = re.search(r'地下(\d{1,5})階', item.kaisuStr)
             if m:
                 item.floorType_chika = int(m.group(1))
+        if not getattr(item, "floorType_chijo", None):
+            struct_str = _first_spec(specs, "建物構造", "構造・階建", "構造")
+            if struct_str:
+                m_chijo = re.search(r'地上(\d{1,5})階', struct_str)
+                if m_chijo:
+                    item.floorType_chijo = int(m_chijo.group(1))
 
     def _apply_keisei_mansion_fees(self, item, specs: dict) -> None:
         item.kanrihiStr = _first_spec(specs, "管理費", "管理費等", "管理費等（月額）", "管理費(月額)")
