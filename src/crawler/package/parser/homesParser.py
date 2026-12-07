@@ -784,7 +784,7 @@ class HomesInvestmentApartmentParser(HomesParser, InvestmentParserBase):
         # 利回り
         yield_str = self._get_table_text(response, "span.prg-rimawariTableItem", ["利回り"])
         parsed_yield = converter.parse_ratio(yield_str)
-        if parsed_yield is not None and (parsed_yield >= Decimal("1000") or parsed_yield < Decimal(0)):
+        if parsed_yield is not None and (parsed_yield >= Decimal(1000) or parsed_yield < Decimal(0)):
             parsed_yield = None
         item.grossYield = parsed_yield
         self._homes_parse_invest_rent(item, response)
@@ -813,6 +813,15 @@ class HomesInvestmentApartmentParser(HomesParser, InvestmentParserBase):
             item.soukosu = converter.parse_number(item.soukosuStr)
 
         self._apply_homes_unit_mansion_override(item, response)
+        title_txt = response.title.get_text(strip=True) if response and response.title else ""
+        pname_txt = str(getattr(item, "propertyName", "") or "")
+        if (
+            not getattr(item, "tatemonoMenseki", None)
+            and any(kw in f"{title_txt} {pname_txt}" for kw in ("投資用土地", "事業用土地", "売地"))
+        ):
+            raise SkipPropertyException(
+                f"HomesInvestmentApartment: Land-only investment listing skipped: {getattr(item, 'pageUrl', '')}"
+            )
         self._ensure_homes_invest_area(item)
 
         return item

@@ -330,19 +330,30 @@ class PropertyDataValidator:
         return area
 
     @classmethod
+    def _resolve_min_unit_price(cls, item: Any, ptype: str, price_val: float, area: float) -> float:
+        low_price_ok = cls._is_low_price_allowed(item, ptype)
+        if low_price_ok and ptype == "tochi" and (area >= 10000.0 or (price_val <= 100000.0 and area >= 1000.0)):
+            return 1.0
+        tatemono = cls._parse_candidate_float(getattr(item, "tatemonoMenseki", None))
+        is_large_lot_kodate = (
+            ptype in ("kodate", "invest_kodate")
+            and area >= 10000.0
+            and tatemono is not None
+            and tatemono > 0.0
+            and (price_val / tatemono) >= 1000.0
+        )
+        return 10.0 if (low_price_ok or is_large_lot_kodate) else 1000.0
+
+    @classmethod
     def _validate_unit_price(cls, item: Any, ptype: str, price_val: float, area: float, reasons: list[str]) -> None:
-        if price_val > 0 and area > 5.0:
-            unit_price = price_val / area
-            # 山林・原野・安価な土地/投資物件は単価10円/㎡（10,000㎡以上の広大土地は1円/㎡）まで許容
-            low_price_ok = cls._is_low_price_allowed(item, ptype)
-            if low_price_ok and ptype == "tochi" and area >= 10000.0:
-                min_unit = 1.0
-            else:
-                min_unit = 10.0 if low_price_ok else 1000.0
-            if unit_price < min_unit:
-                reasons.append(f"単価異常 (平米単価 {unit_price:.0f}円: {min_unit:.0f}円/㎡未満)")
-            elif unit_price > 50000000.0:
-                reasons.append(f"単価異常 (平米単価 {unit_price:.0f}円: 5000万円/㎡超)")
+        if price_val <= 0 or area <= 5.0:
+            return
+        unit_price = price_val / area
+        min_unit = cls._resolve_min_unit_price(item, ptype, price_val, area)
+        if unit_price < min_unit:
+            reasons.append(f"単価異常 (平米単価 {unit_price:.0f}円: {min_unit:.0f}円/㎡未満)")
+        elif unit_price > 50000000.0:
+            reasons.append(f"単価異常 (平米単価 {unit_price:.0f}円: 5000万円/㎡超)")
 
 
     @staticmethod
@@ -430,7 +441,12 @@ class PropertyDataValidator:
         ):
             has_floor = True
 
-        if not has_floor and not cls._is_invest_unit_mansion(item):
+        page_url = str(getattr(item, "pageUrl", "") or "")
+        is_keisei_source_blank_floor = (
+            "keisei-land.co.jp" in page_url
+            and bool(getattr(item, "floorType_chijo", None))
+        )
+        if not has_floor and not cls._is_invest_unit_mansion(item) and not is_keisei_source_blank_floor:
             reasons.append(ERR_MISSING_FLOOR)
 
     @staticmethod

@@ -142,6 +142,7 @@ class OdakyuParser(ParserBase):
         traffic_lines = self._parseTrafficLines(response)
         self._populateTraffic(item, traffic_lines)
         self._apply_odakyu_access_routes(item, traffic_lines)
+        self._apply_odakyu_distance_fallback(item, response)
 
         # 共通スペック
         specs = self._get_specs(response)
@@ -276,6 +277,26 @@ class OdakyuParser(ParserBase):
         cls._apply_odakyu_station_from_brackets(item, line, idx)
         cls._apply_odakyu_walk_for_route(item, line, idx)
         cls._apply_odakyu_bus_for_route(item, line, idx)
+
+    @staticmethod
+    def _apply_odakyu_distance_fallback(item, response: BeautifulSoup) -> None:
+        if getattr(item, "railwayWalkMinute1", None) or getattr(item, "busTime1", None):
+            return
+        body_txt = response.get_text(" ", strip=True) if response else ""
+        compact_txt = re.sub(r"\s+", "", body_txt)
+        m_dist = re.search(r"駅約?(\d{2,5})m", compact_txt)
+        if not m_dist:
+            return
+        dist_m = int(m_dist.group(1))
+        if dist_m <= 0:
+            return
+        walk_min = (dist_m + 79) // 80
+        if hasattr(item, "railwayWalkMinute1"):
+            item.railwayWalkMinute1 = walk_min
+        if hasattr(item, "railwayWalkMinute1Str"):
+            item.railwayWalkMinute1Str = str(walk_min)
+        if hasattr(item, "transport1") and item.transport1 and "徒歩" not in str(item.transport1):
+            item.transport1 = f"{item.transport1} 徒歩{walk_min}分"
 
     @classmethod
     def _apply_odakyu_access_routes(cls, item, traffic_lines: list[str]) -> None:

@@ -384,7 +384,10 @@ class SmtrcMansionParser(SmtrcParser, MansionParserBase):
         pname = str(getattr(item, "propertyName", "") or "")
         body_txt = response.get_text(" ", strip=True) if response else ""
         m_madori = re.search(r"\d{1,2}[SLDKＲ]{1,4}|ワンルーム", f"{pname} {body_txt}")
-        return m_madori.group(0) if m_madori else ""
+        if m_madori:
+            return m_madori.group(0)
+        m_no_digit = re.search(r"間取り?\s*([SLDKＲ]{1,4})(?:\s|$)", body_txt)
+        return m_no_digit.group(1) if m_no_digit else ""
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         item = super()._parsePropertyDetailPage(item, response)
@@ -412,21 +415,17 @@ class SmtrcMansionParser(SmtrcParser, MansionParserBase):
         self._parse_floor_spec(item, item.kaisuStr)
 
         item.balconyMensekiStr = specs.get("バルコニー面積", "")
-        if item.balconyMensekiStr:
-            item.balconyMenseki = converter.parse_menseki(item.balconyMensekiStr)
+        item.balconyMenseki = converter.parse_menseki(item.balconyMensekiStr) if item.balconyMensekiStr else None
 
         item.saikou = specs.get("主要採光面", "") or specs.get("採光", "")
         item.soukosuStr = specs.get("総戸数", "")
-        if item.soukosuStr:
-            item.soukosu = converter.parse_numeric(item.soukosuStr)
+        item.soukosu = converter.parse_numeric(item.soukosuStr) if item.soukosuStr else None
 
         item.kanrihiStr = specs.get("管理費", "") or specs.get("管理費等", "")
-        if item.kanrihiStr:
-            item.kanrihi = converter.parse_yen(item.kanrihiStr)
+        item.kanrihi = converter.parse_yen(item.kanrihiStr) if item.kanrihiStr else None
 
         item.syuzenTsumitateStr = specs.get("修繕積立金", "")
-        if item.syuzenTsumitateStr:
-            item.syuzenTsumitate = converter.parse_yen(item.syuzenTsumitateStr)
+        item.syuzenTsumitate = converter.parse_yen(item.syuzenTsumitateStr) if item.syuzenTsumitateStr else None
 
         item.kanriKeitai = specs.get("管理形態", "")
         item.kanriKaisya = specs.get("管理会社", "")
@@ -715,15 +714,18 @@ class SmtrcInvestmentParser(SmtrcParser, InvestmentParserBase):
                 item.monthlyRent = rent_val // 12
 
     @staticmethod
-    def _apply_invest_structure_and_counts(item, specs: dict) -> None:
+    def _extract_kaisu_from_kouzou(kouzou: str) -> int | None:
+        km = re.search(r'([0-9０-９]{1,3})階建', kouzou or "")
+        if not km:
+            return None
+        import unicodedata
+        return int(unicodedata.normalize('NFKC', km.group(1)))
+
+    @classmethod
+    def _apply_invest_structure_and_counts(cls, item, specs: dict) -> None:
         item.currentStatus = specs.get("現況", "")
-        item.kouzou = (
-            specs.get("構造", "")
-            or specs.get("建物構造", "")
-            or specs.get("構造/階建", "")
-        )
+        item.kouzou = specs.get("構造", "") or specs.get("建物構造", "") or specs.get("構造/階建", "")
         if "/" in (item.kouzou or "") and not specs.get("構造"):
-            # e.g. "木造/3階建" → structure only
             item.kouzou = item.kouzou.split("/", 1)[0].strip()
         item.soukosuStr = specs.get("総戸数", "") or specs.get("戸数", "")
         if item.soukosuStr:
@@ -732,13 +734,7 @@ class SmtrcInvestmentParser(SmtrcParser, InvestmentParserBase):
         if item.kaisuStr:
             item.kaisu = converter.parse_numeric(item.kaisuStr)
         if not item.kaisu and item.kouzou:
-            km = re.search(r'([0-9０-９]{1,3})階建', item.kouzou)
-            if km:
-                try:
-                    import unicodedata
-                    item.kaisu = int(unicodedata.normalize('NFKC', km.group(1)))
-                except Exception:
-                    pass
+            item.kaisu = cls._extract_kaisu_from_kouzou(item.kouzou)
 
     @staticmethod
     def _apply_invest_areas_and_ratios(item, specs: dict) -> None:

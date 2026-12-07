@@ -56,3 +56,6 @@ Rearie は静的HTML一覧/詳細ページから、Repros (`phfudousan.repros.jp
 - **複合表記・テーブル抽出の強化**: Toho (`TohoBaseParser._get_specs`) で `<table><tr><th>/<td>` 抽出および `建ぺい率/容積率` 複合表記パースをサポートし、`afr.yaml` で漢字表記 `建蔽率` をマッピングする。
 - **隔離済みレコードの自己修復ループ根治 (#1468)**:
   - `auto_heal_parsers.py` は `PropertyEvaluation` の異常スキャン時に `heal_status="source_data_invalid"`（`recrawl_anomalies.py` で再クロール対象外として隔離済み）を除外し、ゾンビレコードによる Issue 無限再オープンを防止する。
+
+## 更新履歴 (Auto-Heal Batch #1468)
+- `RearieMansionParser._parsePropertyDetailPage`: 掲載終了・空詳細ページ（物件名が空またはデフォルトタイトル `- パナソニック ホームズ...` かつ価格・専有面積未取得）を `SkipPropertyException` で除外。
