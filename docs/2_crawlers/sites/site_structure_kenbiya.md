@@ -60,3 +60,7 @@
 - **2フェーズ一覧優先クロール (Issue #1873, #1876)**: `_KenbiyaStartBase` で `_defer_detail_dispatch_until_list_complete() -> True` を有効化し、`kenbiya_routes.py` から東京・神奈川・埼玉・愛知の4都県 URL を1回の `.main((...))` 呼び出しでまとめて渡すことで、**4都県すべての一覧ページを先に全件巡回して全URLを積み上げ切ってから**（東京の詳細キューによる他3県一覧の阻害や詳細ワーカーとのレート競合を排除してから）、4都県分の差分判定および詳細取得フェーズへ一括投入する。
 - **種別URL防衛ガード (`KenbiyaKodateParser` / Issue #1797)**: `KenbiyaKodateParser._parsePropertyDetailPage` において、`pageUrl` に土地種別パス `/pp5/` が含まれる場合は `SkipPropertyException` を送出し、土地物件が戸建てモデルへ混入して `建物面積が未抽出` 異常となることを防止する。
 - **広大土地・築古マンション低価格バリデーション (Issue #1461, #1798)**: `PropertyDataValidator` において、10,000㎡以上の広大な低価格土地（山林・原野等）は平米単価 1円/㎡ 以上を許容し、築40年以上かつ50万円以上の実在する築古マンションも正当な低価格物件として許容する。
+- **借地権フォールバック抽出および ML 特殊ネガティブ条件特徴量強化 (Issue #2029)**:
+  - `KenbiyaParserBase._parseRights` はスペック表の `土地権利`・`権利形態`・`権利`・`敷地権利`・`土地権利形態` を優先参照し、未記載時はページ本文から否定表現（`借地権なし` 等）を除外した上で `定期借地権`・`旧法借地権`・`普通借地権`・`借地権`・`賃借権`・`地上権`・`底地` をフォールバック抽出する。
+  - `package/ml/features/building.py` の `extract_bm_and_text_flags` において、`is_leasehold` の判定を否定表現除外＋広範な借地系語彙（`定期借地|旧法借地|新法借地|転借地|借地権|借地|賃借権|地上権|底地`）へ拡張し、さらに特殊ネガティブ条件バイナリ特徴量 `has_negative_special_condition`（`2棟あり|2棟一括|複数棟|残置物|ボロ戸建|解体前提|要解体|傾斜地|急傾斜|不整形地|事業用地|投資用|現況渡し`）を追加して全4種別の `FEATURE_SETS` に組み込む。
+  - `send_recommendations.py` の `is_leasehold_property` の参照フィールドに小文字 `tochikenri` を追加し、Kenbiya モデル等の借地権物件の取りこぼしを防止する。
