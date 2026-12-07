@@ -1414,8 +1414,18 @@ class KenbiyaParserBase(ParserBase):
         return ""
 
     def _parseRights(self, response: BeautifulSoup, specs=None):
-        specs = specs or self._get_specs(response)
-        return specs.get("土地権利", "")
+        specs = specs if specs is not None else self._get_specs(response)
+        for key in ("土地権利", "権利形態", "権利", "敷地権利", "土地権利形態"):
+            val = (specs.get(key) or "").strip()
+            if val and val not in ("-", "―", "－"):
+                return val
+        if response is not None:
+            body_text = response.get_text(" ", strip=True)
+            cleaned = re.sub(r"借地権?(?:なし|無し|ではありません|ではない|対象外|含まず)", "", body_text)
+            m = re.search(r"(?:定期借地権?|旧法借地権?|新法借地権?|普通借地権?|転借地権?|借地権|賃借権|地上権|底地)", cleaned)
+            if m:
+                return m.group(0)
+        return ""
 
     def _parseSetsudou(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
