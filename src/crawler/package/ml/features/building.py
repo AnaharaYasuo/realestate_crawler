@@ -139,6 +139,28 @@ def extract_building_master_and_amenity_features(
         monthly_land_rent, annual_land_rent, land_rent_liability, land_rent_ratio
     ) = extract_land_rent_features(property_obj, combined_text)
 
+    cleaned_for_leasehold = re.sub(
+        r"借地権?(?:なし|無し|ではありません|ではない|対象外|含まず)",
+        "",
+        combined_text,
+    )
+    is_leasehold = (
+        1.0
+        if re.search(
+            r"定期借地|旧法借地|新法借地|転借地|借地権|借地|賃借権|地上権|底地",
+            cleaned_for_leasehold,
+        )
+        else 0.0
+    )
+    has_negative_special_condition = (
+        1.0
+        if re.search(
+            r"2棟あり|２棟あり|2棟一括|２棟一括|複数棟|残置物|ボロ戸建|解体前提|要解体|傾斜地|急傾斜|不整形地|事業用地|投資用|現況渡し",
+            combined_text,
+        )
+        else 0.0
+    )
+
     return {
         "bm_brand_tier_score": dev_scores.get(dev_tier, 0.0),
         "bm_contractor_tier_score": cont_scores.get(contractor_tier, 0.0),
@@ -148,8 +170,9 @@ def extract_building_master_and_amenity_features(
         "bm_has_24h_garbage": has_gb,
         "has_disposer": 1.0 if re.search(r'ディスポーザー', combined_text) else 0.0,
         "is_corner_unit": 1.0 if re.search(r'角部屋|角住戸', combined_text) else 0.0,
-        "is_leasehold": 1.0 if re.search(r'借地権|地上権|賃借権', combined_text) else 0.0,
+        "is_leasehold": is_leasehold,
         "has_psychological_defect": 1.0 if re.search(r'告知事項|心理的瑕疵', combined_text) else 0.0,
+        "has_negative_special_condition": has_negative_special_condition,
         "monthly_land_rent": monthly_land_rent,
         "annual_land_rent": annual_land_rent,
         "land_rent_liability": land_rent_liability,

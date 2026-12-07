@@ -664,6 +664,7 @@ def is_leasehold_property(prop) -> bool:
         prop,
         (
             "tochiKenri",
+            "tochikenri",
             "landRight",
             "kenri",
             "title",
