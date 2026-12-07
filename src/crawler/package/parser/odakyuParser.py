@@ -283,7 +283,8 @@ class OdakyuParser(ParserBase):
         if getattr(item, "railwayWalkMinute1", None) or getattr(item, "busTime1", None):
             return
         body_txt = response.get_text(" ", strip=True) if response else ""
-        m_dist = re.search(r"駅\s*約?\s*(\d{2,5})\s*m", body_txt)
+        compact_txt = re.sub(r"\s+", "", body_txt)
+        m_dist = re.search(r"駅約?(\d{2,5})m", compact_txt)
         if not m_dist:
             return
         dist_m = int(m_dist.group(1))

@@ -64,8 +64,13 @@ def _is_non_detail_listing_url(page_url: str) -> bool:
     """ポータルの一覧・特集ページURLが誤混入した場合に学習・推論対象から除外する。"""
     if not page_url:
         return False
+    from urllib.parse import urlparse
+
+    parsed = urlparse(page_url)
+    host = (parsed.hostname or "").lower()
+    is_kenbiya = host == "kenbiya.com" or host.endswith(".kenbiya.com")
     # 健美家の一覧/特集URL（/pp<N>/s/... で個別物件ID re_ を含まない）
-    return "kenbiya.com/" in page_url and "/s/" in page_url and "/re_" not in page_url
+    return is_kenbiya and "/s/" in parsed.path and "/re_" not in parsed.path
 
 
 def _load_company_properties(company, qs, duplicate_urls, eval_map):
