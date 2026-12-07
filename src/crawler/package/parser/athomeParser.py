@@ -321,11 +321,16 @@ class AthomeParser(ParserBase):
             )
             return content_bytes
 
+    _ATHOME_PLAYWRIGHT_TOTAL_TIMEOUT_SEC = 90
+
     async def _getContent(self, session, url):
         """Fetch a URL with Playwright, falling back to the base HTTP fetcher."""
         await asyncio.sleep(0.5)
         try:
-            return await self._athome_fetch_with_playwright(url)
+            return await asyncio.wait_for(
+                self._athome_fetch_with_playwright(url),
+                timeout=self._ATHOME_PLAYWRIGHT_TOTAL_TIMEOUT_SEC,
+            )
         except Exception:
             logger.exception("Playwright stealth fetch failed for %s", url)
             return await super()._getContent(session, url)
