@@ -14,3 +14,13 @@
   - `bulk_update` の更新対象フィールドからユニークキー `pageUrl` を除外し、既存レコード更新時の `1062 Duplicate entry` 衝突を構造的に防止する。
 - **`ParseDetailPageAsyncBase._classify_fetch_exception` (#2003)**:
   - `IncompatiblePropertyTypeException` を `SkipPropertyException` より先に分岐し、正常な種別不一致フィルタリングによるサーキットブレーカー（`CIRCUIT_BREAKER_OPEN`）およびクールダウンの誤発動を防止する。
+
+---
+
+## Playwright 永久ハング防止・定時停止ワーカー強制キャンセル仕様 (Issue #2035)
+
+- **背景**: 日次TTL再クロール実行中、Playwright による `athome` ページ取得時に Chromium IPC ハングが発生すると、`asyncio.gather(*workers)` が定時停止時刻（`--stop-at-jst 12:00`）到達後も終了せず、最終バッチフラッシュおよび ProxySQL 停止へ進めない事象が発生した。
+- **仕様**:
+  1. `AthomeParser._getContent` は `_athome_fetch_with_playwright` を `asyncio.wait_for(..., timeout=90)` でラップし、タイムアウト時は例外を捕捉して基底 HTTP フェッチャーへフォールバックする。
+  2. `run_ttl_expired_recrawl._process_one_deque_target` は 1URL あたりのハードタイムアウト（`max(90, timeout_sec * 3)` 秒）を適用し、タイムアウト時は `transient_skipped` として記録してワーカーを継続稼働させる。
+  3. `run_ttl_expired_recrawl._await_workers_with_deadline_grace` は `deadline_utc` 到達後、猶予時間（`max(60, timeout_sec * 2)` 秒）内に完了しないハングワーカーを `task.cancel()` で強制回収し、確実に `batch_buffer.flush_remaining()` を実行して終了する。
