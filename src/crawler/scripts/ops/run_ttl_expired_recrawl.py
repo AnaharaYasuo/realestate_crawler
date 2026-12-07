@@ -2032,15 +2032,26 @@ async def _process_one_deque_target(
     async with comp_sem:
         if await _should_skip_before_fetch(stats_lock, state, pending):
             return
+        target_hard_timeout = max(90, timeout_sec * 3)
         try:
-            outcome = await _execute_one_worker_target(
-                target,
-                timeout_sec,
-                shared_session,
-                db_runner,
-                comp_limit,
-                db_batch_buffer,
+            outcome = await asyncio.wait_for(
+                _execute_one_worker_target(
+                    target,
+                    timeout_sec,
+                    shared_session,
+                    db_runner,
+                    comp_limit,
+                    db_batch_buffer,
+                ),
+                timeout=target_hard_timeout,
             )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "[TTLRecrawl] Hard timeout (%ds) reached while crawling %s; skipping as transient_skipped.",
+                target_hard_timeout,
+                target.property_url,
+            )
+            outcome = "transient_skipped"
         except Exception:
             logger.exception("[TTLRecrawl] Unexpected error crawling %s", target.property_url)
             outcome = "error"
@@ -2109,6 +2120,36 @@ def _build_company_semaphores(
         limits[comp_key] = lim
         sems[comp_key] = asyncio.Semaphore(lim)
     return sems, limits
+
+
+async def _await_workers_with_deadline_grace(
+    workers: list[asyncio.Task[None]],
+    deadline_utc: datetime.datetime | None,
+    grace_sec: float = 120.0,
+) -> None:
+    """Await worker tasks, cancelling any hung workers after deadline_utc + grace_sec."""
+    if not workers:
+        return
+    if deadline_utc is None:
+        await asyncio.gather(*workers)
+        return
+    remaining_until_deadline = (deadline_utc - datetime.datetime.now(datetime.UTC)).total_seconds()
+    total_wait = max(0.0, remaining_until_deadline) + max(0.1, float(grace_sec))
+    done, pending_tasks = await asyncio.wait(workers, timeout=total_wait)
+    for task in done:
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                logger.exception("[TTLRecrawl] Worker task raised unexpected exception", exc_info=exc)
+    if pending_tasks:
+        logger.warning(
+            "[TTLRecrawl] %d worker(s) did not finish within %.1fs after stop deadline; cancelling hung worker(s) to proceed with final batch flush.",
+            len(pending_tasks),
+            grace_sec,
+        )
+        for task in pending_tasks:
+            task.cancel()
+        await asyncio.gather(*pending_tasks, return_exceptions=True)
 
 
 async def crawl_ttl_expired_targets_async(
@@ -2230,7 +2271,11 @@ async def crawl_ttl_expired_targets_async(
                 for _ in range(pw_workers)
             )
             if workers:
-                await asyncio.gather(*workers)
+                await _await_workers_with_deadline_grace(
+                    workers,
+                    deadline_utc=deadline_utc,
+                    grace_sec=max(60, timeout_sec * 2),
+                )
             if batch_buffer is not None:
                 await batch_buffer.flush_remaining()
     finally:
