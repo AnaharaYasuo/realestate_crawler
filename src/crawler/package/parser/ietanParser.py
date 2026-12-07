@@ -425,8 +425,12 @@ class IetanMansionParser(IetanBaseParser, MansionParserBase):
 
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
+        page_url = str(getattr(item, "pageUrl", "") or "")
+        if "/kodate/" in page_url or "/land/" in page_url:
+            from package.parser.baseParser import SkipPropertyException
+            raise SkipPropertyException(f"IetanMansion: Non-mansion URL skipped: {page_url}")
 
-        check_ietan_listing_ended(response, getattr(item, 'pageUrl', ''))
+        check_ietan_listing_ended(response, page_url)
 
         specs = self._get_specs(response)
 

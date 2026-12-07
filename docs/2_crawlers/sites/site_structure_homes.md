@@ -37,3 +37,6 @@
 
 ## ページネーション仕様 (parseNextPage)
 - 一覧ページの次ページリンク抽出（`_homes_find_next_anchor_url`）において、`href` が `javascript:` で始まるリンクや `#` のみのプレースホルダリンクは無効なリンクとして除外し、有効な次ページURLが存在しない場合は空文字を返して `_homes_increment_canonical_page` へフォールバックする。
+
+## 更新履歴 (Auto-Heal Batch #2043)
+- `HomesInvestmentApartmentParser._parsePropertyDetailPage`: タイトルまたは物件名に「投資用土地」「事業用土地」「売地」が含まれ、かつ建物面積が未抽出の土地単体物件を `SkipPropertyException` で除外。

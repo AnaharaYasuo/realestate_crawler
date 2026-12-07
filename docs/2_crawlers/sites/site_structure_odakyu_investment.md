@@ -80,3 +80,6 @@
 | **土地面積** | `tochiMensekiStr`, `tochiMenseki` | 土地面積を格納 |
 | **間取り** | `madori` (Model/Item属性) | |
 | **階数** | `kaisuStr` | |
+
+## 更新履歴 (Auto-Heal Batch #2044)
+- `OdakyuParser._parsePropertyDetailPage`: 交通欄に徒歩・バス所要時間が未記載の場合、ページ内周辺情報の駅距離表記（`駅 約XXXXm`）から徒歩分数（`ceil(m / 80)`）をフォールバック抽出する仕様を追加。
