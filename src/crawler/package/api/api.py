@@ -1837,6 +1837,19 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
         )
         return any(m in raw_html for m in empty_markers)
 
+    async def _handle_zero_middle_page_items(self, response, target_url: str) -> None:
+        raw_html_content = str(response) if response is not None else None
+        if self._is_explicit_empty_result_page(raw_html_content):
+            logger.info("Empty search result page (0 items, skipping error telemetry): %s", target_url)
+            return
+        logger.warning("Zero items parsed from middle page: %s", target_url)
+        await self._save_error_html_by_url(
+            target_url,
+            self.__class__.__name__,
+            f"Zero items parsed from middle page: {target_url}",
+            raw_html=raw_html_content,
+        )
+
     async def _extract_middle_page_details(self, response, current_url):
         detail_url_list = []
         try:
@@ -1845,17 +1858,7 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
             async for detail_url in parser_func(response):
                 detail_url_list.append(detail_url)
             if not detail_url_list:
-                raw_html_content = str(response) if response is not None else None
-                if self._is_explicit_empty_result_page(raw_html_content):
-                    logger.info("Empty search result page (0 items, skipping error telemetry): %s", self.url)
-                else:
-                    logger.warning("Zero items parsed from middle page: %s", self.url)
-                    await self._save_error_html_by_url(
-                        self.url,
-                        self.__class__.__name__,
-                        f"Zero items parsed from middle page: {self.url}",
-                        raw_html=raw_html_content,
-                    )
+                await self._handle_zero_middle_page_items(response, self.url)
         except SkipPropertyException:
             # サイトメンテナンス等の予定されたスキップ時はエラーログやエラーHTML保存を行わず再送出する
             raise
@@ -1960,17 +1963,7 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
                 self._touch_watchdog_progress()
 
             if total_streamed_items == 0:
-                raw_html_content = str(response) if response is not None else None
-                if self._is_explicit_empty_result_page(raw_html_content):
-                    logger.info("Empty search result page (0 items, skipping error telemetry): %s", current_url)
-                else:
-                    logger.warning("Zero items parsed from middle page: %s", current_url)
-                    await self._save_error_html_by_url(
-                        current_url,
-                        self.__class__.__name__,
-                        f"Zero items parsed from middle page: {current_url}",
-                        raw_html=raw_html_content,
-                    )
+                await self._handle_zero_middle_page_items(response, current_url)
 
             return await self._extract_next_page_url(response, current_url)
         except SkipPropertyException:
