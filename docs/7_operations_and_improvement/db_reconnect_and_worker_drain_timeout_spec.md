@@ -55,3 +55,13 @@
 ## 5. 関連ポリシー永続化
 - `.agents/policies/crawler_and_parser_policy.md` に原則 2.8（差分判定時のDB切断自動再接続）および 2.9（探索完了後の残存ワーカードレインタイムアウト）として明文化。
 
+---
+
+## 6. Issue #2032 拡張: ProxySQL 9001 / MySQL 2027 段階的リトライおよび 0件検索ページ誤エラー抑制
+- **DB自動再接続拡張 (`src/crawler/package/api/differential.py`)**:
+  - Cloud SQL 定期メンテナンス再起動時に発生する `2027 (Received malformed packet)` および ProxySQL の `9001 (Max connect timeout reached while reaching hostgroup 0)`・`2002` を `_DB_RECONNECT_KEYWORDS` に追加。
+  - `_query_existing_records_sync` のリトライを 1回即時リトライから **段階的バックオフ（5s → 15s → 30s → 60s、計最大5回試行）** に拡張し、数十秒のメンテナンス再起動を跨いで安全に継続できるようにする。
+- **0件検索ページの誤エラー抑制 (`src/crawler/package/api/api.py`)**:
+  - 中間ページのパース結果が 0件の場合、HTML 本文に明示的な 0件検索マーカー（`見つかりませんでした` / `該当する物件はありません` 等）が含まれていれば正常な 0件ページとして `info` ログのみ出力し、`FetchOrParseError` テレメトリとして誤記録しない。
+
+

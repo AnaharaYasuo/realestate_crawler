@@ -221,10 +221,15 @@ def _enrich_records_with_evaluations(res_map: dict[str, dict[str, Any]], urls: l
 
 
 _DB_RECONNECT_KEYWORDS = (
+    "9001",
+    "2027",
     "2013",
     "2006",
     "2003",
+    "2002",
     "10061",
+    "max connect timeout",
+    "malformed packet",
     "lost connection",
     "server has gone away",
     "can't connect",
@@ -251,8 +256,28 @@ def _recover_db_connection(connection: Any, db_err: Exception) -> bool:
     return True
 
 
+def _execute_with_db_reconnect(connection: Any, fn: Any) -> Any:
+    import time
+    from django.db import OperationalError, DatabaseError
+
+    retry_delays = (5.0, 15.0, 30.0, 60.0)
+    max_attempts = len(retry_delays) + 1
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return fn()
+        except (OperationalError, DatabaseError) as db_err:
+            if attempt < max_attempts and _recover_db_connection(connection, db_err):
+                delay = retry_delays[attempt - 1]
+                logger.warning(
+                    f"[Differential Crawl] Retrying differential query in {delay:.0f}s (attempt {attempt}/{max_attempts - 1})..."
+                )
+                time.sleep(delay)
+                continue
+            raise
+
+
 def _query_existing_records_sync(model_class: Any, urls: list[str]) -> dict[str, dict[str, Any]]:
-    from django.db import models as dj_models, connection, OperationalError, DatabaseError
+    from django.db import models as dj_models, connection
     from package.utils.url_matcher import UrlMatcher
 
     def _execute_query():
@@ -272,12 +297,7 @@ def _query_existing_records_sync(model_class: Any, urls: list[str]) -> dict[str,
             _enrich_records_with_evaluations(res_map, urls)
         return res_map
 
-    try:
-        return _execute_query()
-    except (OperationalError, DatabaseError) as db_err:
-        if _recover_db_connection(connection, db_err):
-            return _execute_query()
-        raise
+    return _execute_with_db_reconnect(connection, _execute_query)
 
 
 def _partition_chunk_items(
