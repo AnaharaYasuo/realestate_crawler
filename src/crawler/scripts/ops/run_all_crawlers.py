@@ -79,6 +79,23 @@ from package.utils.stop_time import (
 )
 
 DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+_RUN_MANAGES_ROUTER_PPPOE = False
+
+
+def should_manage_router_pppoe(target_jobs: list[tuple[str, str]]) -> bool:
+    """Return True only when target_jobs includes kenbiya (which uses router PPPoE proxies)."""
+    return any(company.lower() == "kenbiya" for company, _ in target_jobs)
+
+
+def disconnect_router_pppoe_if_managed() -> bool:
+    """Disconnect router PPPoE sessions only if this run managed them for kenbiya."""
+    if not _RUN_MANAGES_ROUTER_PPPOE:
+        logger.info("Skipping router PPPoE disconnect (non-kenbiya run).")
+        return False
+    from package.utils.router_controller import ensure_router_pppoe_disconnected
+
+    ensure_router_pppoe_disconnected()
+    return True
 
 
 def parse_args():
@@ -610,13 +627,6 @@ def main():
     clean_zombies()
     bound_db_connect_timeout()
 
-    # ローカル実行時のPPPoE接続リセット（健美家WAF回避用動的IP再取得）
-    try:
-        from package.utils.router_controller import ensure_router_pppoe_reconnected
-        ensure_router_pppoe_reconnected()
-    except Exception as re_err:
-        logger.warning(f"Router PPPoE reconnect helper error: {re_err}")
-
     # 実行単位で独立した動的並行度状態ファイルを設定（子プロセスへ継承）
     if "CRAWLER_CONCURRENCY_STATE_FILE" not in os.environ:
         os.environ["CRAWLER_CONCURRENCY_STATE_FILE"] = os.path.join(
@@ -654,6 +664,18 @@ def main():
             skip_portals=getattr(args, "skip_portals", False),
         )
         logger.info(f"🎯 [Target Filter] Filtered jobs to {len(target_jobs)} jobs based on company={company_arg}, property_type={prop_type_arg}, sites={sites_arg}")
+
+    global _RUN_MANAGES_ROUTER_PPPOE
+    _RUN_MANAGES_ROUTER_PPPOE = should_manage_router_pppoe(target_jobs)
+    if _RUN_MANAGES_ROUTER_PPPOE:
+        try:
+            from package.utils.router_controller import ensure_router_pppoe_reconnected
+
+            ensure_router_pppoe_reconnected()
+        except Exception as re_err:
+            logger.warning(f"Router PPPoE reconnect helper error: {re_err}")
+    else:
+        logger.info("Skipping router PPPoE reconnect (non-kenbiya run).")
 
     if target_jobs and all(j[0] == "kenbiya" for j in target_jobs):
         parallel = 1
@@ -1365,8 +1387,7 @@ if __name__ == "__main__":
         main()
     finally:
         try:
-            from package.utils.router_controller import ensure_router_pppoe_disconnected
-            ensure_router_pppoe_disconnected()
+            disconnect_router_pppoe_if_managed()
         except Exception as disc_err:
             logger.warning(f"Router PPPoE disconnect helper error: {disc_err}")
         shutdown_new_relic()
