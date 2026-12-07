@@ -221,10 +221,15 @@ def _enrich_records_with_evaluations(res_map: dict[str, dict[str, Any]], urls: l
 
 
 _DB_RECONNECT_KEYWORDS = (
+    "9001",
+    "2027",
     "2013",
     "2006",
     "2003",
+    "2002",
     "10061",
+    "max connect timeout",
+    "malformed packet",
     "lost connection",
     "server has gone away",
     "can't connect",
@@ -272,12 +277,22 @@ def _query_existing_records_sync(model_class: Any, urls: list[str]) -> dict[str,
             _enrich_records_with_evaluations(res_map, urls)
         return res_map
 
-    try:
-        return _execute_query()
-    except (OperationalError, DatabaseError) as db_err:
-        if _recover_db_connection(connection, db_err):
+    retry_delays = (5.0, 15.0, 30.0, 60.0)
+    max_attempts = len(retry_delays) + 1
+    for attempt in range(1, max_attempts + 1):
+        try:
             return _execute_query()
-        raise
+        except (OperationalError, DatabaseError) as db_err:
+            if attempt < max_attempts and _recover_db_connection(connection, db_err):
+                import time
+
+                delay = retry_delays[attempt - 1]
+                logger.warning(
+                    f"[Differential Crawl] Retrying differential query in {delay:.0f}s (attempt {attempt}/{max_attempts - 1})..."
+                )
+                time.sleep(delay)
+                continue
+            raise
 
 
 def _partition_chunk_items(
