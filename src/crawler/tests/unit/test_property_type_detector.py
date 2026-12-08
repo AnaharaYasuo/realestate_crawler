@@ -541,4 +541,22 @@ def test_tochi_residential_land_title_beats_body_yield():
     )
 
 
+def test_homes_toushi_kodate_without_yield_strips_period_seo_suffix():
+    """Issue #2069: toushi.homes.co.jp の句点区切りSEOサフィックスを除去し利回り未定の戸建を kodate 判定すること"""
+    url = "https://toushi.homes.co.jp/bukkendetail/index/4883595/"
+    title = "【ホームズ】埼玉県川口市の戸建賃貸 (利回り: 未定 価格: 3,480万円) 川口市安行原 第43 新築一戸建て 全1棟。不動産投資・収益物件を検索するなら【LIFULL HOME'S 不動産投資】"
+    assert PropertyTypeDetector.detect(url=url, title=title, html_text="", specs={}, default="kodate") == "kodate"
+    assert (
+        PropertyTypeDetector.detect(
+            url=url,
+            title="【ホームズ】埼玉県川口市の戸建賃貸 (利回り: 8.5% 価格: 3,480万円)",
+            html_text="",
+            specs={"表面利回り": "8.5%"},
+            default="kodate",
+        )
+        == "invest_kodate"
+    )
+
+
+
 
