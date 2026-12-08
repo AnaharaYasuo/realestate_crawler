@@ -71,3 +71,34 @@ def test_sekisui_mansion_model_validation_allows_blank_optional_fields():
     # full_clean should succeed without ValidationError
     mansion.full_clean()
 
+
+def test_sekisui_tochi_specs_ignores_footer_nav_dl():
+    """Issue #2069: header/nav/footer 内の共通ナビ <dl> が specs に混入して apartment 誤判定されないこと"""
+    from bs4 import BeautifulSoup
+    from package.parser.sekisuiParser import SekisuiTochiParser
+    from package.utils.property_type_detector import PropertyTypeDetector
+
+    html = """
+    <html><head><title>東糀谷四丁目 Ｂ区画｜積水ハウス不動産の売買 [C20010072193]</title></head>
+    <body>
+      <main><dl><dt>価格</dt><dd>5,980万円</dd><dt>土地面積</dt><dd>100.5㎡</dd></dl></main>
+      <footer><dl><dt>不動産購入</dt><dd>一戸建て 土地 マンション 投資・事業用 「シャーメゾン」オーナー</dd></dl></footer>
+    </body></html>
+    """
+    soup = BeautifulSoup(html, "lxml")
+    parser = SekisuiTochiParser()
+    specs = parser._get_specs(soup)
+    assert "不動産購入" not in specs
+    assert specs.get("土地面積") == "100.5㎡"
+    assert (
+        PropertyTypeDetector.detect(
+            url="https://sumusite.sekisuihouse.co.jp/kanto/tochi/detail/C20010072193/",
+            title=soup.title.text.strip(),
+            html_text=soup.get_text(),
+            specs=specs,
+            default="tochi",
+        )
+        == "tochi"
+    )
+
+
