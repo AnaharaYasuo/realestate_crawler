@@ -75,7 +75,7 @@ class PropertyTypeDetector:
     ]
 
     TOCHI_KEYWORDS = [
-        "売土地", "売り土地", "建築条件付土地", "売地"
+        "売土地", "売り土地", "建築条件付土地", "売地", "住宅用地"
     ]
 
 
