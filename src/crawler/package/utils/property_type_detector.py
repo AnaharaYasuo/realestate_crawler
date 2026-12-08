@@ -269,7 +269,11 @@ class PropertyTypeDetector:
         if not title or not isinstance(title, str):
             return ""
         # 句点区切りのサイト共通SEOサフィックス（例: 「。不動産投資・収益物件を検索するなら【LIFULL HOME'S 不動産投資】」）を除去
-        cleaned = re.sub(r"。[^。]*(?:を検索するなら|LIFULL HOME'S)[^。]*$", "", title)
+        cleaned = title
+        if "。" in cleaned:
+            head, tail = cleaned.rsplit("。", 1)
+            if "を検索するなら" in tail or "LIFULL HOME'S" in tail:
+                cleaned = head
         segments = re.split(r"[｜|]", cleaned)
         if len(segments) <= 1:
             return cleaned
