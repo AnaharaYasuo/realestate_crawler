@@ -105,10 +105,10 @@ class AthomeParser(ParserBase):
 
     @staticmethod
     def _extract_walk_minutes(text: str):
-        m_m = re.search(r"(?:徒歩|停歩|歩)\s*(\d{1,6})\s*(?:[～~〜\-ー－]\s*\d{1,6}\s*)?[ｍm]", text)
+        m_m = re.search(r"(?:徒歩|停歩|歩)\s*約?\s*(\d{1,6})\s*(?:[～~〜\-ー－]\s*\d{1,6}\s*)?[ｍm]", text)
         if m_m:
             return (int(m_m.group(1)) + 79) // 80
-        m_w = re.search(r"(?:徒歩|停歩|歩)\s*(\d{1,3})\s*(?:[～~〜\-ー－]\s*\d{1,3}\s*)?分", text)
+        m_w = re.search(r"(?:徒歩|停歩|歩)\s*約?\s*(\d{1,3})\s*(?:[～~〜\-ー－]\s*\d{1,3}\s*)?分", text)
         return int(m_w.group(1)) if m_w else None
 
     @classmethod
@@ -123,7 +123,7 @@ class AthomeParser(ParserBase):
     @classmethod
     def _apply_bus_minutes_to_item(cls, item, line: str, idx: int) -> None:
         m_bus = re.search(
-            r"バス(?:乗車)?】?\s*(\d{1,3})(?:\s*[～~〜\-ー－]\s*\d{1,3})?\s*分",
+            r"バス(?:乗車)?[】\(（]?\s*約?\s*(\d{1,3})(?:\s*[～~〜\-ー－]\s*\d{1,3})?\s*分",
             line,
         )
         if m_bus:
@@ -795,15 +795,20 @@ class AthomeParser(ParserBase):
         return ""
 
     def _parseTraffic(self, response: BeautifulSoup) -> str:
+        candidates: list[str] = []
         for th in response.find_all(["th", "dt"]):
             text = th.get_text().strip()
             if "交通" in text:
                 sib = th.find_next_sibling(["td", "dd"])
                 if sib:
-                    return sib.get_text().strip()
+                    val = sib.get_text(" ", strip=True)
+                    if val and val not in candidates:
+                        candidates.append(val)
+        if candidates:
+            return "\n".join(candidates)
         el = response.select_one(".traffic, .access, .bukken-traffic, [class*='traffic']")
         if el:
-            return el.get_text().strip()
+            return el.get_text(" ", strip=True)
         return ""
 
     @staticmethod
