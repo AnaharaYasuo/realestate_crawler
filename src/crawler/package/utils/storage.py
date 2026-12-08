@@ -60,13 +60,13 @@ class ObjectStorageManager:
             self.is_gcs = False
             self.gcs_client = None
             self.gcs_bucket = None
-            boto3, Config = _load_boto3()
+            boto3, botocore_config = _load_boto3()
             self.s3_client = boto3.client(
                 's3',
                 endpoint_url=self.endpoint_url,
                 aws_access_key_id=self.access_key,
                 aws_secret_access_key=self.secret_key,
-                config=Config(signature_version='s3v4', connect_timeout=float(os.getenv('STORAGE_CONNECT_TIMEOUT', '0.5')), read_timeout=float(os.getenv('STORAGE_READ_TIMEOUT', '1.0')), retries={'max_attempts': 1}),
+                config=botocore_config(signature_version='s3v4', connect_timeout=float(os.getenv('STORAGE_CONNECT_TIMEOUT', '0.5')), read_timeout=float(os.getenv('STORAGE_READ_TIMEOUT', '1.0')), retries={'max_attempts': 1}),
                 region_name=os.getenv("AWS_DEFAULT_REGION", "us-east-1")
             )
             self._ensure_bucket_exists()
