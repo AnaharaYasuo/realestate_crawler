@@ -1232,11 +1232,14 @@ class KenbiyaParserBase(ParserBase):
 
     async def parsePropertyListPage(self, response: BeautifulSoup):
         detail_links = set()
+        category_prefix = {"kodate": "/pp8/", "tochi": "/pp5/"}.get(self.property_type)
         for a in response.find_all("a", href=re.compile(r"/pp\d+/.*?/re_\w+/")):
             raw_href = a.get("href")
             if not raw_href:
                 continue
             href = raw_href[0] if isinstance(raw_href, list) else str(raw_href)
+            if category_prefix and category_prefix not in href:
+                continue
             full_url = href if href.startswith("http") else f"{self.BASE_URL}{href}"
             if full_url not in detail_links:
                 detail_links.add(full_url)
