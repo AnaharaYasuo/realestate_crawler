@@ -66,3 +66,20 @@
 ## 4. 期待効果
 - **ネットワーク転送量削減**: 不要バイナリ（PDFなど）の誤取得時のトラフィックとメモリ消費を 0% に削減。
 - **保守性と可観測性の向上**: ヘッダー仕様変更やWAF対策、プロキシ対応などを `http_client.py` 1箇所で制御可能に。
+
+
+---
+
+## メモリ最適化およびルーティング保護仕様（Issue #2072）
+
+### 1. Playwright ブラウザ再利用・同時数制限・不要アセット遮断
+- `AthomeParser` はリクエストごとに `async_playwright()` / `chromium.launch()` を起動せず、イベントループ単位で共有の Playwright ドライバおよび単一 Chromium ブラウザを再利用する。
+- 同時ページ数は環境変数 `LOCAL_DETAIL_CONCURRENCY` / `DETAIL_CONCURRENCY`（デフォルト `1`）に連動した `asyncio.Semaphore` で制限する。
+- HTML 解析に不要な静的アセット（`image`, `media`, `font`, `stylesheet`）は `page.route("**/*", ...)` により `route.abort()` で遮断し、レンダラメモリと通信量を最小化する。
+
+### 2. 起動時遅延ロード（Lazy Import）および DOM 即時解放
+- `property_type_detector.py` の `google.genai` および `storage.py` の `boto3` / `botocore` はトップレベル import を廃止し、実使用時のみ遅延ロードする（起動時 RSS 約 136MB → 99MB）。
+- `api.py` で `item._soup` を破棄する直前に `soup.decompose()` を呼び出し、BeautifulSoup DOM ツリーの循環参照を即時切断してから `gc.collect()` を実行する。
+
+### 3. 共通詳細 URL パターンの誤ルーティング防止
+- `UrlRouter` において、ミサワホーム不動産の全種別共通詳細 URL（`realestate.misawa.co.jp/search/sale/detail/`）を `MisawaMansionParser` に強制マッチさせず、一覧クエリ（`bukken_type=9` 等）に限定することで、`MisawaTochi` 等の詳細ページ誤判定を防止する。

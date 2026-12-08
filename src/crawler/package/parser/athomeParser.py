@@ -11,6 +11,7 @@ from package.api.differential import ListItem
 from decimal import Decimal
 import asyncio
 import math
+import os
 import secrets
 import logging
 import re
@@ -283,45 +284,101 @@ class AthomeParser(ParserBase):
             logger.warning("Playwright reload warning for %s: %s", url, reload_err)
             return content_str
 
-    async def _athome_fetch_with_playwright(self, url: str) -> bytes:
+    _ATHOME_BLOCKED_RESOURCE_TYPES = frozenset({"image", "media", "font", "stylesheet"})
+    _athome_pw_state: dict = {}
+
+    @classmethod
+    def _athome_get_pw_concurrency(cls) -> int:
+        raw = os.getenv("LOCAL_DETAIL_CONCURRENCY") or os.getenv("DETAIL_CONCURRENCY") or "1"
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            return 1
+
+    @classmethod
+    async def _athome_get_shared_browser(cls):
         from playwright.async_api import async_playwright
 
-        logger.info("Playwright: fetching URL with stealth: %s...", url)
-        async with async_playwright() as p:
-            browser = await p.chromium.launch(
+        loop = asyncio.get_running_loop()
+        loop_id = id(loop)
+        entry = cls._athome_pw_state.get(loop_id)
+        if entry is None:
+            entry = {
+                "lock": asyncio.Lock(),
+                "sem": asyncio.Semaphore(cls._athome_get_pw_concurrency()),
+                "pw": None,
+                "browser": None,
+            }
+            cls._athome_pw_state[loop_id] = entry
+
+        async with entry["lock"]:
+            browser = entry["browser"]
+            if browser is not None:
+                is_conn = getattr(browser, "is_connected", None)
+                if callable(is_conn) and is_conn():
+                    return browser, entry["sem"]
+                # Clean up disconnected browser/driver before relaunching
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
+                pw_old = entry["pw"]
+                if pw_old is not None:
+                    try:
+                        await pw_old.stop()
+                    except Exception:
+                        pass
+                entry["browser"] = None
+                entry["pw"] = None
+
+            pw = await async_playwright().start()
+            browser = await pw.chromium.launch(
                 headless=True,
                 args=_ATHOME_PLAYWRIGHT_ARGS,
             )
-            try:
-                context = await browser.new_context(
-                    user_agent=(
-                        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-                        '(KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36'
-                    ),
-                    viewport={'width': 1920, 'height': 1080},
-                    locale='ja-JP',
-                    timezone_id='Asia/Tokyo',
-                )
-                try:
-                    await context.add_init_script(_ATHOME_STEALTH_INIT)
-                    page = await context.new_page()
-                    try:
-                        await self._athome_settle_page(page, url)
-                        content_str = await page.content()
-                        content_str = await self._athome_reload_if_challenge(page, url, content_str)
-                    finally:
-                        await page.close()
-                finally:
-                    await context.close()
-            finally:
-                await browser.close()
-            content_bytes = content_str.encode('utf-8')
-            logger.info(
-                "Playwright stealth fetch success: %s bytes for URL: %s",
-                len(content_bytes),
-                url,
+            entry["pw"] = pw
+            entry["browser"] = browser
+            return browser, entry["sem"]
+
+    async def _athome_fetch_with_playwright(self, url: str) -> bytes:
+        logger.info("Playwright: fetching URL with stealth: %s...", url)
+        browser, sem = await self._athome_get_shared_browser()
+        async with sem:
+            context = await browser.new_context(
+                user_agent=(
+                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                    '(KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36'
+                ),
+                viewport={'width': 1920, 'height': 1080},
+                locale='ja-JP',
+                timezone_id='Asia/Tokyo',
             )
-            return content_bytes
+            try:
+                await context.add_init_script(_ATHOME_STEALTH_INIT)
+                page = await context.new_page()
+
+                async def _abort_heavy_assets(route):
+                    if route.request.resource_type in self._ATHOME_BLOCKED_RESOURCE_TYPES:
+                        await route.abort()
+                    else:
+                        await route.continue_()
+
+                await page.route("**/*", _abort_heavy_assets)
+                try:
+                    await self._athome_settle_page(page, url)
+                    content_str = await page.content()
+                    content_str = await self._athome_reload_if_challenge(page, url, content_str)
+                finally:
+                    await page.close()
+            finally:
+                await context.close()
+        content_bytes = content_str.encode('utf-8')
+        logger.info(
+            "Playwright stealth fetch success: %s bytes for URL: %s",
+            len(content_bytes),
+            url,
+        )
+        return content_bytes
 
     _ATHOME_PLAYWRIGHT_TOTAL_TIMEOUT_SEC = 90
 
