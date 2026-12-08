@@ -14,6 +14,18 @@ logger = logging.getLogger(__name__)
 _OFFICE_ADDRESS_CONTAMINATION_RE = re.compile(
     r"〒\s*\d{3}[-ー－]\d{4}.*(?:ビル|階)|(?:大和ハウス|フコク生命|センター)ビル\d+階"
 )
+_KENBIYA_LIST_PREFIX_RE = re.compile(r"kenbiya\.com/pp\d+/s/", re.IGNORECASE)
+_KENBIYA_DETAIL_ID_RE = re.compile(r"re_[a-zA-Z0-9]+")
+_NON_DETAIL_PATH_TOKENS: tuple[str, ...] = ("/list/", "/search/", "/ranking/", "/feature/")
+
+
+def _is_non_detail_listing_url(url: object) -> bool:
+    url_str = str(url or "").strip().lower()
+    if not url_str:
+        return False
+    if any(token in url_str for token in _NON_DETAIL_PATH_TOKENS):
+        return True
+    return bool(_KENBIYA_LIST_PREFIX_RE.search(url_str) and not _KENBIYA_DETAIL_ID_RE.search(url_str))
 
 
 def _resolve_reference_land_man(df: pd.DataFrame) -> pd.Series | None:
@@ -135,6 +147,11 @@ def _exclude_special_and_contaminated_records(df: pd.DataFrame) -> pd.DataFrame:
         office_mask = df_work["address"].astype(str).str.contains(_OFFICE_ADDRESS_CONTAMINATION_RE, regex=True, na=False)
         if office_mask.any():
             df_work = df_work[~office_mask].copy()
+    for url_col in ("pageUrl", "page_url"):
+        if url_col in df_work.columns:
+            non_detail_mask = df_work[url_col].map(_is_non_detail_listing_url)
+            if non_detail_mask.any():
+                df_work = df_work[~non_detail_mask].copy()
     for loc_col in ("prefecture", "city"):
         if loc_col in df_work.columns:
             valid_loc = df_work[loc_col].notna() & (df_work[loc_col].astype(str).str.strip() != "")

@@ -44,3 +44,6 @@
 
 ## 更新履歴 (Auto-Heal Batch #1465)
 - `IetanMansionParser._parsePropertyDetailPage`: URLに `/kodate/` または `/land/` が含まれる非マンション物件を `SkipPropertyException` で除外する4層物件種別防衛ガードを追加。
+
+## Auto-Heal 仕様追記 (#1465)
+- **URLルーター種別厳格化**: `url_router.py` の Ietan ルートパターンを共通の `ietan\.jp/` から種別ごとの明示パターン（`ietan\.jp/mansion/`, `ietan\.jp/kodate/`, `ietan\.jp/land/`）へ分離し、戸建て・土地URLがマンションパーサーへ誤ルーティングされることを防止する。

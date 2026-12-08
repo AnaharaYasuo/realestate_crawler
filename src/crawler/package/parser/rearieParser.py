@@ -41,6 +41,7 @@ class RearieParser(ParserBase):
         return super()._parsePriceStr(response, specs)
 
     BASE_URL = 'https://homes.panasonic.com'
+    DETAIL_HTML_FILENAME = "detail.html"
     property_type = ""
 
     def __init__(self, params=None):
@@ -157,7 +158,7 @@ class RearieParser(ParserBase):
         
         for a in response.find_all("a"):
             href = a.get("href")
-            if href and "detail.html" in href and "id=" in href and target_path in href:
+            if href and self.DETAIL_HTML_FILENAME in href and "id=" in href and target_path in href:
                 full_url = urllib.parse.urljoin(base_search_url, href)
                 parsed = urllib.parse.urlparse(full_url)
                 normalized = f"{parsed.scheme}://{parsed.netloc}{parsed.path}?{parsed.query}"
@@ -188,8 +189,8 @@ class RearieParser(ParserBase):
             item.balconyMenseki = converter.parse_menseki(baru)
             item.balconyMensekiStr = str(baru)
         kai = data.get("kai")
-        if kai and str(kai).isdigit():
-            item.floorType_kai = int(kai)
+        if kai is not None and re.fullmatch(r"-?\d+", str(kai).strip()):
+            item.floorType_kai = int(str(kai).strip())
         kaidate = data.get("kaidate")
         if kaidate and str(kaidate).isdigit():
             item.floorType_chijo = int(kaidate)
@@ -252,11 +253,29 @@ class RearieParser(ParserBase):
         elif self.property_type == "tochi":
             self._parse_tochi_json_fields(item, data)
 
+    def _resolve_fallback_property_name(self, address: str) -> str:
+        if not address:
+            return ""
+        type_label_map = {
+            "mansion": "中古マンション",
+            "kodate": "一戸建て",
+            "tochi": "土地",
+        }
+        return f"{address} {type_label_map.get(self.property_type, '物件')}"
+
+    def _parse_json_traffic(self, item, moyori):
+        if not moyori:
+            return
+        lines = moyori if isinstance(moyori, list) else list(moyori.values())
+        self._populateTraffic(item, [str(t) for t in lines])
+
     def _parsePropertyDetailJson(self, item, data: dict):
-        item.propertyName = data.get("propName") or ""
+        item.propertyName = (data.get("propName") or "").strip()
         self._parse_json_price(item, data)
 
         item.address = data.get("address") or ""
+        if not item.propertyName:
+            item.propertyName = self._resolve_fallback_property_name(item.address)
         if item.address:
             item.address1, item.address2, item.address3 = self._split_address(item.address)
 
@@ -272,10 +291,7 @@ class RearieParser(ParserBase):
             item.chikunengetsu = converter.parse_chikunengetsu(chiku)
             item.chikunengetsuStr = str(chiku)
         item.madori = data.get("madori") or ""
-        moyori = data.get("moyori")
-        if moyori:
-            lines = moyori if isinstance(moyori, list) else list(moyori.values())
-            self._populateTraffic(item, [str(t) for t in lines])
+        self._parse_json_traffic(item, data.get("moyori"))
         item.biko = data.get("point") or ""
 
         _, _, type_path = self._get_api_paths()
@@ -284,13 +300,26 @@ class RearieParser(ParserBase):
             item.pageUrl = f"https://homes.panasonic.com/rearie/buy/property/{type_path}/detail.html?id={p_id}"
         return item
 
-    async def parsePropertyDetailPage(self, session, url):
+    def _resolve_api_detail_url(self, url: str) -> str | None:
         if "phfudousan.repros.jp" in url:
+            return url
+        if "homes.panasonic.com/rearie/" in url and self.DETAIL_HTML_FILENAME in url:
+            parsed = urllib.parse.urlparse(url)
+            qs = urllib.parse.parse_qs(parsed.query)
+            pid_list = qs.get("id")
+            if pid_list and pid_list[0].isdigit():
+                _, detail_endpoint, _ = self._get_api_paths()
+                return f"{self.BASE_API_URL}/api/v1/{detail_endpoint}/?id={pid_list[0]}&key={self.REPROS_KEY}"
+        return None
+
+    async def parsePropertyDetailPage(self, session, url):
+        api_url = self._resolve_api_detail_url(url)
+        if api_url:
             item = self.createEntity()
             item.pageUrl = url
-            body = await async_fetch_html_or_data(session, url, headers=self.REPROS_HEADERS)
+            body = await async_fetch_html_or_data(session, api_url, headers=self.REPROS_HEADERS)
             if not body:
-                raise RuntimeError(f"Failed to fetch Rearie API {url}: empty body")
+                raise RuntimeError(f"Failed to fetch Rearie API {api_url}: empty body")
             res_json = json.loads(body.decode("utf-8"))
             data = res_json.get("data", res_json)
             item = self._parsePropertyDetailJson(item, data)
@@ -298,7 +327,7 @@ class RearieParser(ParserBase):
             self.validate_required_fields(item)
             return item
         item = await super().parsePropertyDetailPage(session, url)
-        if item is not None and (not item.pageUrl or "detail.html" in url):
+        if item is not None and (not item.pageUrl or self.DETAIL_HTML_FILENAME in url):
             item.pageUrl = url
         return item
 
