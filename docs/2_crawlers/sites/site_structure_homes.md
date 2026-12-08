@@ -42,4 +42,4 @@
 - `HomesInvestmentApartmentParser._parsePropertyDetailPage`: タイトルまたは物件名に「投資用土地」「事業用土地」「売地」が含まれ、かつ建物面積が未抽出の土地単体物件を `SkipPropertyException` で除外。
 
 ## Auto-Heal 仕様追記 (#2043)
-- **投資用ポータル超低価格物件の単価バリデーション整合**: `toushi.homes.co.jp` 上の実在する1万円物件（広大な投資用土地・戸建賃貸等）について、`DataValidator._resolve_min_unit_price` で `low_price_ok` かつ投資系種別（`investmentapartment` 等）かつ `price <= 10万円 & area >= 1000㎡` の場合は下限単価を `1.0円/㎡` とし、正常データの誤検知を防止する。
+- **投資用ポータル超低価格物件の単価バリデーション整合**: `toushi.homes.co.jp` 上の実在する1万円物件（広大な投資用土地・戸建賃貸等）について、`DataValidator._resolve_min_unit_price` で `low_price_ok` かつ投資系種別（`investmentapartment` 等）かつ `price <= 10万円 & area >= 1000㎡` の場合は下限単価を `1.0円/㎡`、さらに `price <= 10万円 & area >= 10000㎡` の超広大物件（例: 1万円・17,084㎡ = 0.58円/㎡）では下限単価を `0.1円/㎡` とし、正常データの誤検知を防止する。
