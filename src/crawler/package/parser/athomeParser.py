@@ -1092,6 +1092,11 @@ class AthomeKodateParser(AthomeParser, KodateParserBase):
                 permanent=True,
             )
         max_area = max(tatemono, tochi)
+        if max_area <= 5.0:
+            raise SkipPropertyException(
+                f"Athome kodate missing/invalid area (tatemono={item.tatemonoMenseki}, tochi={item.tochiMenseki}) skipped: {page_url}",
+                permanent=True,
+            )
         if item.price and int(item.price) > 0 and max_area > 5.0 and (float(item.price) / max_area) < 1000.0:
             raise SkipPropertyException(
                 f"Athome kodate anomalous low unit price ({float(item.price) / max_area:.1f} JPY/sqm) skipped: {page_url}",

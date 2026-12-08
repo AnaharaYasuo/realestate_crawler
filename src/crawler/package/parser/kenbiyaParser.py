@@ -1632,11 +1632,7 @@ class KenbiyaParserBase(ParserBase):
             item.roadWidth = road_width_val
             item.roadWidthStr = f"{road_width_val}m"
 
-        traffic_text = (
-            specs.get("交通", "")
-            or specs.get("アクセス", "")
-            or specs.get("最寄駅", "")
-        )
+        traffic_text = self._parseTransport1(response, specs)
         if traffic_text:
             item.traffic = traffic_text
             self._parse_traffic(item, traffic_text)
@@ -1880,6 +1876,8 @@ class KenbiyaKodateParser(KenbiyaParserBase, KodateParserBase):
         return KenbiyaKodate()
 
     def _parseMadori(self, response: BeautifulSoup, specs=None) -> str:
+        import unicodedata
+
         specs = specs or self._get_specs(response)
         val = (
             specs.get("間取り", "")
@@ -1887,8 +1885,14 @@ class KenbiyaKodateParser(KenbiyaParserBase, KodateParserBase):
             or specs.get("間取り詳細", "")
             or specs.get("部屋構成", "")
         )
-        if not val and response is not None:
-            m = re.search(r"(?:[1-9]\d?(?:SLDK|LDK|SDK|DK|LK|K|R)|ワンルーム)", response.get_text(" ", strip=True))
+        if val:
+            return unicodedata.normalize("NFKC", val).strip()
+        if response is not None:
+            normalized_text = unicodedata.normalize("NFKC", response.get_text(" ", strip=True))
+            m = re.search(
+                r"(?:[1-9]\d?(?:SLDK|LDK|SDK|DK|LK|K|R)(?:\+[A-Za-z0-9]+)?|ワンルーム)",
+                normalized_text,
+            )
             if m:
                 return m.group(0)
         return val
@@ -1942,7 +1946,10 @@ class KenbiyaTochiParser(KenbiyaParserBase, TochiParserBase):
             and float(item.tochiMenseki) <= 5.0
         ):
             from package.parser.baseParser import SkipPropertyException
-            raise SkipPropertyException("KenbiyaTochi: Placeholder/consultation listing (price<100万 and area<=5㎡).")
+            raise SkipPropertyException(
+                "KenbiyaTochi: Placeholder/consultation listing (price<100万 and area<=5㎡).",
+                permanent=True,
+            )
 
         item.kenpei = self._parseKenpei(response, specs)
         item.youseki = self._parseYouseki(response, specs)

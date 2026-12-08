@@ -64,3 +64,7 @@
   - `KenbiyaParserBase._parseRights` はスペック表の `土地権利`・`権利形態`・`権利`・`敷地権利`・`土地権利形態` を優先参照し、未記載時はページ本文から否定表現（`借地権なし` 等）を除外した上で `定期借地権`・`旧法借地権`・`普通借地権`・`借地権`・`賃借権`・`地上権`・`底地` をフォールバック抽出する。
   - `package/ml/features/building.py` の `extract_bm_and_text_flags` において、`is_leasehold` の判定を否定表現除外＋広範な借地系語彙（`定期借地|旧法借地|新法借地|転借地|借地権|借地|賃借権|地上権|底地`）へ拡張し、さらに特殊ネガティブ条件バイナリ特徴量 `has_negative_special_condition`（`2棟あり|2棟一括|複数棟|残置物|ボロ戸建|解体前提|要解体|傾斜地|急傾斜|不整形地|事業用地|投資用|現況渡し`）を追加して全4種別の `FEATURE_SETS` に組み込む。
   - `send_recommendations.py` の `is_leasehold_property` の参照フィールドに小文字 `tochikenri` を追加し、Kenbiya モデル等の借地権物件の取りこぼしを防止する。
+- **戸建間取り正規化・交通フォールバック統一・土地プレースホルダー永久スキップ (Issue #1797, #1798)**:
+  - `KenbiyaKodateParser._parseMadori` において `unicodedata.normalize("NFKC", ...)` により全角英数字（`３ＬＤＫ` 等）および `+S` 等の付帯表記を正規化して間取りを抽出する。
+  - `KenbiyaParserBase._populate_common_fields` の交通抽出を `_parseTransport1(response, specs)` 経由に統一し、`沿線・駅` キーおよび本文正規表現フォールバックを全種別で有効化する。
+  - `KenbiyaTochiParser._parsePropertyDetailPage` のプレースホルダー物件（`0 < price < 1_000_000` かつ `tochiMenseki <= 5.0`）スキップに `permanent=True` を付与し、異常物件再クロール時に確実に永久除外（アーカイブ）されるようにする。
