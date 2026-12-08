@@ -41,6 +41,7 @@ class RearieParser(ParserBase):
         return super()._parsePriceStr(response, specs)
 
     BASE_URL = 'https://homes.panasonic.com'
+    DETAIL_HTML_FILENAME = "detail.html"
     property_type = ""
 
     def __init__(self, params=None):
@@ -157,7 +158,7 @@ class RearieParser(ParserBase):
         
         for a in response.find_all("a"):
             href = a.get("href")
-            if href and "detail.html" in href and "id=" in href and target_path in href:
+            if href and self.DETAIL_HTML_FILENAME in href and "id=" in href and target_path in href:
                 full_url = urllib.parse.urljoin(base_search_url, href)
                 parsed = urllib.parse.urlparse(full_url)
                 normalized = f"{parsed.scheme}://{parsed.netloc}{parsed.path}?{parsed.query}"
@@ -252,19 +253,23 @@ class RearieParser(ParserBase):
         elif self.property_type == "tochi":
             self._parse_tochi_json_fields(item, data)
 
+    def _resolve_fallback_property_name(self, address: str) -> str:
+        if not address:
+            return ""
+        type_label_map = {
+            "mansion": "中古マンション",
+            "kodate": "一戸建て",
+            "tochi": "土地",
+        }
+        return f"{address} {type_label_map.get(self.property_type, '物件')}"
+
     def _parsePropertyDetailJson(self, item, data: dict):
         item.propertyName = (data.get("propName") or "").strip()
         self._parse_json_price(item, data)
 
         item.address = data.get("address") or ""
-        if not item.propertyName and item.address:
-            type_label_map = {
-                "mansion": "中古マンション",
-                "kodate": "一戸建て",
-                "tochi": "土地",
-            }
-            label = type_label_map.get(self.property_type, "物件")
-            item.propertyName = f"{item.address} {label}"
+        if not item.propertyName:
+            item.propertyName = self._resolve_fallback_property_name(item.address)
         if item.address:
             item.address1, item.address2, item.address3 = self._split_address(item.address)
 
@@ -295,7 +300,7 @@ class RearieParser(ParserBase):
     def _resolve_api_detail_url(self, url: str) -> str | None:
         if "phfudousan.repros.jp" in url:
             return url
-        if "homes.panasonic.com/rearie/" in url and "detail.html" in url:
+        if "homes.panasonic.com/rearie/" in url and self.DETAIL_HTML_FILENAME in url:
             parsed = urllib.parse.urlparse(url)
             qs = urllib.parse.parse_qs(parsed.query)
             pid_list = qs.get("id")
@@ -319,7 +324,7 @@ class RearieParser(ParserBase):
             self.validate_required_fields(item)
             return item
         item = await super().parsePropertyDetailPage(session, url)
-        if item is not None and (not item.pageUrl or "detail.html" in url):
+        if item is not None and (not item.pageUrl or self.DETAIL_HTML_FILENAME in url):
             item.pageUrl = url
         return item
 

@@ -1229,10 +1229,11 @@ class KenbiyaParserBase(ParserBase):
         raise LoadPropertyPageException(f"Exceeded max retries for {url}")
 
     BASE_URL = "https://www.kenbiya.com"
+    TOCHI_CATEGORY_PATH = "/pp5/"
 
     async def parsePropertyListPage(self, response: BeautifulSoup):
         detail_links = set()
-        category_prefix = {"kodate": "/pp8/", "tochi": "/pp5/"}.get(self.property_type)
+        category_prefix = {"kodate": "/pp8/", "tochi": self.TOCHI_CATEGORY_PATH}.get(self.property_type)
         for a in response.find_all("a", href=re.compile(r"/pp\d+/.*?/re_\w+/")):
             raw_href = a.get("href")
             if not raw_href:
@@ -1834,7 +1835,7 @@ class KenbiyaMansionParser(KenbiyaParserBase, MansionParserBase):
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         page_url = str(getattr(item, "pageUrl", "") or "")
-        if "/pp5/" in page_url:
+        if self.TOCHI_CATEGORY_PATH in page_url:
             from package.parser.baseParser import SkipPropertyException
             raise SkipPropertyException(f"KenbiyaKodate: Non-kodate land URL (/pp5/) skipped: {page_url}")
 
@@ -1898,7 +1899,7 @@ class KenbiyaKodateParser(KenbiyaParserBase, KodateParserBase):
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         page_url = str(getattr(item, "pageUrl", "") or "")
-        if "/pp5/" in page_url:
+        if self.TOCHI_CATEGORY_PATH in page_url:
             from package.parser.baseParser import SkipPropertyException
             raise SkipPropertyException(f"KenbiyaKodate: Non-kodate land URL (/pp5/) skipped: {page_url}")
 
