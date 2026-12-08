@@ -76,18 +76,48 @@ def detect_unsuitable_text_reason(text: str | None) -> str | None:
     return "Web本文に" + "・".join(reasons) + "の記載あり"
 
 
-def _apply_pickup_exclusion_guard(report_data: dict[str, Any], site_text: str) -> None:
-    """AI判定およびWeb本文補完判定に基づきピックアップ除外フラグとレーティング上限を強制する (Issue #1941)。"""
+_KANSAI_PREFECTURES: tuple[str, ...] = (
+    "大阪府",
+    "京都府",
+    "兵庫県",
+    "奈良県",
+    "滋賀県",
+    "和歌山県",
+)
+
+
+def _detect_kansai_address_reason(address: str | None) -> str | None:
+    """所在地が関西エリア（2府4県）に該当する場合に除外理由を返す (Issue #2064)。"""
+    if not address or not isinstance(address, str):
+        return None
+    for pref in _KANSAI_PREFECTURES:
+        if pref in address:
+            return f"関西エリア対象外（{pref}）"
+    return None
+
+
+def _apply_pickup_exclusion_guard(
+    report_data: dict[str, Any], site_text: str, address: str = ""
+) -> None:
+    """AI判定およびWeb本文・所在地補完判定に基づきピックアップ除外フラグとレーティング上限を強制する (Issue #1941, #2064)。"""
     ai_excluded = bool(report_data.get("exclude_from_pickup"))
     ai_reason = str(report_data.get("exclude_reason") or "").strip()
     text_reason = detect_unsuitable_text_reason(site_text)
+    kansai_reason = _detect_kansai_address_reason(address)
 
-    if ai_excluded or text_reason:
+    extra_reasons = [r for r in (text_reason, kansai_reason) if r]
+    if ai_excluded or extra_reasons:
         report_data["exclude_from_pickup"] = True
-        if ai_reason and text_reason and text_reason not in ai_reason:
-            report_data["exclude_reason"] = f"{ai_reason} / {text_reason}"
-        else:
-            report_data["exclude_reason"] = ai_reason or text_reason or "不適格物件（借地・再建築不可・駅遠・田舎）"
+        merged_reasons: list[str] = []
+        if ai_reason:
+            merged_reasons.append(ai_reason)
+        for reason in extra_reasons:
+            if reason not in ai_reason:
+                merged_reasons.append(reason)
+        report_data["exclude_reason"] = (
+            " / ".join(merged_reasons)
+            or "不適格・対象外物件（借地・再建築不可・駅遠・田舎・関西エリア）"
+        )
         report_data["investment_rating"] = "B"
         try:
             score = int(float(report_data.get("capital_gain_score", 0) or 0))
@@ -276,6 +306,7 @@ def _build_rag_prompt(
   2. 再建築不可物件（建築不可・建替不可・無道路地・未接道・43条但し書き等）
   3. 駅距離が遠い物件（最寄り駅徒歩15分以上、バス利用前提、または車移動前提）
   4. 田舎・過疎エリアの物件（最寄り駅乗降客数1万人未満、郡部・村、需要希薄エリア）
+  5. 関西エリアの物件（大阪府・京都府・兵庫県・奈良県・滋賀県・和歌山県）
 上記に1つでも該当する場合は、必ず `"exclude_from_pickup": true`、`"exclude_reason"` に具体的理由を記載し、`"investment_rating": "B"`、`"capital_gain_score"` は 20 以下としてください。
 必ず以下のJSONフォーマットのみを返してください。Markdownのコードブロック(```json)は含めないでください。
 {{
@@ -799,6 +830,6 @@ def generate_professional_and_danchou_report(
         )
         return None
 
-    _apply_pickup_exclusion_guard(report_data, site_text)
+    _apply_pickup_exclusion_guard(report_data, site_text, address=address)
     _persist_report(eval_rec, report_data, far_slack)
     return report_data

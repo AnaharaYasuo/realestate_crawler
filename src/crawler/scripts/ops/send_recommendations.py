@@ -707,6 +707,22 @@ def is_non_rebuildable_property(prop) -> bool:
     return any(_NON_REBUILDABLE_RE.search(text) for text in texts)
 
 
+KANSAI_PREFECTURES: tuple[str, ...] = (
+    "大阪府",
+    "京都府",
+    "兵庫県",
+    "奈良県",
+    "滋賀県",
+    "和歌山県",
+)
+
+
+def is_kansai_area_property(prop) -> bool:
+    """関西エリア（2府4県: 大阪・京都・兵庫・奈良・滋賀・和歌山）の物件を判定する (Issue #2064)。"""
+    texts = _collect_property_texts(prop, ("prefecture", "address", "shozaichi", "city"))
+    return any(pref in text for text in texts for pref in KANSAI_PREFECTURES)
+
+
 def is_rural_area_property(prop) -> bool:
     """郡部・村などの田舎・過疎エリア物件を判定する (Issue #1941)。"""
     texts = _collect_property_texts(prop, ("city", "address", "shozaichi"))
@@ -801,6 +817,11 @@ def _evaluate_candidate(eval_rec, prop) -> tuple:
     # 再建築不可物件はピックアップ対象外 (Issue #1941)
     if is_non_rebuildable_property(prop):
         logger.info(f"Skipping alert (non-rebuildable property): {getattr(prop, 'pageUrl', '')}")
+        return False, "", 0.0
+
+    # 関西エリア（2府4県）の物件はピックアップ対象外 (Issue #2064)
+    if is_kansai_area_property(prop):
+        logger.info(f"Skipping alert (Kansai area property): {getattr(prop, 'pageUrl', '')}")
         return False, "", 0.0
 
     # 郡部・村などの田舎・過疎エリアはピックアップ対象外 (Issue #1941)
