@@ -57,7 +57,16 @@ class PropertyDataValidator:
     @classmethod
     def _has_traffic_minutes(cls, item: Any) -> bool:
         """徒歩・バス等の交通所要時間が抽出されているか判定"""
-        for attr in ("railwayWalkMinute1", "busWalkMinute1", "walkMinute1", "busMinute1"):
+        for attr in (
+            "railwayWalkMinute1",
+            "busWalkMinute1",
+            "walkMinute1",
+            "busMinute1",
+            "railwayWalkMinute2",
+            "busWalkMinute2",
+            "walkMinute2",
+            "busMinute2",
+        ):
             val = getattr(item, attr, None)
             if val is not None:
                 try:
@@ -70,7 +79,7 @@ class PropertyDataValidator:
             if val and any(ch.isdigit() for ch in str(val)):
                 return True
 
-        traffic_str = str(getattr(item, "traffic", "") or "")
+        traffic_str = f"{getattr(item, 'traffic', '') or ''} {getattr(item, 'transport1', '') or ''}"
         return any(kw in traffic_str for kw in ("徒歩", "歩", "バス", "分", "車", "min", "walk", "km", "ｋｍ", "m", "ｍ"))
 
     @classmethod
@@ -308,13 +317,24 @@ class PropertyDataValidator:
         return max(positive_areas) if positive_areas else parsed[0]
 
     @classmethod
+    def _is_compact_mansion_allowed(cls, item: Any, ptype: str, area: float) -> bool:
+        """実在の狭小区分マンション（7.0㎡以上10.0㎡以下、低価格帯または㎡表記あり）を許容する"""
+        if ptype != "mansion" or area < 7.0 or area > 10.0:
+            return False
+        price_val = cls._parse_candidate_float(getattr(item, "price", None))
+        if price_val is not None and 0.0 < price_val < 15_000_000.0:
+            return True
+        area_str = str(getattr(item, "senyuMensekiStr", "") or "")
+        return "㎡" in area_str or "m2" in area_str.lower()
+
+    @classmethod
     def _extract_and_validate_area(cls, item: Any, ptype: str, reasons: list[str]) -> float:
         attrs = cls._resolve_area_attrs(ptype)
         candidates = [cls._parse_candidate_float(getattr(item, attr, None)) for attr in attrs]
         area = cls._select_best_area([c for c in candidates if c is not None])
 
         min_area = 10.0 if ptype == "mansion" else 5.0
-        if area <= min_area and not cls._is_invest_area_exempt(item, ptype):
+        if area <= min_area and not cls._is_invest_area_exempt(item, ptype) and not cls._is_compact_mansion_allowed(item, ptype, area):
             reasons.append(f"面積異常 ({area:.1f}㎡: {min_area:.0f}㎡以下)")
         elif area > 10000.0 and ptype in ["mansion", "kodate", "invest_kodate"]:
             tatemono = cls._parse_candidate_float(getattr(item, "tatemonoMenseki", None))
@@ -329,12 +349,23 @@ class PropertyDataValidator:
                 reasons.append(f"面積異常 ({area:.1f}㎡: 住宅用として過大)")
         return area
 
+    @staticmethod
+    def _resolve_low_price_min_unit(ptype: str, price_val: float, area: float) -> float | None:
+        if not (ptype == "tochi" or "invest" in ptype or "apartment" in ptype):
+            return None
+        if area >= 10000.0 and price_val <= 100000.0:
+            return 0.1
+        if area >= 10000.0 or (price_val <= 100000.0 and area >= 1000.0):
+            return 1.0
+        return None
+
     @classmethod
     def _resolve_min_unit_price(cls, item: Any, ptype: str, price_val: float, area: float) -> float:
         low_price_ok = cls._is_low_price_allowed(item, ptype)
-        is_low_price_wide_or_invest = ptype == "tochi" or "invest" in ptype or "apartment" in ptype
-        if low_price_ok and is_low_price_wide_or_invest and (area >= 10000.0 or (price_val <= 100000.0 and area >= 1000.0)):
-            return 1.0
+        if low_price_ok:
+            low_unit = cls._resolve_low_price_min_unit(ptype, price_val, area)
+            if low_unit is not None:
+                return low_unit
         tatemono = cls._parse_candidate_float(getattr(item, "tatemonoMenseki", None))
         is_large_lot_kodate = (
             ptype in ("kodate", "invest_kodate")
