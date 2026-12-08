@@ -263,6 +263,12 @@ class RearieParser(ParserBase):
         }
         return f"{address} {type_label_map.get(self.property_type, '物件')}"
 
+    def _parse_json_traffic(self, item, moyori):
+        if not moyori:
+            return
+        lines = moyori if isinstance(moyori, list) else list(moyori.values())
+        self._populateTraffic(item, [str(t) for t in lines])
+
     def _parsePropertyDetailJson(self, item, data: dict):
         item.propertyName = (data.get("propName") or "").strip()
         self._parse_json_price(item, data)
@@ -285,10 +291,7 @@ class RearieParser(ParserBase):
             item.chikunengetsu = converter.parse_chikunengetsu(chiku)
             item.chikunengetsuStr = str(chiku)
         item.madori = data.get("madori") or ""
-        moyori = data.get("moyori")
-        if moyori:
-            lines = moyori if isinstance(moyori, list) else list(moyori.values())
-            self._populateTraffic(item, [str(t) for t in lines])
+        self._parse_json_traffic(item, data.get("moyori"))
         item.biko = data.get("point") or ""
 
         _, _, type_path = self._get_api_paths()
