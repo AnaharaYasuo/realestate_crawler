@@ -7,10 +7,15 @@ import json
 import logging
 import os
 
-import boto3
-from botocore.client import Config
-
 logger = logging.getLogger(__name__)
+
+
+def _load_boto3():
+    """Lazy-import boto3 and botocore Config so non-MinIO processes avoid ~17MB startup RSS."""
+    import boto3
+    from botocore.client import Config
+
+    return boto3, Config
 
 
 def _load_gcs_storage():
@@ -55,6 +60,7 @@ class ObjectStorageManager:
             self.is_gcs = False
             self.gcs_client = None
             self.gcs_bucket = None
+            boto3, Config = _load_boto3()
             self.s3_client = boto3.client(
                 's3',
                 endpoint_url=self.endpoint_url,

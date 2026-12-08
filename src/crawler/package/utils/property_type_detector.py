@@ -10,12 +10,24 @@ try:
 except Exception:  # noqa: BLE001
     _record_llm_event = None  # type: ignore[assignment]
 
-try:
-    from google import genai
-    from google.genai import types
-except ImportError:
-    genai = None
-    types = None
+genai: Any = None
+types: Any = None
+_GENAI_IMPORT_ATTEMPTED = False
+
+
+def _ensure_genai_loaded() -> None:
+    global genai, types, _GENAI_IMPORT_ATTEMPTED
+    if genai is not None or _GENAI_IMPORT_ATTEMPTED:
+        return
+    _GENAI_IMPORT_ATTEMPTED = True
+    try:
+        from google import genai as _genai
+        from google.genai import types as _types
+        genai = _genai
+        types = _types
+    except ImportError:
+        genai = None
+        types = None
 
 
 class PropertyTypeDetector:
@@ -595,7 +607,10 @@ class PropertyTypeDetector:
     def _call_gemini_model(cls, prompt_text: str, default: str) -> str:
         """Gemini Flash API を呼び出して推論結果をパース"""
         api_key = os.getenv("GEMINI_API_KEY")
-        if not api_key or genai is None:
+        if not api_key:
+            return default
+        _ensure_genai_loaded()
+        if genai is None:
             return default
 
         from package.utils.gemini_rate_limiter import (

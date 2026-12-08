@@ -351,7 +351,7 @@ class UrlRouter:
 
         # ミサワホーム (Misawa)
         {
-            "pattern": re.compile(r"realestate\.misawa\.co\.jp/[^?]*\?[^#]*bukken_type(?:%5B%5D)?=9|realestate\.misawa\.co\.jp/search/sale/detail/"),
+            "pattern": re.compile(r"realestate\.misawa\.co\.jp/[^?]*\?[^#]*bukken_type(?:%5B%5D)?=9"),
             "site": "misawa",
             "property_type": "mansion",
             "parser_module": "package.parser.misawaParser",
