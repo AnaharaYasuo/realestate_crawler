@@ -59,3 +59,8 @@ Rearie は静的HTML一覧/詳細ページから、Repros (`phfudousan.repros.jp
 
 ## 更新履歴 (Auto-Heal Batch #1468)
 - `RearieMansionParser._parsePropertyDetailPage`: 掲載終了・空詳細ページ（物件名が空またはデフォルトタイトル `- パナソニック ホームズ...` かつ価格・専有面積未取得）を `SkipPropertyException` で除外。
+
+## Auto-Heal 仕様追記 (#1468)
+- **詳細URLのAPI自動解決**: `homes.panasonic.com/rearie/buy/property/(mansion|house|land)/detail.html?id=<id>` が直接渡された場合（再クロール等）、Vue.js SPA の空HTMLではなく対応する Repros JSON API（`phfudousan.repros.jp/api/v1/{detail_endpoint}/?id=<id>&key=...`）へ自動変換して取得する。
+- **物件名フォールバック**: JSON の `propName` が空文字の場合、住所と物件種別からフォールバック物件名（例: `<address> 中古マンション`）を生成する。
+- **地下階（負の階数）対応**: JSON の `kai` が負の整数文字列（例: `"-1"`）の場合も所在階 `floorType_kai` として数値抽出する。
