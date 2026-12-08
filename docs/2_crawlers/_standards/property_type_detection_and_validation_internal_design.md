@@ -147,3 +147,6 @@
   - `<title>` 末尾の複合種別SEOサフィックス（例: `｜京成線の不動産 一戸建て マンション 土地 京成不動産`）を除去してからタイトル判定を行う。
   - `専有面積` があり `土地面積` が無い区分所有物件は、物件名に「テラスハウス」を含んでいても `mansion` として保護する。
   - `UrlRouter._find_best_route` において `invest_kodate` ルートが存在しないサイト（大京穴吹等）は `apartment` ➔ `kodate` の順でフォールバック解決する。
+  - **句点区切り SEO サフィックス除去および積水ハウス不動産ナビゲーション除外 (Issue #2069)**:
+    - `PropertyTypeDetector._strip_title_site_suffix` において、`｜` / `|` 区切りに加えて句点区切りのサイト共通 SEO サフィックス（例: `。不動産投資・収益物件を検索するなら【LIFULL HOME'S 不動産投資】`）を除去し、利回り未定の `toushi.homes.co.jp` 戸建が `apartment` に誤判定されるのを防止する。
+    - `SekisuiParser`（`_parse_sekisui_dl_specs` / `_parse_sekisui_li_specs` / `_parse_sekisui_tr_specs`）において `<header>` / `<nav>` / `<footer>` 配下の要素をスキップし、サイト共通ナビゲーション文言が `specs` へ混入して `sekisui-tochi` が `apartment` に誤判定されるのを防止する。

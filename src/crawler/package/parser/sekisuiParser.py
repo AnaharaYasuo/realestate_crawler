@@ -13,6 +13,8 @@ KEY_STRUCTURE_FLOORS = "構造・階数"
 
 def _parse_sekisui_dl_specs(response: BeautifulSoup, specs: dict) -> None:
     for dl in response.find_all("dl"):
+        if dl.find_parent(["header", "nav", "footer"]):
+            continue
         dts = dl.find_all("dt")
         dds = dl.find_all("dd")
         for dt, dd in zip(dts, dds):
@@ -24,6 +26,8 @@ def _parse_sekisui_dl_specs(response: BeautifulSoup, specs: dict) -> None:
 
 def _parse_sekisui_li_specs(response: BeautifulSoup, specs: dict) -> None:
     for li in response.find_all("li"):
+        if li.find_parent(["header", "nav", "footer"]):
+            continue
         title_p = li.find("p", class_="title")
         if not title_p:
             continue
@@ -37,6 +41,8 @@ def _parse_sekisui_li_specs(response: BeautifulSoup, specs: dict) -> None:
 
 def _parse_sekisui_tr_specs(response: BeautifulSoup, specs: dict) -> None:
     for tr in response.find_all("tr"):
+        if tr.find_parent(["header", "nav", "footer"]):
+            continue
         th = tr.find("th")
         td = tr.find("td")
         if th and td:

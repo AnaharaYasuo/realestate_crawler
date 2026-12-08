@@ -268,9 +268,11 @@ class PropertyTypeDetector:
         """タイトル末尾のサイト共通SEOサフィックス（複数種別が並記されたセグメント）を除去する。"""
         if not title or not isinstance(title, str):
             return ""
-        segments = re.split(r"[｜|]", title)
+        # 句点区切りのサイト共通SEOサフィックス（例: 「。不動産投資・収益物件を検索するなら【LIFULL HOME'S 不動産投資】」）を除去
+        cleaned = re.sub(r"。[^。]*(?:を検索するなら|LIFULL HOME'S)[^。]*$", "", title)
+        segments = re.split(r"[｜|]", cleaned)
         if len(segments) <= 1:
-            return title
+            return cleaned
         kept = [
             seg
             for idx, seg in enumerate(segments)
