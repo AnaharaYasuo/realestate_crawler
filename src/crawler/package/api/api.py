@@ -2312,6 +2312,9 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
                     await _connector.close()
                 if item is not None and hasattr(item, "_soup"):
                     try:
+                        _s = getattr(item, "_soup", None)
+                        if _s is not None and hasattr(_s, "decompose"):
+                            _s.decompose()
                         delattr(item, "_soup")
                     except Exception:
                         pass
