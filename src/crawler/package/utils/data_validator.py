@@ -332,7 +332,8 @@ class PropertyDataValidator:
     @classmethod
     def _resolve_min_unit_price(cls, item: Any, ptype: str, price_val: float, area: float) -> float:
         low_price_ok = cls._is_low_price_allowed(item, ptype)
-        if low_price_ok and ptype == "tochi" and (area >= 10000.0 or (price_val <= 100000.0 and area >= 1000.0)):
+        is_low_price_wide_or_invest = ptype == "tochi" or "invest" in ptype or "apartment" in ptype
+        if low_price_ok and is_low_price_wide_or_invest and (area >= 10000.0 or (price_val <= 100000.0 and area >= 1000.0)):
             return 1.0
         tatemono = cls._parse_candidate_float(getattr(item, "tatemonoMenseki", None))
         is_large_lot_kodate = (

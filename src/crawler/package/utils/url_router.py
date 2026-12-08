@@ -1017,7 +1017,7 @@ class UrlRouter:
         },
         # 大成有楽不動産販売 (Ietan)
         {
-            "pattern": IETAN_DETAIL_PATTERN,
+            "pattern": re.compile(r"ietan\.jp/mansion/"),
             "site": "ietan",
             "property_type": "mansion",
             "parser_module": IETAN_PARSER_MODULE,
@@ -1026,7 +1026,7 @@ class UrlRouter:
             "model_cls": "IetanMansion",
         },
         {
-            "pattern": IETAN_DETAIL_PATTERN,
+            "pattern": re.compile(r"ietan\.jp/kodate/"),
             "site": "ietan",
             "property_type": "kodate",
             "parser_module": IETAN_PARSER_MODULE,
@@ -1035,7 +1035,7 @@ class UrlRouter:
             "model_cls": "IetanKodate",
         },
         {
-            "pattern": IETAN_DETAIL_PATTERN,
+            "pattern": re.compile(r"ietan\.jp/land/"),
             "site": "ietan",
             "property_type": "tochi",
             "parser_module": IETAN_PARSER_MODULE,
