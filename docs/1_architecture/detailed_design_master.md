@@ -213,7 +213,7 @@ graph TD
 - **カタログ解決**: `package.utils.crawl_job_catalog` が各ジョブの Start API クラス・シードURL・パーサーを実行時解決する。シード優先順位は `urlList` ➔ `SEED_URL` ➔ ルート関数リテラル / `get_start_url()`。
 - **スモークエンジン**: `package.utils.crawl_smoke_engine` が本番パーサー経路で BFS し、詳細URL収集 → 詳細パース → `EXPECTED_SPEC_FIELDS_BY_TYPE` 検証 → `item.save` による DB 永続化確認を行う。独自セレクタによる ad-hoc 抽出は禁止。壁時計 ≤300秒のため会社別バジェットと Playwright 会社間直列＋静的オーバーラップを適用する。
 - **ページング検証**: 一覧取得後に `parseNextPage` を呼び、次URLがあれば取得して `SmokeResult.pages_fetched >= 2`。次URL無しは `paging_exhausted=True`。`paging_ok = (pages_fetched >= 2) or paging_exhausted`。
-- **種別判定検証**: 成功パース後に `PropertyTypeDetector.detect(use_ai=False)` と `expected_detector_type(job, parser)` を照合。不一致は `SkipPropertyException`。`SmokeResult.property_type_ok` をテストで必須アサート。
+- **種別判定検証**: 成功パース後に `PropertyTypeDetector.detect(use_ai=False)` と `expected_detector_type(job, parser)` を照合。不一致は `SkipPropertyException`。`SmokeResult.property_type_ok` をテストで必須アサート。タイトルベースの土地判定キーワード（`TOCHI_KEYWORDS`）には `"売土地"`, `"売り土地"`, `"建築条件付土地"`, `"売地"`, `"住宅用地"` を含め、本文中の数値利回りノイズによる `apartment` 誤スイッチを防止する（Issue #2061）。
 - **実行環境別並列プラン (`package.utils.live_parallel`)**:
   - `detect_live_parallel_mode()`: `CRAWL_LIVE_PARALLEL_MODE` 明示値、なければ `GITHUB_ACTIONS`/`CI` → `ci`、それ以外 → `local`。
   - `build_live_parallel_plan()`: 選択ジョブを静的バケット（Playwright 以外）と PW 会社バケット（mizuho → sekisui → athome、各 `-n 0`）に分割。

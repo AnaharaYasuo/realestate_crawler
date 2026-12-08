@@ -529,3 +529,16 @@ def test_property_type_detector_helpers_and_guards():
     assert PropertyTypeDetector._has_numeric_yield("想定年収 なし") is False
 
 
+def test_tochi_residential_land_title_beats_body_yield():
+    """Issue #2061: タイトルに『住宅用地』を含む土地物件は本文中の数値利回りノイズでapartmentに誤判定されないこと"""
+    assert (
+        PropertyTypeDetector.detect(
+            url="https://www.athome.co.jp/tochi/1147074811/?DOWN=1&BKLISTID=001LPC&SEARCHDIV=1&sref=list_simple",
+            title="目黒区 南１丁目（洗足駅） 住宅用地",
+            html_text="周辺おすすめ投資物件 表面利回り 5.2%",
+        )
+        == "tochi"
+    )
+
+
+
