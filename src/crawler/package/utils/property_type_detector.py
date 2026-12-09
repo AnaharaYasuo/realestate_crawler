@@ -447,7 +447,8 @@ class PropertyTypeDetector:
         parsed = urllib.parse.urlparse(url)
         path_and_query = (parsed.path + "?" + parsed.query).lower()
 
-        if "kenbiya.com" in parsed.netloc.lower() and "/pp5/" in path_and_query:
+        host = (parsed.hostname or "").lower()
+        if (host == "kenbiya.com" or host.endswith(".kenbiya.com")) and "/pp5/" in path_and_query:
             return "tochi"
         if any(k in path_and_query for k in ("toushi", "apartment", "tohshi", "invest")):
             return "apartment"
