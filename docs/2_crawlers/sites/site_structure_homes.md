@@ -43,3 +43,6 @@
 
 ## Auto-Heal 仕様追記 (#2043)
 - **投資用ポータル超低価格物件の単価バリデーション整合**: `toushi.homes.co.jp` 上の実在する1万円物件（広大な投資用土地・戸建賃貸等）について、`DataValidator._resolve_min_unit_price` で `low_price_ok` かつ投資系種別（`investmentapartment` 等）かつ `price <= 10万円 & area >= 1000㎡` の場合は下限単価を `1.0円/㎡`、さらに `price <= 10万円 & area >= 10000㎡` の超広大物件（例: 1万円・17,084㎡ = 0.58円/㎡）では下限単価を `0.1円/㎡` とし、正常データの誤検知を防止する。
+
+## Auto-Heal 仕様追記 (2026-12-10 #2039)
+- **PropertyTypeDetector における投資用土地・事業用土地の Yield Guard 優先制御**: `toushi.homes.co.jp` 等で `specs` に「利回り」項目が存在しても、タイトルに「投資用土地」「事業用土地」が含まれ、かつ建物・専有面積が未記載の土地単体物件は `PropertyTypeDetector._detect_rule_based` で `"tochi"` と判定し、`HomesInvestmentApartmentParser` への混入・単価異常検知を根本防止する。

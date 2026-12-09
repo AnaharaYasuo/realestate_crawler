@@ -188,8 +188,21 @@ class AthomeParser(ParserBase):
     def _parsePropertyName(self, response, specs=None):
         return super()._parsePropertyName(response, specs)
 
+    @staticmethod
+    def _extract_toho_jikan_from_embedded_json(response) -> str | None:
+        html_str = str(response)
+        match = re.search(r'"accessInfo"\s*:\s*\[\s*\{[^}]*"tohoJikan"\s*:\s*"(\d+分)"', html_str)
+        if not match:
+            match = re.search(r'\\"accessInfo\\"\s*:\s*\[\s*\{[^}]*\\"tohoJikan\\"\s*:\s*\\"(\d+分)\\"', html_str)
+        return match.group(1) if match else None
+
     def _parseTransport1(self, response, specs=None):
-        return super()._parseTransport1(response, specs)
+        transport = super()._parseTransport1(response, specs)
+        if transport and not re.search(r"(徒歩|バス|分|時間|km|m\b)", transport):
+            toho_jikan = self._extract_toho_jikan_from_embedded_json(response)
+            if toho_jikan:
+                return f"{transport} 徒歩{toho_jikan}"
+        return transport
 
     BASE_URL = 'https://www.athome.co.jp'
     property_type = ''  # Default for type checker
