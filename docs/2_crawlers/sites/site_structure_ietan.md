@@ -47,3 +47,6 @@
 
 ## Auto-Heal 仕様追記 (#1465)
 - **URLルーター種別厳格化**: `url_router.py` の Ietan ルートパターンを共通の `ietan\.jp/` から種別ごとの明示パターン（`ietan\.jp/mansion/`, `ietan\.jp/kodate/`, `ietan\.jp/land/`）へ分離し、戸建て・土地URLがマンションパーサーへ誤ルーティングされることを防止する。
+
+## Auto-Heal 仕様追記 (2026-12-10 #1465)
+- **物件種別スイッチ回帰防衛**: `IetanMansionParser` へ `/kodate/detail/`（店舗・事務所・住宅付店舗等）が渡された場合、`_maybe_switch_parser` により `IetanKodateParser` へ確実に切り替わることを単体テストで継続保証する。
