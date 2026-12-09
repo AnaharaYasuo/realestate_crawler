@@ -447,6 +447,8 @@ class PropertyTypeDetector:
         parsed = urllib.parse.urlparse(url)
         path_and_query = (parsed.path + "?" + parsed.query).lower()
 
+        if "kenbiya.com" in parsed.netloc.lower() and "/pp5/" in path_and_query:
+            return "tochi"
         if any(k in path_and_query for k in ("toushi", "apartment", "tohshi", "invest")):
             return "apartment"
         if "mansion" in path_and_query:
@@ -474,6 +476,12 @@ class PropertyTypeDetector:
         return "apartment"
 
     @classmethod
+    def _is_investment_land_title(cls, clean_title: str, specs: dict[str, Any] | None) -> bool:
+        if not clean_title or not any(k in clean_title for k in ("投資用土地", "事業用土地")):
+            return False
+        return not specs or cls._is_pure_land_from_spec_areas(specs)
+
+    @classmethod
     def _detect_rule_based(
         cls,
         url: str | None = None,
@@ -482,6 +490,8 @@ class PropertyTypeDetector:
         specs: dict[str, Any] | None = None,
     ) -> str | None:
         clean_title = cls._strip_title_site_suffix(title) if title else ""
+        if cls._is_investment_land_title(clean_title, specs):
+            return "tochi"
         specs_ptype = cls._detect_from_specs_rule(specs)
         if specs_ptype == "apartment":
             return cls._resolve_apartment_or_invest_kodate(clean_title)

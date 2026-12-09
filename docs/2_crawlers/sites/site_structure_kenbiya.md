@@ -67,3 +67,6 @@
 
 ## Auto-Heal 仕様追記 (#1797)
 - **一覧抽出時のカテゴリパス厳格化**: `KenbiyaParserBase.parsePropertyListPage` において、`property_type == "kodate"` は `/pp8/` のみ、`property_type == "tochi"` は `/pp5/` のみを抽出対象とし、サイドバー等の別カテゴリURL（土地 `/pp5/` が戸建てへ混入する等）の誤キューイングを防止する。
+
+## Auto-Heal 仕様追記 (2026-12-10 #1797)
+- **PropertyTypeDetector における `/pp5/` 土地カテゴリ判定**: `PropertyTypeDetector._detect_from_url` で `kenbiya.com` の `/pp5/` パスを明示的に `"tochi"` と判定し、タイトルに「隣接戸建2棟」等の戸建語彙が含まれる土地物件であっても、建物・専有面積が未記載であれば最優先で `tochi` に振り分ける（`KenbiyaKodateParser` への混入・建物面積欠損を防止）。
