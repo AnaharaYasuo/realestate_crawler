@@ -178,14 +178,13 @@ def _collect_daily_feedback_for_ptype(
 ) -> dict[str, float]:
     """種別の前日評価結果を読み込み、誤差履歴・ドリフト監視・残差バイアス補正テーブルを更新する。"""
     error_feedback_map, feedback_records = load_previous_evaluation_feedback(ptype)
-    if not feedback_records:
-        return error_feedback_map
-    err_summary = compute_daily_error_summary(feedback_records, ptype=ptype)
-    drift_res = detect_error_drift(err_summary, existing_error_history.get(ptype))
-    if drift_res["is_drifted"]:
-        logger.warning("[%s] Daily error drift detected: %s", ptype, "; ".join(drift_res["reasons"]))
-    append_daily_error_history(existing_error_history, ptype, err_summary)
-    all_residual_bias[ptype] = compute_residual_bias_table(feedback_records)
+    if feedback_records:
+        err_summary = compute_daily_error_summary(feedback_records, ptype=ptype)
+        drift_res = detect_error_drift(err_summary, existing_error_history.get(ptype))
+        if drift_res["is_drifted"]:
+            logger.warning("[%s] Daily error drift detected: %s", ptype, "; ".join(drift_res["reasons"]))
+        append_daily_error_history(existing_error_history, ptype, err_summary)
+        all_residual_bias[ptype] = compute_residual_bias_table(feedback_records)
     return error_feedback_map
 
 
