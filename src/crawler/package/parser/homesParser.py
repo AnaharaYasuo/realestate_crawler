@@ -778,6 +778,21 @@ class HomesInvestmentApartmentParser(HomesParser, InvestmentParserBase):
         tag = response.select_one(selector) or self._find_by_table_header(response, headers)
         return tag.get_text().strip() if tag else ""
 
+    @staticmethod
+    def _is_land_only_investment_listing(item, response: BeautifulSoup) -> bool:
+        status_txt = str(getattr(item, "currentStatus", "") or getattr(item, "genkyo", "") or "").strip()
+        if status_txt == "更地":
+            return True
+        tatemono = getattr(item, "tatemonoMenseki", None)
+        tochi = getattr(item, "tochiMenseki", None)
+        kouzou_txt = str(getattr(item, "kouzou", "") or "").strip()
+        has_no_building = not tatemono or (tochi is not None and tatemono == tochi and kouzou_txt in ("", "-", "－"))
+        if not has_no_building:
+            return False
+        title_txt = response.title.get_text(strip=True) if response and response.title else ""
+        pname_txt = str(getattr(item, "propertyName", "") or "").strip()
+        return pname_txt.endswith("土地") or any(kw in f"{title_txt} {pname_txt}" for kw in ("投資用土地", "事業用土地", "売地"))
+
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         item = super()._parsePropertyDetailPage(item, response)
 
@@ -813,22 +828,7 @@ class HomesInvestmentApartmentParser(HomesParser, InvestmentParserBase):
             item.soukosu = converter.parse_number(item.soukosuStr)
 
         self._apply_homes_unit_mansion_override(item, response)
-        title_txt = response.title.get_text(strip=True) if response and response.title else ""
-        pname_txt = str(getattr(item, "propertyName", "") or "").strip()
-        status_txt = str(getattr(item, "currentStatus", "") or getattr(item, "genkyo", "") or "").strip()
-        kouzou_txt = str(getattr(item, "kouzou", "") or "").strip()
-        has_no_building = not getattr(item, "tatemonoMenseki", None) or (
-            getattr(item, "tochiMenseki", None) is not None
-            and item.tatemonoMenseki == item.tochiMenseki
-            and kouzou_txt in ("", "-", "－")
-        )
-        if status_txt == "更地" or (
-            has_no_building
-            and (
-                any(kw in f"{title_txt} {pname_txt}" for kw in ("投資用土地", "事業用土地", "売地"))
-                or pname_txt.endswith("土地")
-            )
-        ):
+        if self._is_land_only_investment_listing(item, response):
             raise SkipPropertyException(
                 f"HomesInvestmentApartment: Land-only investment listing skipped: {getattr(item, 'pageUrl', '')}"
             )
