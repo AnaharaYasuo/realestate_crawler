@@ -1059,4 +1059,17 @@ stateDiagram-v2
   4. Django DB コネクションで `SELECT 1` を実行し、失敗時は放置・空転させず即座に例外送出（Fail-Fast）する。またクロール中の単発保存・掲載終了更新・結果照会においても一時的な DB 接続リセット（`2002` / `2006` / `2013`）時は `close_old_connections()` の上で自動再試行する。
   5. `finally` ブロックで、監視スレッドを停止して自身が起動した IAP トンネルプロセスのみを安全に終了し、`ensure_resources_stopped.py`（共有インフラ保護原則準拠）を呼び出して他 Cloud Run ジョブがない場合のみ ProxySQL を安全停止する。また `--stop-proxysql-on-exit` 指定時（日次 `00:50 JST` 停止時を含む）は、起動前から `proxysql-instance-prod` が `RUNNING` だった場合や直近の自己 IAP トンネル通信量が Cloud Monitoring の 10分ウィンドウに残っている場合でも、`--skip-traffic-check` を渡すことで稼働中 Cloud Run ジョブを保護しつつ確実に `proxysql-instance-prod` を `STOPPED` へ遷移させる（Issue #1427）。
 
+---
+
+## 9. お宝物件リコメンドにおける借地権・定期借地権の多層除外設計 (Issue #1941, #2096)
+
+- **一次スクリーニング (`send_recommendations.py`: `is_leasehold_property`)**:
+  - テキスト検査対象フィールド（`tochiKenri`, `tochikenri`, `landRight`, `kenri`, `propertyName`, `title`, `name`, `bukkenName`, `chidaiStr`, `other`, `biko`, `comment`, `remarks`, `catchCopy`, `appealPoint`）に対して、否定表現除去後に借地権キーワード（`定期借地`, `旧法借地`, `新法借地`, `転借地`, `借地権`, `借地`, `賃借権`, `地上権`, `底地` に加え、`定期地上`, `普通地上`, `旧法地上`, `新法地上`, `定期賃借`, `普通賃借`, `旧法賃借`, `新法賃借`, `一般定期`, `事業用定期`, `建物譲渡特約付` 等の「権」省略表記）を照合する。
+  - さらに `PropertyBaseModel` 共通フィールドの `chidai`（月額地代・数値円）が正の値（`> 0`）である物件も借地権物件として除外する。
+- **二次スクリーニング (`report_generator.py`: `detect_unsuitable_text_reason`)**:
+  - Web本文 (`site_text`) に対する `_SITE_LEASEHOLD_RE` も同一の省略表記パターンを適用し、`exclude_from_pickup: True` を補完付与する。
+- **配信直前ガード (`send_recommendations.py`: `_get_saved_ai_exclusion_reason`)**:
+  - DBに既保存の `eval_rec.ai_evaluation_summary` を利用し新規AIレポート生成をスキップした場合（`cached_rep is None`）でも、保存済みサマリー内に `exclude_from_pickup: true` または借地権・定期借地権の記載が含まれていればSlack配信をスキップする。
+
+
 
