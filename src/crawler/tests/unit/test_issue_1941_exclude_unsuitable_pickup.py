@@ -56,6 +56,18 @@ def _make_eval(**kwargs):
         ({"tochiKenri": "旧法借地権（賃借権）"}, True),
         ({"tochiKenri": "定期借地権"}, True),
         ({"tochiKenri": "地上権"}, True),
+        ({"tochikenri": "定期地上"}, True),
+        ({"tochikenri": "普通地上"}, True),
+        ({"tochikenri": "定期賃借"}, True),
+        ({"tochikenri": "普通賃借"}, True),
+        ({"tochikenri": "一般定期"}, True),
+        ({"tochikenri": "事業用定期"}, True),
+        ({"tochikenri": "建物譲渡特約付"}, True),
+        ({"tochiKenri": "所有権", "chidai": 54860}, True),
+        ({"tochiKenri": "所有権", "chidai": 0}, False),
+        ({"tochiKenri": "所有権", "chidai": None}, False),
+        ({"tochiKenri": "所有権", "chidaiStr": "月額54,860円（定期地上）"}, True),
+        ({"tochiKenri": "所有権", "propertyName": "銀座タワー（定期借地権）"}, True),
         ({"tochiKenri": "所有権", "other": "※一部借地権あり、月額地代1万円"}, True),
         ({"tochiKenri": "所有権", "title": "【底地】渋谷戸建"}, True),
         ({"tochiKenri": "所有権"}, False),
@@ -250,6 +262,59 @@ def test_send_recommendations_skips_ai_excluded_properties(
     # 全件AI除外でも RuntimeError (全件配信失敗アラート) にならず正常終了すること
     sr.send_recommendations()
 
+    mock_dispatch.assert_not_called()
+    assert mock_heartbeat.called
+    hb_payload = mock_heartbeat.call_args[0][0]
+    assert hb_payload["status"] == "ok"
+    assert hb_payload["sent_count"] == 0
+    assert hb_payload["ai_excluded_count"] == 1
+
+
+def test_report_generator_detects_abbreviated_fixed_term_leasehold():
+    assert "借地権" in (report_generator.detect_unsuitable_text_reason("権利形態: 定期地上（2053年8月まで）") or "")
+    assert "借地権" in (report_generator.detect_unsuitable_text_reason("土地権利: 普通賃借") or "")
+
+
+@patch("scripts.ops.send_recommendations._record_recommendation_heartbeat")
+@patch("scripts.ops.send_recommendations._notify_status")
+@patch("scripts.ops.send_recommendations._dispatch_single_recommendation")
+@patch("scripts.ops.send_recommendations.generate_professional_and_danchou_report")
+@patch("scripts.ops.send_recommendations._select_two_stage_recommendations")
+@patch("scripts.ops.send_recommendations._evaluate_candidate", return_value=(True, "割安", 30.0))
+@patch("scripts.ops.send_recommendations.batch_resolve_properties")
+@patch("scripts.ops.send_recommendations._fetch_recommendation_candidates")
+@patch("scripts.ops.send_recommendations.ensure_station_cache")
+@patch("scripts.ops.send_recommendations.bound_mysql_timeouts")
+@patch("scripts.ops.send_recommendations.connections")
+@patch("scripts.ops.send_recommendations.close_old_connections")
+@patch("scripts.ops.send_recommendations.time.sleep")
+def test_send_recommendations_skips_saved_ai_summary_with_leasehold(
+    _mock_sleep,
+    _mock_close,
+    _mock_conns,
+    _mock_timeouts,
+    _mock_station,
+    mock_fetch,
+    mock_resolve,
+    _mock_eval_cand,
+    mock_select,
+    mock_gen_report,
+    mock_dispatch,
+    _mock_notify,
+    mock_heartbeat,
+):
+    prop = _make_prop()
+    eval_rec = _make_eval(
+        investment_rating="B",
+        ai_evaluation_summary="定期借地権（残存期間2053年8月まで）であり、借地権物件はルール違反の除外対象だ。",
+    )
+    mock_fetch.return_value = [eval_rec]
+    mock_resolve.return_value = {eval_rec.property_url: prop}
+    mock_select.return_value = [(30.0, eval_rec, prop, "割安")]
+
+    sr.send_recommendations()
+
+    mock_gen_report.assert_not_called()
     mock_dispatch.assert_not_called()
     assert mock_heartbeat.called
     hb_payload = mock_heartbeat.call_args[0][0]

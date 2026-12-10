@@ -635,7 +635,9 @@ def get_valid_station_routes(prop) -> list[dict]:
     return routes
 
 _LEASEHOLD_RE = re.compile(
-    r"定期借地|旧法借地|新法借地|転借地|借地権|借地|賃借権|地上権|底地"
+    r"定期借地|旧法借地|新法借地|転借地|借地権|借地|賃借権|地上権|"
+    r"定期地上|普通地上|旧法地上|新法地上|定期賃借|普通賃借|旧法賃借|新法賃借|"
+    r"一般定期|事業用定期|建物譲渡特約付|底地"
 )
 _LEASEHOLD_NEGATION_RE = re.compile(
     r"借地権?(?:なし|無し|ではありません|ではない|対象外|含まず)"
@@ -659,7 +661,11 @@ def _collect_property_texts(prop, field_names: tuple[str, ...]) -> list[str]:
 
 
 def is_leasehold_property(prop) -> bool:
-    """借地権・賃借権・地上権・底地などの借地物件を判定する (Issue #1941)。"""
+    """借地権・定期借地権・定期地上・賃借権・地上権・底地・地代ありなどの借地物件を判定する (Issue #1941, #2096)。"""
+    chidai = getattr(prop, "chidai", None)
+    if isinstance(chidai, (int, float)) and not isinstance(chidai, bool) and chidai > 0:
+        return True
+
     texts = _collect_property_texts(
         prop,
         (
@@ -667,9 +673,11 @@ def is_leasehold_property(prop) -> bool:
             "tochikenri",
             "landRight",
             "kenri",
+            "propertyName",
             "title",
             "name",
             "bukkenName",
+            "chidaiStr",
             "other",
             "biko",
             "comment",
@@ -683,6 +691,19 @@ def is_leasehold_property(prop) -> bool:
         if _LEASEHOLD_RE.search(cleaned):
             return True
     return False
+
+
+def _get_saved_ai_exclusion_reason(eval_rec) -> str | None:
+    """DBに既保存のAI評価サマリーからピックアップ除外事由（借地権等）を検出する (Issue #2096)。"""
+    summary = getattr(eval_rec, "ai_evaluation_summary", None)
+    if not isinstance(summary, str) or not summary.strip():
+        return None
+    if '"exclude_from_pickup": true' in summary.lower():
+        return "既保存AI評価でピックアップ除外指定"
+    cleaned = _LEASEHOLD_NEGATION_RE.sub("", summary)
+    if _LEASEHOLD_RE.search(cleaned):
+        return "既保存AI評価サマリーに借地権・定期借地権の記載あり"
+    return None
 
 
 def is_non_rebuildable_property(prop) -> bool:
@@ -1561,6 +1582,16 @@ def send_recommendations():
                 eval_rec.property_url,
             )
             continue
+        if cached_rep is None:
+            saved_excl_reason = _get_saved_ai_exclusion_reason(eval_rec)
+            if saved_excl_reason:
+                ai_excluded_count += 1
+                logger.info(
+                    "Skipping alert (saved AI summary exclusion: %s): %s",
+                    saved_excl_reason,
+                    eval_rec.property_url,
+                )
+                continue
         if _dispatch_single_recommendation(eval_rec, prop, reason, report_data=cached_rep):
             sent_count += 1
             metrics.record_processed(1)
