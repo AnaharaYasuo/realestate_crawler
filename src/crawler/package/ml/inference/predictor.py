@@ -307,6 +307,25 @@ def _extract_asking_price_man(prop: Any) -> float:
     return val / 10000.0 if val >= 100000 else val
 
 
+_ANOMALY_DIAG_COLS = (
+    "area",
+    "anchor_log_unit_price",
+    "chome_oof_unit_price",
+    "station_walk_oof_unit_price",
+    "building_oof_unit_price",
+    "kanrihi",
+    "syuzen",
+)
+
+
+def _build_anomaly_feature_snapshot(raw_df: pd.DataFrame, row_idx: int) -> dict[str, float | None]:
+    return {
+        col: (round(float(raw_df[col].iloc[row_idx]), 4) if pd.notna(raw_df[col].iloc[row_idx]) else None)
+        for col in _ANOMALY_DIAG_COLS
+        if col in raw_df.columns
+    }
+
+
 def _log_prediction_anomalies(
     sub_props: list[Any],
     ptype: str,
@@ -316,30 +335,16 @@ def _log_prediction_anomalies(
     p10s: np.ndarray,
 ) -> None:
     """売出価格と予測価格が著しく乖離した物件の特徴量スナップショットを構造化ログに記録する"""
-    diag_cols = (
-        "area",
-        "anchor_log_unit_price",
-        "chome_oof_unit_price",
-        "station_walk_oof_unit_price",
-        "building_oof_unit_price",
-        "kanrihi",
-        "syuzen",
-    )
     for i, prop in enumerate(sub_props):
         asking_man = _extract_asking_price_man(prop)
         pred_man = float(pts[i])
         if asking_man <= 0 or pred_man <= 0:
             continue
         ratio = pred_man / asking_man
-        if ratio < ANOMALY_OVERPREDICTION_RATIO and ratio > ANOMALY_UNDERPREDICTION_RATIO:
+        if ANOMALY_UNDERPREDICTION_RATIO < ratio < ANOMALY_OVERPREDICTION_RATIO:
             continue
         url = prop.get("pageUrl") if isinstance(prop, dict) else getattr(prop, "pageUrl", "")
         name = prop.get("propertyName") if isinstance(prop, dict) else getattr(prop, "propertyName", "")
-        feat_snap = {}
-        for col in diag_cols:
-            if col in raw_df.columns:
-                val = raw_df[col].iloc[i]
-                feat_snap[col] = round(float(val), 4) if pd.notna(val) else None
         logger.warning(
             "ML_PREDICTION_ANOMALY: ptype=%s stage=%s ratio=%.2fx asking=%.1f pred=%.1f p10=%.1f name=%s url=%s features=%s",
             ptype,
@@ -350,7 +355,7 @@ def _log_prediction_anomalies(
             float(p10s[i]),
             name,
             url,
-            feat_snap,
+            _build_anomaly_feature_snapshot(raw_df, i),
         )
 
 
