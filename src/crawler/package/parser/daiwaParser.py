@@ -351,10 +351,10 @@ class DaiwaMansionParser(DaiwaParser, MansionParserBase):
 
         item.kanrihiStr = specs.get("管理費", "")
         if item.kanrihiStr:
-            item.kanrihi = converter.parse_price(item.kanrihiStr)
+            item.kanrihi = converter.parse_yen(item.kanrihiStr)
         item.syuzenTsumitateStr = specs.get("修繕積立金", "")
         if item.syuzenTsumitateStr:
-            item.syuzenTsumitate = converter.parse_price(item.syuzenTsumitateStr)
+            item.syuzenTsumitate = converter.parse_yen(item.syuzenTsumitateStr)
 
         item.kouzou = self._parseKouzou(response, specs)
         item.kanriKeitai = specs.get("管理形態", "")

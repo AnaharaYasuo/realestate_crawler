@@ -271,12 +271,12 @@ class TohoMansionParser(TohoBaseParser, MansionParserBase):
     def _parseManagementFee(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
         s = specs.get("管理費", "")
-        return converter.parse_price(s) if s else None
+        return converter.parse_yen(s) if s else None
 
     def _parseReserveFund(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
         s = specs.get("修繕積立金", "")
-        return converter.parse_price(s) if s else None
+        return converter.parse_yen(s) if s else None
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         check_toho_listing_ended(response, getattr(item, 'pageUrl', ''))
