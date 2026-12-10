@@ -309,7 +309,7 @@ class TohoKodateParser(TohoBaseParser, KodateParserBase):
 
     def _parseTatemonoMenseki(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
-        s = specs.get("建物面積", "")
+        s = specs.get("建物面積") or specs.get("延床面積") or ""
         return converter.parse_menseki(s) if s else None
 
     def _parseMadori(self, response: BeautifulSoup, specs=None) -> str:
@@ -337,7 +337,7 @@ class TohoKodateParser(TohoBaseParser, KodateParserBase):
         item.tochiMenseki = self._parseTochiMenseki(response, specs)
         item.tochiMensekiStr = specs.get("土地面積", "")
         item.tatemonoMenseki = self._parseTatemonoMenseki(response, specs)
-        item.tatemonoMensekiStr = specs.get("建物面積", "")
+        item.tatemonoMensekiStr = specs.get("建物面積") or specs.get("延床面積") or ""
         item.madori = self._parseMadori(response, specs)
         item.chikunengetsu = self._parseChikunengetsu(response, specs)
         item.chikunengetsuStr = specs.get("築年月", "")
