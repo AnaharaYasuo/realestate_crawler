@@ -2520,11 +2520,16 @@ class ParserBase(metaclass=ABCMeta):
         encoding = cls._detect_content_encoding(content, charset)
         try:
             soup = BeautifulSoup(content, "lxml", from_encoding=encoding)
-            if not soup.find() or len(str(soup)) < 100:
-                soup = BeautifulSoup(content, HTML_PARSER, from_encoding=encoding)
-            return soup
+            if soup.find() is not None:
+                return soup
         except Exception:
-            return BeautifulSoup(content, HTML_PARSER, from_encoding=encoding)
+            pass
+        text = (
+            content.decode(encoding or "utf-8", errors="replace")
+            if isinstance(content, (bytes, bytearray))
+            else content
+        )
+        return BeautifulSoup(text, HTML_PARSER)
 
     LISTING_ENDED_TITLE_KEYWORDS: tuple[str, ...] = (
         "掲載終了",

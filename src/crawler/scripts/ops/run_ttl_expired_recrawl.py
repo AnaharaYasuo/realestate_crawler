@@ -587,11 +587,15 @@ class LocalProdInfraContext:
                 logger.info("[LocalProdInfra] Closing self-started IAP tunnel...")
                 self._terminate_tunnel()
         if self.stop_if_idle_on_exit and (self.started_proxysql or self.force_stop_proxysql_on_exit):
-            logger.info(
-                "[LocalProdInfra] Running safe stop check for ProxySQL (skip_traffic_check=%s)...",
-                self.force_stop_proxysql_on_exit,
-            )
-            _run_safe_proxysql_stop_check(skip_traffic_check=self.force_stop_proxysql_on_exit)
+            if self._has_other_active_crawler_processes():
+                logger.info(
+                    "[LocalProdInfra] Keeping ProxySQL alive because other local crawler/DB processes are active."
+                )
+            else:
+                logger.info(
+                    "[LocalProdInfra] Running safe stop check for ProxySQL (skip_traffic_check=False)..."
+                )
+                _run_safe_proxysql_stop_check(skip_traffic_check=False)
 
 
 def _index_model_timestamps(

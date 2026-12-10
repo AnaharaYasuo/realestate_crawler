@@ -444,6 +444,13 @@ class MizuhoMansionParser(MizuhoParser, MansionParserBase):
         item.balconyMensekiStr = specs.get("バルコニー面積", "")
         item.saikou = specs.get("主要採光面", "")
 
+        prop_name = getattr(item, "propertyName", "") or ""
+        if any(kw in prop_name for kw in ("店舗", "事務所", "工場", "倉庫", "一棟", "ビル", "アパート")):
+            raise SkipPropertyException(
+                f"MizuhoMansionParser rejected non-residential/commercial property: {prop_name}",
+                permanent=True,
+            )
+
         if getattr(item, "traffic", None):
             from package.utils.data_validator import PropertyDataValidator
             if not PropertyDataValidator._has_traffic_minutes(item):

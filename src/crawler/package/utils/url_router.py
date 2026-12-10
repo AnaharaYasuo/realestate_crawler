@@ -368,6 +368,15 @@ class UrlRouter:
             "model_module": "package.models.misawa",
             "model_cls": "MisawaKodate",
         },
+        {
+            "pattern": re.compile(r"realestate\.misawa\.co\.jp/search/sale/detail/"),
+            "site": "misawa",
+            "property_type": "mansion",
+            "parser_module": "package.parser.misawaParser",
+            "parser_cls": "MisawaMansionParser",
+            "model_module": "package.models.misawa",
+            "model_cls": "MisawaMansion",
+        },
 
         # 三井住友トラスト (Smtrc)
         {
