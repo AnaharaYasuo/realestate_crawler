@@ -27,6 +27,7 @@ NEEDS_HUMAN_LABEL = "auto-heal:needs-human"
 DEFAULT_GCS_BUCKET = "realestate-images-sumifu-prod"
 DEFAULT_GCS_KEY = "auto_heal/latest_instruction.json"
 RECOMMENDATION_HEARTBEAT_GCS_KEY = "monitoring/recommendation_last_success.json"
+PREDICTION_ANOMALIES_GCS_KEY = "auto_heal/prediction_anomalies.json"
 ML_PIPELINE_STATUS_GCS_KEY = "monitoring/ml_pipeline_last_status.json"
 BARGAIN_NOT_DELIVERED_STEP = "bargain-recommendation-not-delivered"
 BARGAIN_NOT_DELIVERED_KEY = f"pipeline:{BARGAIN_NOT_DELIVERED_STEP}"
@@ -675,6 +676,7 @@ def enrich_instruction_with_delivery_health(
     *,
     rec_heartbeat: dict[str, Any] | None,
     ml_status: dict[str, Any] | None,
+    prediction_anomalies: dict[str, Any] | None = None,
     now_jst: Any = None,
 ) -> dict[str, Any] | None:
     """GCS 配信ハートビートと ML パイプライン状態から割安通知未配信・ML異常を検知し指示書へ合流する (Issue #1849)"""
@@ -730,6 +732,16 @@ def enrich_instruction_with_delivery_health(
                 f"ml-pipeline-timeout: 当日({today_jst} JST)のMLパイプラインが{ML_PIPELINE_MAX_RUNNING_MINUTES}分以上完了せずハング/タイムアウト"
             )
 
+    if isinstance(prediction_anomalies, dict) and prediction_anomalies.get("date_jst") == today_jst:
+        anom_list = prediction_anomalies.get("anomalies") or []
+        total_anom = int(prediction_anomalies.get("total_anomalies") or len(anom_list))
+        if total_anom > 0 and anom_list:
+            top = anom_list[0]
+            injected_steps.append(
+                f"ml-prediction-anomaly: 当日({today_jst} JST)に推論異常乖離物件を{total_anom}件検知 "
+                f"(代表: {top.get('company')}/{top.get('property_type')} {top.get('ratio')}x {top.get('url')})"
+            )
+
     if not injected_steps:
         return instruction
 
@@ -751,10 +763,12 @@ def _load_gcs_enriched_instruction() -> dict[str, Any] | None:
     instruction = pull_instruction_from_gcs_direct(bucket_name=bucket, blob_key=DEFAULT_GCS_KEY)
     rec_hb = pull_instruction_from_gcs_direct(bucket_name=bucket, blob_key=RECOMMENDATION_HEARTBEAT_GCS_KEY)
     ml_st = pull_instruction_from_gcs_direct(bucket_name=bucket, blob_key=ML_PIPELINE_STATUS_GCS_KEY)
+    pred_anom = pull_instruction_from_gcs_direct(bucket_name=bucket, blob_key=PREDICTION_ANOMALIES_GCS_KEY)
     return enrich_instruction_with_delivery_health(
         instruction,
         rec_heartbeat=rec_hb,
         ml_status=ml_st,
+        prediction_anomalies=pred_anom,
     )
 
 
