@@ -1166,7 +1166,7 @@ class TestIssue1427ConcurrencyDefaultsAndStopAtJst:
             ):
                 pass
 
-        stop_mock.assert_called_once_with(skip_traffic_check=True)
+        stop_mock.assert_called_once_with(skip_traffic_check=False)
 
     def test_ensure_resources_stopped_skip_traffic_check_stops_instance_despite_recent_local_traffic(self):
         from scripts import ensure_resources_stopped as ers
