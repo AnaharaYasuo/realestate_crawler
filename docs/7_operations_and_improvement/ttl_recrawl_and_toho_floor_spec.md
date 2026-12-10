@@ -39,4 +39,3 @@
 - `baseParser.py` (`_soup_from_content`): 巨大HTMLでの `len(str(soup))` 全シリアライズによる `MemoryError` を防止し、`html.parser` フォールバック時は `bytes` を `str` に安全デコードして `ParserRejectedMarkup` を回避する。
 - `tohoParser.py` (`TohoKodateParser`): 建物面積のラベルが `延床面積` となっている物件に対してフォールバック抽出する。
 - `mizuhoParser.py` (`MizuhoMansionParser`): 物件名に `店舗` / `事務所` 等の事業用キーワードが含まれる物件を `SkipPropertyException(permanent=True)` で除外する。
-- `url_router.py`: ミサワホーム詳細ページ URL（`realestate.misawa.co.jp/search/sale/detail/`）のルーティングを追加する。

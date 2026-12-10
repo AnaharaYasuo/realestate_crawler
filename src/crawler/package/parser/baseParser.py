@@ -2518,18 +2518,22 @@ class ParserBase(metaclass=ABCMeta):
     @classmethod
     def _soup_from_content(cls, content: bytes, charset: str | None) -> BeautifulSoup:
         encoding = cls._detect_content_encoding(content, charset)
+        is_large = len(content) >= 500_000
         try:
             soup = BeautifulSoup(content, "lxml", from_encoding=encoding)
-            if soup.find() is not None:
+            if soup.find() is not None and (is_large or len(str(soup)) >= 100):
                 return soup
         except Exception:
             pass
-        text = (
-            content.decode(encoding or "utf-8", errors="replace")
-            if isinstance(content, (bytes, bytearray))
-            else content
-        )
-        return BeautifulSoup(text, HTML_PARSER)
+        try:
+            return BeautifulSoup(content, HTML_PARSER, from_encoding=encoding)
+        except Exception:
+            text = (
+                content.decode(encoding or "utf-8", errors="replace")
+                if isinstance(content, (bytes, bytearray))
+                else content
+            )
+            return BeautifulSoup(text, HTML_PARSER)
 
     LISTING_ENDED_TITLE_KEYWORDS: tuple[str, ...] = (
         "掲載終了",

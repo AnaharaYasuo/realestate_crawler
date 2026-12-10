@@ -7,7 +7,6 @@ from bs4 import BeautifulSoup
 from package.parser.baseParser import ParserBase, SkipPropertyException
 from package.parser.mizuhoParser import MizuhoMansionParser
 from package.parser.tohoParser import TohoKodateParser
-from package.utils.url_router import UrlRouter
 from scripts.ops.run_ttl_expired_recrawl import LocalProdInfraContext
 
 
@@ -45,12 +44,19 @@ def test_proxysql_stop_always_enables_traffic_check():
 
 def test_soup_from_content_decodes_bytes_on_fallback():
     raw = "<html><body><h1>テスト</h1></body></html>".encode("utf-8")
-    with patch("package.parser.baseParser.BeautifulSoup", side_effect=[MemoryError("oom"), BeautifulSoup(raw.decode("utf-8"), "html.parser")]) as mock_bs:
+    with patch(
+        "package.parser.baseParser.BeautifulSoup",
+        side_effect=[
+            MemoryError("oom"),
+            Exception("ParserRejectedMarkup"),
+            BeautifulSoup(raw.decode("utf-8"), "html.parser"),
+        ],
+    ) as mock_bs:
         soup = ParserBase._soup_from_content(raw, "utf-8")
         assert soup.find("h1").get_text() == "テスト"
-        # Second call must pass decoded str, not bytes
-        second_call_arg = mock_bs.call_args_list[1].args[0]
-        assert isinstance(second_call_arg, str)
+        # Final fallback call must pass decoded str, not bytes
+        third_call_arg = mock_bs.call_args_list[2].args[0]
+        assert isinstance(third_call_arg, str)
 
 
 def test_toho_kodate_parses_nobeyuka_menseki():
@@ -86,9 +92,3 @@ def test_mizuho_mansion_rejects_commercial_property():
         item.pageUrl = "https://www.mizuho-re.co.jp/investors/property/001201215492/"
         parser._parsePropertyDetailPage(item, soup)
     assert exc_info.value.permanent is True
-
-
-def test_misawa_detail_url_resolves():
-    res = UrlRouter.resolve("https://realestate.misawa.co.jp/search/sale/detail/9537092/")
-    assert res is not None
-    assert res["site"] == "misawa"
