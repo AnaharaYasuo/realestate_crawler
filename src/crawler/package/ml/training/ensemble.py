@@ -42,6 +42,8 @@ class TrainedEnsemble(dict):
         location_encoder: Any = None,
         p10_model: Any = None,
         p10_conformal_offset: float = 0.0,
+        oof_mape: float | None = None,
+        oof_mdape: float | None = None,
     ):
         super().__init__(models)
         self.weights = weights or {}
@@ -49,6 +51,8 @@ class TrainedEnsemble(dict):
         self.location_encoder = location_encoder
         self.p10_model = p10_model
         self.p10_conformal_offset = float(p10_conformal_offset)
+        self.oof_mape = float(oof_mape) if oof_mape is not None else None
+        self.oof_mdape = float(oof_mdape) if oof_mdape is not None else None
 
 
 def _fill_empty_labels_with_singletons(vals: pd.Series) -> np.ndarray:
@@ -531,6 +535,19 @@ def train_and_compare(
     smearing_factor = compute_smearing_factor(
         df_work, oof_unit_preds, opt_w, sample_weight=sample_weight
     )
+    oof_mape: float | None = None
+    oof_mdape: float | None = None
+    try:
+        blend_unit = np.dot(oof_unit_preds, opt_w) * smearing_factor
+        pred_prices = blend_unit * df_work["area"].to_numpy(dtype=np.float64)
+        actual_prices = df_work["price"].to_numpy(dtype=np.float64)
+        valid_mask = (actual_prices > 0) & np.isfinite(pred_prices) & (pred_prices > 0)
+        if np.any(valid_mask):
+            abs_pct = np.abs(actual_prices[valid_mask] - pred_prices[valid_mask]) / actual_prices[valid_mask] * 100.0
+            oof_mape = round(float(np.mean(abs_pct)), 4)
+            oof_mdape = round(float(np.median(abs_pct)), 4)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("Could not compute OOF MAPE/MdAPE for %s: %s", stage_name, e)
     del df_work, oof_preds, oof_counts, oof_unit_preds
     gc.collect()
 
@@ -547,4 +564,6 @@ def train_and_compare(
         location_encoder=loc_encoder,
         p10_model=p10_model,
         p10_conformal_offset=p10_conformal_offset,
+        oof_mape=oof_mape,
+        oof_mdape=oof_mdape,
     )

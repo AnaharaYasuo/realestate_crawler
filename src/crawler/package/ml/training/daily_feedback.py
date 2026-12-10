@@ -1,0 +1,363 @@
+"""
+前日推定結果を活用した日次精度向上フィードバックモジュール (Issue #2100)
+
+1. 日次予測誤差ログ＆ドリフト監視
+2. 高誤差サンプル（ハードネガティブ）重み付け＆エリア・種別残差バイアス補正
+3. 日次モデル比較ゲート（Champion / Challenger）
+"""
+
+from __future__ import annotations
+
+import datetime
+import logging
+from typing import Any
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+MAX_HISTORY_DAYS = 90
+
+
+def _to_positive_float(val: Any) -> float | None:
+    if val is None:
+        return None
+    try:
+        f = float(val)
+    except (ValueError, TypeError):
+        return None
+    if not np.isfinite(f) or f <= 0.0:
+        return None
+    return f
+
+
+def compute_daily_error_summary(
+    records: list[dict[str, Any]],
+    ptype: str,
+    evaluation_date: str | None = None,
+    high_error_threshold: float = 0.30,
+) -> dict[str, Any]:
+    """前日推定結果レコード群から種別・エリア別の誤差サマリー (MAPE / MdAPE / バイアス率) を算出する。"""
+    eval_date = evaluation_date or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+
+    abs_pct_errors: list[float] = []
+    signed_bias_ratios: list[float] = []
+    high_error_count = 0
+    area_buckets: dict[str, list[tuple[float, float]]] = {}
+
+    for rec in records:
+        actual = _to_positive_float(rec.get("actual_price"))
+        pred = _to_positive_float(rec.get("predicted_price"))
+        if actual is None or pred is None:
+            continue
+
+        rel_err = abs(actual - pred) / actual
+        bias_ratio = (actual - pred) / pred
+        abs_pct_errors.append(rel_err * 100.0)
+        signed_bias_ratios.append(bias_ratio)
+        if rel_err >= high_error_threshold:
+            high_error_count += 1
+
+        area_key = str(rec.get("area_key") or "").strip()
+        if area_key:
+            area_buckets.setdefault(area_key, []).append((rel_err * 100.0, bias_ratio))
+
+    if not abs_pct_errors:
+        return {
+            "date": eval_date,
+            "ptype": ptype,
+            "sample_count": 0,
+            "mape": 0.0,
+            "mdape": 0.0,
+            "median_bias_ratio": 0.0,
+            "high_error_count": 0,
+            "high_error_rate": 0.0,
+            "area_metrics": {},
+        }
+
+    err_arr = np.array(abs_pct_errors, dtype=np.float64)
+    bias_arr = np.array(signed_bias_ratios, dtype=np.float64)
+
+    area_metrics: dict[str, dict[str, float | int]] = {}
+    for area_key, pairs in area_buckets.items():
+        a_errs = np.array([p[0] for p in pairs], dtype=np.float64)
+        a_bias = np.array([p[1] for p in pairs], dtype=np.float64)
+        area_metrics[area_key] = {
+            "count": len(pairs),
+            "mape": round(float(np.mean(a_errs)), 4),
+            "mdape": round(float(np.median(a_errs)), 4),
+            "median_bias_ratio": round(float(np.median(a_bias)), 4),
+        }
+
+    sample_count = len(abs_pct_errors)
+    return {
+        "date": eval_date,
+        "ptype": ptype,
+        "sample_count": sample_count,
+        "mape": round(float(np.mean(err_arr)), 4),
+        "mdape": round(float(np.median(err_arr)), 4),
+        "median_bias_ratio": round(float(np.median(bias_arr)), 4),
+        "high_error_count": high_error_count,
+        "high_error_rate": round(high_error_count / sample_count, 4),
+        "area_metrics": area_metrics,
+    }
+
+
+def detect_error_drift(
+    current_summary: dict[str, Any],
+    previous_history: list[dict[str, Any]] | None,
+    delta_threshold_pt: float = 3.0,
+    abs_threshold_pct: float = 35.0,
+) -> dict[str, Any]:
+    """当日の誤差サマリーと直近履歴を比較して精度ドリフトを検知する。"""
+    reasons: list[str] = []
+    sample_count = int(current_summary.get("sample_count", 0))
+    cur_mape = float(current_summary.get("mape", 0.0))
+
+    if sample_count == 0:
+        return {"is_drifted": False, "reasons": [], "delta_mape_pt": 0.0}
+
+    if cur_mape > abs_threshold_pct:
+        reasons.append(f"MAPE {cur_mape:.2f}% exceeded absolute threshold {abs_threshold_pct:.2f}%")
+
+    delta_mape_pt = 0.0
+    if previous_history:
+        valid_prev = [h for h in previous_history if isinstance(h, dict) and "mape" in h]
+        if valid_prev:
+            prev_mape = float(valid_prev[-1]["mape"])
+            delta_mape_pt = round(cur_mape - prev_mape, 4)
+            if delta_mape_pt >= delta_threshold_pt:
+                reasons.append(
+                    f"MAPE degraded by +{delta_mape_pt:.2f}pt vs previous ({prev_mape:.2f}% -> {cur_mape:.2f}%)"
+                )
+
+    return {
+        "is_drifted": len(reasons) > 0,
+        "reasons": reasons,
+        "delta_mape_pt": delta_mape_pt,
+    }
+
+
+def append_daily_error_history(
+    history_map: dict[str, list[dict[str, Any]]],
+    ptype: str,
+    summary: dict[str, Any],
+    max_days: int = MAX_HISTORY_DAYS,
+) -> dict[str, list[dict[str, Any]]]:
+    """種別ごとの日次誤差履歴に当日サマリーを追記し、直近 max_days 件に保持する。"""
+    if summary.get("sample_count", 0) <= 0:
+        return history_map
+    entries = list(history_map.get(ptype, []))
+    compact = {k: v for k, v in summary.items() if k != "area_metrics"}
+    # 同日のエントリがあれば上書き
+    entries = [e for e in entries if e.get("date") != compact.get("date")]
+    entries.append(compact)
+    history_map[ptype] = entries[-max_days:]
+    return history_map
+
+
+def apply_error_feedback_weights(
+    base_weights: np.ndarray,
+    urls: Any,
+    error_map: dict[str, float] | None,
+    max_boost: float = 1.8,
+    error_threshold: float = 0.20,
+    outlier_cap: float = 1.50,
+) -> np.ndarray:
+    """
+    前日推定誤差が大きい物件（ハードネガティブ）に対してサンプル重みを緩やかにブーストする。
+    異常値（>= outlier_cap）はパース不備や特殊物件のノイズ保護のためブーストしない。
+    """
+    weights = np.asarray(base_weights, dtype=np.float64).copy()
+    if len(weights) == 0 or not error_map:
+        return weights
+
+    multipliers = np.ones(len(weights), dtype=np.float64)
+    for idx, url in enumerate(urls):
+        if not url:
+            continue
+        err = error_map.get(str(url))
+        if err is None or not np.isfinite(err):
+            continue
+        abs_err = abs(float(err))
+        if error_threshold <= abs_err < outlier_cap:
+            # error_threshold..1.0 の範囲で 1.0..max_boost へ線形スケール
+            ratio = min(1.0, (abs_err - error_threshold) / max(0.05, 1.0 - error_threshold))
+            multipliers[idx] = 1.0 + (max_boost - 1.0) * ratio
+
+    adjusted = weights * multipliers
+    mean_w = float(np.mean(adjusted))
+    if mean_w > 0.0 and np.isfinite(mean_w):
+        adjusted = adjusted / mean_w
+    return adjusted.astype(np.float64)
+
+
+def compute_residual_bias_table(
+    records: list[dict[str, Any]],
+    min_samples: int = 10,
+    shrinkage: float = 20.0,
+    clip_range: tuple[float, float] = (0.85, 1.15),
+) -> dict[str, Any]:
+    """
+    前日推定結果から Empirical-Bayes 平滑化済みの乗算残差バイアス補正テーブルを算出する。
+    各係数は actual / predicted の中央値を 1.0 側へ shrinkage し、clip_range で過補正を防ぐ。
+    """
+    lo, hi = clip_range
+    all_ratios: list[float] = []
+    area_ratios: dict[str, list[float]] = {}
+
+    for rec in records:
+        actual = _to_positive_float(rec.get("actual_price"))
+        pred = _to_positive_float(rec.get("predicted_price"))
+        if actual is None or pred is None:
+            continue
+        ratio = actual / pred
+        if not (0.2 <= ratio <= 5.0):
+            continue
+        all_ratios.append(ratio)
+        area_key = str(rec.get("area_key") or "").strip()
+        if area_key:
+            area_ratios.setdefault(area_key, []).append(ratio)
+
+    if len(all_ratios) < min_samples:
+        return {"global": 1.0, "areas": {}, "sample_count": len(all_ratios)}
+
+    raw_global = float(np.median(all_ratios))
+    n_global = float(len(all_ratios))
+    smoothed_global = (n_global * raw_global + shrinkage * 1.0) / (n_global + shrinkage)
+    global_factor = round(float(np.clip(smoothed_global, lo, hi)), 4)
+
+    areas: dict[str, float] = {}
+    for area_key, vals in area_ratios.items():
+        if len(vals) < min_samples:
+            continue
+        raw_area = float(np.median(vals))
+        n_area = float(len(vals))
+        smoothed_area = (n_area * raw_area + shrinkage * global_factor) / (n_area + shrinkage)
+        areas[area_key] = round(float(np.clip(smoothed_area, lo, hi)), 4)
+
+    return {
+        "global": global_factor,
+        "areas": areas,
+        "sample_count": len(all_ratios),
+    }
+
+
+def resolve_residual_bias_factor(
+    bias_tables: dict[str, Any] | None,
+    ptype: str,
+    area_key: str = "",
+) -> float:
+    """推論時に種別・エリアに対応する残差バイアス補正係数を解決する（未登録時は 1.0）。"""
+    if not isinstance(bias_tables, dict):
+        return 1.0
+    table = bias_tables.get(ptype)
+    if not isinstance(table, dict):
+        return 1.0
+    areas = table.get("areas")
+    if area_key and isinstance(areas, dict) and area_key in areas:
+        val = _to_positive_float(areas[area_key])
+        if val is not None:
+            return val
+    global_val = _to_positive_float(table.get("global"))
+    return global_val if global_val is not None else 1.0
+
+
+def evaluate_champion_challenger(
+    ptype: str,
+    stage_key: str,
+    challenger_metrics: dict[str, Any] | None,
+    champion_registry: dict[str, Any] | None,
+    max_degradation_ratio: float = 1.02,
+) -> dict[str, Any]:
+    """
+    Challenger モデルの OOF MAPE を前日 Champion モデルと比較し、昇格可否を判定する。
+    """
+    ch_mape = _to_positive_float((challenger_metrics or {}).get("oof_mape"))
+    if ch_mape is None:
+        return {
+            "promote": True,
+            "reason": "challenger_oof_mape_unavailable",
+            "champion_mape": None,
+            "challenger_mape": None,
+        }
+
+    prev_stage = (
+        (champion_registry or {}).get(ptype, {}).get(stage_key, {})
+        if isinstance(champion_registry, dict)
+        else {}
+    )
+    champ_mape = _to_positive_float(prev_stage.get("oof_mape") if isinstance(prev_stage, dict) else None)
+    if champ_mape is None:
+        return {
+            "promote": True,
+            "reason": "no_existing_champion",
+            "champion_mape": None,
+            "challenger_mape": ch_mape,
+        }
+
+    allowed_max = champ_mape * max_degradation_ratio
+    promote = ch_mape <= allowed_max
+    reason = (
+        f"promoted (challenger MAPE {ch_mape:.2f}% <= threshold {allowed_max:.2f}%)"
+        if promote
+        else f"rejected (challenger MAPE {ch_mape:.2f}% > threshold {allowed_max:.2f}%, champion={champ_mape:.2f}%)"
+    )
+    return {
+        "promote": promote,
+        "reason": reason,
+        "champion_mape": champ_mape,
+        "challenger_mape": ch_mape,
+    }
+
+
+def load_previous_evaluation_feedback(
+    ptype: str,
+    lookback_days: int = 7,
+) -> tuple[dict[str, float], list[dict[str, Any]]]:
+    """
+    DB の PropertyEvaluation（および直近の PropertyPriceHistory）から前日〜直近の評価結果を取得し、
+    (url -> relative_error マップ, 誤差集計用レコードリスト) を返す。
+    DB未接続時やテスト環境では安全に空結果を返す。
+    """
+    try:
+        from django.utils import timezone
+        from package.models.evaluation import PropertyEvaluation
+
+        since = timezone.now() - datetime.timedelta(days=lookback_days)
+        qs = (
+            PropertyEvaluation.objects.filter(
+                property_type=ptype,
+                updated_at__gte=since,
+                actual_price__gt=0,
+            )
+            .exclude(duplicate_of__isnull=False)
+            .values_list(
+                "property_url",
+                "actual_price",
+                "first_stage_predicted_price",
+                "second_stage_predicted_price",
+            )
+        )
+        error_map: dict[str, float] = {}
+        records: list[dict[str, Any]] = []
+        for url, actual_p, first_p, second_p in qs:
+            actual = _to_positive_float(actual_p)
+            pred = _to_positive_float(second_p) or _to_positive_float(first_p)
+            if actual is None or pred is None:
+                continue
+            rel_err = abs(actual - pred) / actual
+            if url:
+                error_map[str(url)] = rel_err
+            records.append(
+                {
+                    "property_url": str(url or ""),
+                    "actual_price": actual,
+                    "predicted_price": pred,
+                    "area_key": "",
+                }
+            )
+        return error_map, records
+    except Exception as e:  # noqa: BLE001
+        logger.debug("Skipping previous evaluation feedback load for %s: %s", ptype, e)
+        return {}, []

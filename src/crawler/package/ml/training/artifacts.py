@@ -18,6 +18,12 @@ SHARED_METADATA_FILES: tuple[str, ...] = (
     "p10_conformal.joblib",
 )
 
+DAILY_FEEDBACK_METADATA_FILES: tuple[str, ...] = (
+    "champion_metrics.joblib",
+    "residual_bias_corrections.joblib",
+    "daily_error_history.joblib",
+)
+
 
 def sync_existing_metadata_from_storage(
     model_dir: str,
@@ -55,6 +61,38 @@ def sync_existing_metadata_from_storage(
     return synced
 
 
+def sync_daily_feedback_metadata_from_storage(
+    model_dir: str,
+    storage_manager_getter: Any = None,
+    overwrite_existing: bool = False,
+) -> int:
+    """日次精度向上ループ用のメタデータ3点（champion_metrics / residual_bias / daily_error_history）を事前同期する。"""
+    os.makedirs(model_dir, exist_ok=True)
+    synced = 0
+    try:
+        getter = storage_manager_getter or get_storage_manager
+        storage = getter()
+        remote_keys = set(storage.list_files("ml_models/"))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("ML: Could not list remote daily feedback metadata from storage: %s", e)
+        return 0
+
+    for fname in DAILY_FEEDBACK_METADATA_FILES:
+        local_path = os.path.join(model_dir, fname)
+        if os.path.exists(local_path) and not overwrite_existing:
+            continue
+        remote_key = f"ml_models/{fname}"
+        if remote_key not in remote_keys:
+            continue
+        try:
+            storage.download_file(remote_key, local_path)
+            synced += 1
+        except Exception as e:  # noqa: BLE001
+            logger.warning("ML: Could not download daily feedback metadata %s: %s", remote_key, e)
+
+    return synced
+
+
 def save_stage_models(
     models_dict: dict[str, Any], model_dir: str, ptype: str, stage_key: str
 ) -> None:
@@ -83,6 +121,11 @@ def _load_existing_dict(filepath: str) -> dict[str, Any]:
     return {}
 
 
+def load_existing_metadata_dict(model_dir: str, filename: str) -> dict[str, Any]:
+    """モデルディレクトリ内の既存メタデータ joblib 辞書を安全に読み込む。"""
+    return _load_existing_dict(os.path.join(model_dir, filename))
+
+
 def save_metadata(
     model_dir: str,
     all_ensemble_weights: dict[str, Any],
@@ -90,8 +133,11 @@ def save_metadata(
     mkt_master: dict[Any, Any] | None = None,
     location_encoders: dict[str, Any] | None = None,
     p10_conformal: dict[str, Any] | None = None,
+    champion_metrics: dict[str, Any] | None = None,
+    residual_bias_corrections: dict[str, Any] | None = None,
+    daily_error_history: dict[str, Any] | None = None,
 ) -> None:
-    """アンサンブル重み、スミアリング補正係数、取引事例比較マスタ、空間ターゲットエンコーダ、P10較正オフセットを保存 (既存マージ保護)"""
+    """アンサンブル重み、スミアリング補正係数、取引事例比較マスタ、空間ターゲットエンコーダ、P10較正オフセット、日次精度向上メタデータを保存 (既存マージ保護)"""
     if mkt_master is not None:
         joblib.dump(mkt_master, os.path.join(model_dir, "mkt_comparison_master.joblib"))
 
@@ -116,6 +162,26 @@ def save_metadata(
         merged_p10 = _load_existing_dict(p10_path)
         merged_p10.update(p10_conformal)
         joblib.dump(merged_p10, p10_path)
+
+    if champion_metrics is not None:
+        champ_path = os.path.join(model_dir, "champion_metrics.joblib")
+        merged_champ = _load_existing_dict(champ_path)
+        for ptype_k, stage_map in champion_metrics.items():
+            if isinstance(stage_map, dict):
+                merged_champ.setdefault(ptype_k, {}).update(stage_map)
+        joblib.dump(merged_champ, champ_path)
+
+    if residual_bias_corrections is not None:
+        bias_path = os.path.join(model_dir, "residual_bias_corrections.joblib")
+        merged_bias = _load_existing_dict(bias_path)
+        merged_bias.update(residual_bias_corrections)
+        joblib.dump(merged_bias, bias_path)
+
+    if daily_error_history is not None:
+        hist_path = os.path.join(model_dir, "daily_error_history.joblib")
+        merged_hist = _load_existing_dict(hist_path)
+        merged_hist.update(daily_error_history)
+        joblib.dump(merged_hist, hist_path)
 
 
 def upload_models_to_storage(model_dir: str) -> int:
