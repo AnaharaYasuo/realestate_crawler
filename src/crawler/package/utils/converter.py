@@ -46,13 +46,17 @@ def parse_yen(text):
     """
     円単位の文字列を数値に変換する
     例: "15,760円" -> 15760
+        "1.5万円" -> 15000
         "12,270,000円（2026年8月18日確認）" -> 12270000
     """
     if not text or text == "-":
         return None
+    text_str = str(text)
+    if "万" in text_str or "億" in text_str:
+        return parse_price(text_str)
     try:
         # "12,270,000円（2026年確認）" 等、末尾に日付や注記が含まれるケースに対応
-        yen_match = re.search(r'(\d[\d,]*)\s*円', str(text))
+        yen_match = re.search(r'(\d[\d,]*)\s*円', text_str)
         if yen_match:
             val_clean = yen_match.group(1).replace(',', '')
             if val_clean:

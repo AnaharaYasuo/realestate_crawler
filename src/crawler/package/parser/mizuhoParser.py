@@ -432,10 +432,10 @@ class MizuhoMansionParser(MizuhoParser, MansionParserBase):
         # 管理費・修繕積立金
         item.kanrihiStr = specs.get("管理費", "")
         if item.kanrihiStr:
-            item.kanrihi = converter.parse_price(item.kanrihiStr)
+            item.kanrihi = converter.parse_yen(item.kanrihiStr)
         item.syuzenTsumitateStr = specs.get("修繕積立金", "")
         if item.syuzenTsumitateStr:
-            item.syuzenTsumitate = converter.parse_price(item.syuzenTsumitateStr)
+            item.syuzenTsumitate = converter.parse_yen(item.syuzenTsumitateStr)
 
         # 建物構造・管理形態
         item.kouzou = self._parseKouzou(response, specs)
