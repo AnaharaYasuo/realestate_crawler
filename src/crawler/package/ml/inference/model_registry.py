@@ -60,6 +60,7 @@ class ModelRegistry:
         self._ensemble_weights: dict[str, Any] | None = None
         self._location_encoders: dict[str, Any] | None = None
         self._p10_conformal: dict[str, Any] | None = None
+        self._residual_bias_corrections: dict[str, Any] | None = None
 
     def _normalize_stage(self, stage: str) -> str:
         s = stage.lower()
@@ -258,6 +259,25 @@ class ModelRegistry:
             val = self._p10_conformal.get(ptype, {}).get(s_key, 0.0)
             return float(val) if val is not None else 0.0
 
+    def residual_bias_factor(self, ptype: str, area_key: str = "") -> float:
+        """前日推定結果から算出された種別・エリア別残差バイアス補正係数を取得（既定 1.0）"""
+        from package.ml.training.daily_feedback import resolve_residual_bias_factor
+
+        with self._lock:
+            if self._residual_bias_corrections is None:
+                path = os.path.join(self.model_dir, "residual_bias_corrections.joblib")
+                if os.path.exists(path):
+                    try:
+                        loaded = joblib.load(path)
+                        self._residual_bias_corrections = loaded if isinstance(loaded, dict) else {}
+                        logger.info("ML: Loaded residual bias corrections.")
+                    except Exception:
+                        logger.exception("ML: Failed to load residual bias corrections")
+                        self._residual_bias_corrections = {}
+                else:
+                    self._residual_bias_corrections = {}
+            return resolve_residual_bias_factor(self._residual_bias_corrections, ptype, area_key=area_key)
+
     def preload(self) -> None:
         """全モデルおよびマスタを事前ウォームアップ"""
         self.market_master()
@@ -285,6 +305,7 @@ class ModelRegistry:
             self._ensemble_weights = None
             self._location_encoders = None
             self._p10_conformal = None
+            self._residual_bias_corrections = None
 
 
 _DEFAULT_REGISTRY: ModelRegistry | None = None

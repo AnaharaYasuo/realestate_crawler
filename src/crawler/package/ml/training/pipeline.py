@@ -13,12 +13,22 @@ import pandas as pd
 from package.ml.constants import PROPERTY_TYPES
 from package.ml.features import FEATURE_SETS
 from package.ml.training.artifacts import (
+    load_existing_metadata_dict,
     save_metadata,
     save_stage_models,
     sync_existing_metadata_from_storage,
     upload_models_to_storage,
 )
 from package.ml.training.cleaning import clean_training_data
+from package.ml.training.daily_feedback import (
+    append_daily_error_history,
+    apply_error_feedback_weights,
+    compute_daily_error_summary,
+    compute_residual_bias_table,
+    detect_error_drift,
+    evaluate_champion_challenger,
+    load_previous_evaluation_feedback,
+)
 from package.ml.training.data_loader import (
     collect_model_classes_by_type,
     get_evaluation_and_duplicate_caches,
@@ -129,6 +139,9 @@ def train_property_type(
     all_location_encoders: dict[str, Any] | None = None,
     all_p10_conformal: dict[str, Any] | None = None,
     on_stream_consumed: Any = None,
+    error_feedback_map: dict[str, float] | None = None,
+    champion_metrics: dict[str, Any] | None = None,
+    updated_champion_metrics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """単一種別のデータクレンジング、一次/二次アンサンブル学習、モデル保存を実行"""
     ptype_start = time.perf_counter()
@@ -177,8 +190,11 @@ def train_property_type(
     dates = df["input_date"].values if "input_date" in df.columns else [None] * len(df)
     prices_man = df["price"].values if "price" in df.columns else None
     sample_weights = calculate_time_decay_weights(dates, prices_man=prices_man)
+    if error_feedback_map:
+        urls = df["pageUrl"].values if "pageUrl" in df.columns else (df["url"].values if "url" in df.columns else [""] * len(df))
+        sample_weights = apply_error_feedback_weights(sample_weights, urls, error_feedback_map)
 
-    # 一次モデルの訓練と保存
+    # 一次モデルの訓練と Champion/Challenger ゲート判定
     first_cols = feature_sets[ptype]["first"]
     first_ensemble = train_and_compare(
         df,
@@ -186,21 +202,32 @@ def train_property_type(
         f"{ptype} - First Stage (No Image)",
         sample_weight=sample_weights,
     )
-    all_ensemble_weights.setdefault(ptype, {})["first"] = first_ensemble.weights
-    all_smearing_factors.setdefault(ptype, {})["first"] = first_ensemble.smearing_factor
-    if all_location_encoders is not None:
-        all_location_encoders.setdefault(ptype, {})["first"] = (
-            first_ensemble.location_encoder
-        )
-    if all_p10_conformal is not None:
-        all_p10_conformal.setdefault(ptype, {})["first"] = (
-            first_ensemble.p10_conformal_offset
-        )
-    save_stage_models(first_ensemble, model_dir, ptype, "first")
+    first_challenger = {
+        "oof_mape": getattr(first_ensemble, "oof_mape", None),
+        "oof_mdape": getattr(first_ensemble, "oof_mdape", None),
+    }
+    first_gate = evaluate_champion_challenger(ptype, "first", first_challenger, champion_metrics)
+    first_promoted = bool(first_gate["promote"])
+    if first_promoted:
+        all_ensemble_weights.setdefault(ptype, {})["first"] = first_ensemble.weights
+        all_smearing_factors.setdefault(ptype, {})["first"] = first_ensemble.smearing_factor
+        if all_location_encoders is not None:
+            all_location_encoders.setdefault(ptype, {})["first"] = (
+                first_ensemble.location_encoder
+            )
+        if all_p10_conformal is not None:
+            all_p10_conformal.setdefault(ptype, {})["first"] = (
+                first_ensemble.p10_conformal_offset
+            )
+        if updated_champion_metrics is not None and first_challenger["oof_mape"] is not None:
+            updated_champion_metrics.setdefault(ptype, {})["first"] = first_challenger
+        save_stage_models(first_ensemble, model_dir, ptype, "first")
+    else:
+        logger.warning("[%s][first] Champion/Challenger gate rejected update: %s", ptype, first_gate["reason"])
     del first_ensemble
     gc.collect()
 
-    # 二次モデルの訓練と保存
+    # 二次モデルの訓練と Champion/Challenger ゲート判定
     second_cols = feature_sets[ptype]["second"]
     second_ensemble = train_and_compare(
         df,
@@ -208,22 +235,33 @@ def train_property_type(
         f"{ptype} - Second Stage (With Image)",
         sample_weight=sample_weights,
     )
-    all_ensemble_weights.setdefault(ptype, {})["second"] = second_ensemble.weights
-    all_smearing_factors.setdefault(ptype, {})["second"] = (
-        second_ensemble.smearing_factor
-    )
-    if all_location_encoders is not None:
-        all_location_encoders.setdefault(ptype, {})["second"] = (
-            second_ensemble.location_encoder
-        )
-    if all_p10_conformal is not None:
-        all_p10_conformal.setdefault(ptype, {})["second"] = (
-            second_ensemble.p10_conformal_offset
-        )
+    second_challenger = {
+        "oof_mape": getattr(second_ensemble, "oof_mape", None),
+        "oof_mdape": getattr(second_ensemble, "oof_mdape", None),
+    }
+    second_gate = evaluate_champion_challenger(ptype, "second", second_challenger, champion_metrics)
+    second_promoted = bool(second_gate["promote"])
     # 二次モデル学習完了後は df / sample_weights を即時解放し、2GiB RAM 環境での joblib.dump 時ピークを抑える (Issue #1853)
     del df, sample_weights
     gc.collect()
-    save_stage_models(second_ensemble, model_dir, ptype, "second")
+    if second_promoted:
+        all_ensemble_weights.setdefault(ptype, {})["second"] = second_ensemble.weights
+        all_smearing_factors.setdefault(ptype, {})["second"] = (
+            second_ensemble.smearing_factor
+        )
+        if all_location_encoders is not None:
+            all_location_encoders.setdefault(ptype, {})["second"] = (
+                second_ensemble.location_encoder
+            )
+        if all_p10_conformal is not None:
+            all_p10_conformal.setdefault(ptype, {})["second"] = (
+                second_ensemble.p10_conformal_offset
+            )
+        if updated_champion_metrics is not None and second_challenger["oof_mape"] is not None:
+            updated_champion_metrics.setdefault(ptype, {})["second"] = second_challenger
+        save_stage_models(second_ensemble, model_dir, ptype, "second")
+    else:
+        logger.warning("[%s][second] Champion/Challenger gate rejected update: %s", ptype, second_gate["reason"])
 
     duration = time.perf_counter() - ptype_start
     mem_end_bytes, _, _ = _read_host_memory_fallback()
@@ -243,6 +281,8 @@ def train_property_type(
         "mem_end_mb": mem_end_mb,
         "proc_cpu_pct": proc_cpu_pct,
         "sys_cpu_pct": sys_cpu_pct,
+        "first_promoted": first_promoted,
+        "second_promoted": second_promoted,
     }
     logger.info(
         "[%s] Completed in %s (Valid: %d, Filtered: %d, Dummy: %s, RSS: %.1f MB -> %.1f MB, CPU: %.1f%%)",
@@ -303,11 +343,17 @@ def run_training(
     )
     os.makedirs(model_dir, exist_ok=True)
 
+    sync_existing_metadata_from_storage(model_dir)
+    existing_champion_metrics = load_existing_metadata_dict(model_dir, "champion_metrics.joblib")
+    existing_error_history = load_existing_metadata_dict(model_dir, "daily_error_history.joblib")
+
     metrics = BatchMetrics("ML Model Training")
     all_ensemble_weights: dict[str, Any] = {}
     all_smearing_factors: dict[str, Any] = {}
     all_location_encoders: dict[str, Any] = {}
     all_p10_conformal: dict[str, Any] = {}
+    updated_champion_metrics: dict[str, Any] = {}
+    all_residual_bias: dict[str, Any] = {}
     ptype_summaries = []
     any_dummy_used = False
     max_items = int(
@@ -323,6 +369,15 @@ def run_training(
         gc.collect()
 
     for idx, ptype in enumerate(types_to_train):
+        error_feedback_map, feedback_records = load_previous_evaluation_feedback(ptype)
+        if feedback_records:
+            err_summary = compute_daily_error_summary(feedback_records, ptype=ptype)
+            drift_res = detect_error_drift(err_summary, existing_error_history.get(ptype))
+            if drift_res["is_drifted"]:
+                logger.warning("[%s] Daily error drift detected: %s", ptype, "; ".join(drift_res["reasons"]))
+            append_daily_error_history(existing_error_history, ptype, err_summary)
+            all_residual_bias[ptype] = compute_residual_bias_table(feedback_records)
+
         stream = stream_training_feature_chunks(
             ptype,
             models_by_type,
@@ -343,6 +398,9 @@ def run_training(
             all_location_encoders=all_location_encoders,
             all_p10_conformal=all_p10_conformal,
             on_stream_consumed=_release_eval_caches if is_last_type else None,
+            error_feedback_map=error_feedback_map,
+            champion_metrics=existing_champion_metrics,
+            updated_champion_metrics=updated_champion_metrics,
         )
         if summary.get("used_dummy"):
             any_dummy_used = True
@@ -359,6 +417,9 @@ def run_training(
         mkt_master,
         location_encoders=all_location_encoders,
         p10_conformal=all_p10_conformal,
+        champion_metrics=updated_champion_metrics or None,
+        residual_bias_corrections=all_residual_bias or None,
+        daily_error_history=existing_error_history or None,
     )
 
     if any_dummy_used:
