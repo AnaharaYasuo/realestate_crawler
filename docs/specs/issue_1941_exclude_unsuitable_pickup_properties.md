@@ -14,10 +14,11 @@
 
 `_evaluate_candidate(eval_rec, prop)` において、既存の `is_bus_access_property` / `is_excessive_walk_minutes` / `is_depopulated_station_area` に加え、以下の判定関数を適用して除外する。
 
-### 2.1 借地権物件の除外 (`is_leasehold_property(prop)`)
-- 検査対象フィールド: `tochiKenri`, `landRight`, `kenri`, `title`, `name`, `bukkenName`, `other`, `biko`, `comment`, `remarks`, `catchCopy`, `appealPoint`
-- 除外キーワード（正規表現）: `借地`, `賃借権`, `地上権`, `定期借地`, `旧法借地`, `転借地`, `底地`
-- 誤検知防止: 「借地権なし」「借地ではありません」等の否定表現、および `tochiKenri` が明示的に `所有権` のみである場合は除外しない（ただし備考等に明確な借地記載がある場合は除外）。
+### 2.1 借地権物件の除外 (`is_leasehold_property(prop)`) (Issue #1941, #2096)
+- 検査対象フィールド: `tochiKenri`, `tochikenri`, `landRight`, `kenri`, `propertyName`, `title`, `name`, `bukkenName`, `chidaiStr`, `other`, `biko`, `comment`, `remarks`, `catchCopy`, `appealPoint`
+- 月額地代チェック: `chidai`（数値・円）が正の値（`> 0`）である物件は借地権物件として除外する。
+- 除外キーワード（正規表現）: `定期借地`, `旧法借地`, `新法借地`, `転借地`, `借地権`, `借地`, `賃借権`, `地上権`, `定期地上`, `普通地上`, `旧法地上`, `新法地上`, `定期賃借`, `普通賃借`, `旧法賃借`, `新法賃借`, `一般定期`, `事業用定期`, `建物譲渡特約付`, `底地`（「権」を省略したサイト表記も網羅する）
+- 誤検知防止: 「借地権なし」「借地ではありません」「所有権（借地権なし）」等の否定表現、および `tochiKenri` が明示的に `所有権` のみかつ `chidai` が未設定または `0` である場合は除外しない（ただし備考等に明確な借地記載がある場合は除外）。
 
 ### 2.2 再建築不可物件の除外 (`is_non_rebuildable_property(prop)`)
 - 検査対象フィールド: `setsudou`, `saikenchiku`, `title`, `name`, `bukkenName`, `other`, `biko`, `comment`, `remarks`, `catchCopy`, `appealPoint`, `hourei`
@@ -49,8 +50,9 @@ DBの正規化カラムに現れない「物件詳細Webページ本文 (`site_t
 ### 3.2 Web本文 (`site_text`) のプログラム補完判定 (`report_generator.py`)
 - Gemini の応答に `exclude_from_pickup` が `false` または未設定であっても、取得した `site_text` に明確な借地・再建築不可の記載が検出された場合は `report_data["exclude_from_pickup"] = True` および `exclude_reason` を自動付与する。
 
-### 3.3 Stage 2 配信スキップ (`send_recommendations.py`)
+### 3.3 Stage 2 配信スキップ (`send_recommendations.py`) (Issue #1941, #2096)
 - `send_recommendations()` の配信ループにおいて、`cached_rep.get("exclude_from_pickup")` が真（`True`）の物件は Slack 配信をスキップし、除外件数・理由をログに記録する。
+- さらに、DBに既保存の `eval_rec.ai_evaluation_summary` が存在し今回新規にレポート生成を行わなかった場合（`cached_rep` が `None` の場合）でも、保存済みレポート本文（JSONまたは文字列）に `exclude_from_pickup: true` または借地権・定期借地権・定期地上権等の除外キーワードが含まれている場合は同様に Slack 配信をスキップする。
 - 全候補が AI 除外によってスキップされた場合は「配信失敗（Slack API障害等）」ではなく正常な除外（`dispatch_all_failed = False`）として扱う。
 
 ---
