@@ -80,6 +80,10 @@ ADCAST_DETAIL_PATTERN = re.compile(r"ad-cast\.info/")
 TOHO_DETAIL_PATTERN = re.compile(r"(?:th-yokohama\.com/|toho-house\.co\.jp/sch/detail\.php)")
 
 
+_MISAWA_PARSER_MODULE = "package.parser.misawaParser"
+_MISAWA_MODEL_MODULE = "package.models.misawa"
+
+
 class UrlRouter:
     """
     URL正規表現から対応サイト・物件種別・パーサーを解決するルーター
@@ -354,27 +358,27 @@ class UrlRouter:
             "pattern": re.compile(r"realestate\.misawa\.co\.jp/[^?]*\?[^#]*bukken_type(?:%5B%5D)?=9"),
             "site": "misawa",
             "property_type": "mansion",
-            "parser_module": "package.parser.misawaParser",
+            "parser_module": _MISAWA_PARSER_MODULE,
             "parser_cls": "MisawaMansionParser",
-            "model_module": "package.models.misawa",
+            "model_module": _MISAWA_MODEL_MODULE,
             "model_cls": "MisawaMansion",
         },
         {
             "pattern": re.compile(r"realestate\.misawa\.co\.jp/[^?]*\?[^#]*bukken_type(?:%5B%5D)?=10"),
             "site": "misawa",
             "property_type": "kodate",
-            "parser_module": "package.parser.misawaParser",
+            "parser_module": _MISAWA_PARSER_MODULE,
             "parser_cls": "MisawaKodateParser",
-            "model_module": "package.models.misawa",
+            "model_module": _MISAWA_MODEL_MODULE,
             "model_cls": "MisawaKodate",
         },
         {
             "pattern": re.compile(r"realestate\.misawa\.co\.jp/search/sale/detail/"),
             "site": "misawa",
             "property_type": "mansion",
-            "parser_module": "package.parser.misawaParser",
+            "parser_module": _MISAWA_PARSER_MODULE,
             "parser_cls": "MisawaMansionParser",
-            "model_module": "package.models.misawa",
+            "model_module": _MISAWA_MODEL_MODULE,
             "model_cls": "MisawaMansion",
         },
 
