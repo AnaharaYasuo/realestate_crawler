@@ -1,9 +1,11 @@
+import pytest
 from bs4 import BeautifulSoup
 
 from package.parser.athomeParser import AthomeMansionParser
 from package.parser.homesParser import HomesInvestmentApartmentParser
 from package.parser.ietanParser import IetanKodateParser, IetanMansionParser
 from package.parser.kenbiyaParser import KenbiyaKodateParser, KenbiyaTochiParser
+from package.parser.baseParser import SkipPropertyException
 from package.utils.property_type_detector import PropertyTypeDetector
 
 
@@ -67,3 +69,29 @@ def test_ietan_kodate_url_switches_away_from_mansion_parser():
     item.pageUrl = url
     switched_parser, _ = parser._maybe_switch_parser(url, title, soup, specs, item)
     assert isinstance(switched_parser, IetanKodateParser)
+
+
+def test_homes_investment_apartment_skips_vacant_land_without_building_area():
+    """Issue #2039: HomesInvestmentApartmentParser skips land-only listing ending with '土地' or status '更地'."""
+    html = """
+    <html>
+      <head><title>三重県度会郡玉城町勝田字中出 土地｜LIFULL HOME'S</title></head>
+      <body>
+        <h1>三重県度会郡玉城町勝田字中出 土地</h1>
+        <table>
+          <tr><th>価格</th><td>1 万円</td></tr>
+          <tr><th>所在地</th><td>三重県度会郡玉城町勝田字中出</td></tr>
+          <tr><th>交通</th><td>JR参宮線 田丸駅 徒歩18分</td></tr>
+          <tr><th>現況</th><td>更地</td></tr>
+          <tr><th>建物構造</th><td>-</td></tr>
+          <tr><th>土地面積</th><td>1222㎡ 【369.65坪】</td></tr>
+        </table>
+      </body>
+    </html>
+    """
+    soup = BeautifulSoup(html, "lxml")
+    parser = HomesInvestmentApartmentParser()
+    item = parser.createEntity()
+    item.pageUrl = "https://toushi.homes.co.jp/bukkendetail/index/4872622/"
+    with pytest.raises(SkipPropertyException):
+        parser._parsePropertyDetailPage(item, soup)

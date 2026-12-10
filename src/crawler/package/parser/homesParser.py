@@ -814,10 +814,20 @@ class HomesInvestmentApartmentParser(HomesParser, InvestmentParserBase):
 
         self._apply_homes_unit_mansion_override(item, response)
         title_txt = response.title.get_text(strip=True) if response and response.title else ""
-        pname_txt = str(getattr(item, "propertyName", "") or "")
-        if (
-            not getattr(item, "tatemonoMenseki", None)
-            and any(kw in f"{title_txt} {pname_txt}" for kw in ("投資用土地", "事業用土地", "売地"))
+        pname_txt = str(getattr(item, "propertyName", "") or "").strip()
+        status_txt = str(getattr(item, "currentStatus", "") or getattr(item, "genkyo", "") or "").strip()
+        kouzou_txt = str(getattr(item, "kouzou", "") or "").strip()
+        has_no_building = not getattr(item, "tatemonoMenseki", None) or (
+            getattr(item, "tochiMenseki", None) is not None
+            and item.tatemonoMenseki == item.tochiMenseki
+            and kouzou_txt in ("", "-", "－")
+        )
+        if status_txt == "更地" or (
+            has_no_building
+            and (
+                any(kw in f"{title_txt} {pname_txt}" for kw in ("投資用土地", "事業用土地", "売地"))
+                or pname_txt.endswith("土地")
+            )
         ):
             raise SkipPropertyException(
                 f"HomesInvestmentApartment: Land-only investment listing skipped: {getattr(item, 'pageUrl', '')}"
