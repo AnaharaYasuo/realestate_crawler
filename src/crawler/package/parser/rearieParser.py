@@ -200,11 +200,11 @@ class RearieParser(ParserBase):
             item.soukosuStr = str(kosuu)
         kanrihi = data.get("kanrihi")
         if kanrihi:
-            item.kanrihi = converter.parse_price(kanrihi)
+            item.kanrihi = converter.parse_yen(kanrihi)
             item.kanrihiStr = str(kanrihi)
         tumikin = data.get("tumikin")
         if tumikin:
-            item.syuzenTsumitate = converter.parse_price(tumikin)
+            item.syuzenTsumitate = converter.parse_yen(tumikin)
             item.syuzenTsumitateStr = str(tumikin)
 
     def _parse_kodate_json_fields(self, item, data: dict):

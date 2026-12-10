@@ -1077,9 +1077,9 @@ class AthomeMansionParser(AthomeParser, MansionParserBase):
         item.soukosuStr = specs.get("総戸数", "")
         item.soukosu = converter.parse_number(item.soukosuStr)
         item.kanrihiStr = specs.get("管理費等", "")
-        item.kanrihi = converter.parse_price(item.kanrihiStr)
+        item.kanrihi = converter.parse_yen(item.kanrihiStr)
         item.syuzenTsumitateStr = specs.get("修繕積立金", "")
-        item.syuzenTsumitate = converter.parse_price(item.syuzenTsumitateStr)
+        item.syuzenTsumitate = converter.parse_yen(item.syuzenTsumitateStr)
         item.tyusyajo = specs.get("駐車場", "")
         
         return item
