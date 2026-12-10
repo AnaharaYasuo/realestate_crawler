@@ -452,7 +452,13 @@ def run_diagnostics(limit: int = 5000, target_date: str | None = None, dry_run: 
     logger.info(f"Diagnostics report generated: {report_md_path}")
     print(md_report)
 
-    # 8. Slack 通知
+    # 8. オートヒール連携用 推論異常乖離テレメトリを GCS へ出力
+    anomaly_payload = build_prediction_anomalies_payload(diagnostics_data, today_str)
+    report["prediction_anomalies"] = anomaly_payload
+    if not dry_run:
+        _upload_prediction_anomalies_to_gcs(anomaly_payload)
+
+    # 9. Slack 通知
     if notify and not dry_run:
         slack_msg = _format_slack_notification(report)
         channel = os.getenv("SLACK_DEV_CHANNEL", "dev-agent")
@@ -460,6 +466,65 @@ def run_diagnostics(limit: int = 5000, target_date: str | None = None, dry_run: 
         logger.info(f"Slack notification sent to {channel}.")
 
     return report
+
+
+ANOMALY_OVER_RATIO = 2.0
+ANOMALY_UNDER_RATIO = 0.35
+PREDICTION_ANOMALIES_GCS_KEY = "auto_heal/prediction_anomalies.json"
+
+
+def build_prediction_anomalies_payload(diagnostics_data: list[dict], date_jst: str, max_items: int = 20) -> dict:
+    """予測/売出比が極端に乖離した物件をオートヒール連携用テレメトリJSONに整形する"""
+    anomalies = []
+    for item in diagnostics_data:
+        actual = float(item.get("actual_price_man") or 0.0)
+        pred = float(item.get("predicted_price_man") or 0.0)
+        if actual <= 0 or pred <= 0:
+            continue
+        ratio = pred / actual
+        if ANOMALY_UNDER_RATIO < ratio < ANOMALY_OVER_RATIO:
+            continue
+        anomalies.append(
+            {
+                "url": item.get("url", ""),
+                "company": item.get("company", ""),
+                "property_type": item.get("property_type", ""),
+                "actual_price_man": round(actual, 1),
+                "predicted_price_man": round(pred, 1),
+                "ratio": round(ratio, 2),
+                "causes": item.get("causes") or [],
+            }
+        )
+    anomalies.sort(key=lambda x: abs(x["ratio"] - 1.0), reverse=True)
+    return {
+        "date_jst": date_jst,
+        "total_anomalies": len(anomalies),
+        "anomalies": anomalies[:max_items],
+    }
+
+
+def _upload_prediction_anomalies_to_gcs(payload: dict) -> bool:
+    """推論異常乖離テレメトリを GCS auto_heal/prediction_anomalies.json へアップロードする"""
+    try:
+        from google.cloud import storage
+
+        bucket_name = os.getenv("GCS_BUCKET_NAME", "realestate-images-sumifu-prod")
+        client = storage.Client()
+        blob = client.bucket(bucket_name).blob(PREDICTION_ANOMALIES_GCS_KEY)
+        blob.upload_from_string(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            content_type="application/json; charset=utf-8",
+        )
+        logger.info(
+            "Uploaded prediction anomalies telemetry (%d items) to gs://%s/%s",
+            payload.get("total_anomalies", 0),
+            bucket_name,
+            PREDICTION_ANOMALIES_GCS_KEY,
+        )
+        return True
+    except Exception as exc:
+        logger.warning("Failed to upload prediction anomalies telemetry to GCS (best-effort): %s", exc)
+        return False
 
 
 # エイリアス
