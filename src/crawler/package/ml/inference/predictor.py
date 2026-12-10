@@ -291,6 +291,74 @@ def bulk_predict(
     return final_results
 
 
+ANOMALY_OVERPREDICTION_RATIO = 2.0
+ANOMALY_UNDERPREDICTION_RATIO = 0.35
+
+
+def _extract_asking_price_man(prop: Any) -> float:
+    raw = prop.get("price") if isinstance(prop, dict) else getattr(prop, "price", None)
+    if raw is None:
+        return 0.0
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    # 100,000以上は円単位とみなして万円換算
+    return val / 10000.0 if val >= 100000 else val
+
+
+_ANOMALY_DIAG_COLS = (
+    "area",
+    "anchor_log_unit_price",
+    "chome_oof_unit_price",
+    "station_walk_oof_unit_price",
+    "building_oof_unit_price",
+    "kanrihi",
+    "syuzen",
+)
+
+
+def _build_anomaly_feature_snapshot(raw_df: pd.DataFrame, row_idx: int) -> dict[str, float | None]:
+    return {
+        col: (round(float(raw_df[col].iloc[row_idx]), 4) if pd.notna(raw_df[col].iloc[row_idx]) else None)
+        for col in _ANOMALY_DIAG_COLS
+        if col in raw_df.columns
+    }
+
+
+def _log_prediction_anomalies(
+    sub_props: list[Any],
+    ptype: str,
+    stage_key: str,
+    raw_df: pd.DataFrame,
+    pts: np.ndarray,
+    p10s: np.ndarray,
+) -> None:
+    """売出価格と予測価格が著しく乖離した物件の特徴量スナップショットを構造化ログに記録する"""
+    for i, prop in enumerate(sub_props):
+        asking_man = _extract_asking_price_man(prop)
+        pred_man = float(pts[i])
+        if asking_man <= 0 or pred_man <= 0:
+            continue
+        ratio = pred_man / asking_man
+        if ANOMALY_UNDERPREDICTION_RATIO < ratio < ANOMALY_OVERPREDICTION_RATIO:
+            continue
+        url = prop.get("pageUrl") if isinstance(prop, dict) else getattr(prop, "pageUrl", "")
+        name = prop.get("propertyName") if isinstance(prop, dict) else getattr(prop, "propertyName", "")
+        logger.warning(
+            "ML_PREDICTION_ANOMALY: ptype=%s stage=%s ratio=%.2fx asking=%.1f pred=%.1f p10=%.1f name=%s url=%s features=%s",
+            ptype,
+            stage_key,
+            ratio,
+            asking_man,
+            pred_man,
+            float(p10s[i]),
+            name,
+            url,
+            _build_anomaly_feature_snapshot(raw_df, i),
+        )
+
+
 def bulk_predict_with_p10(
     properties_list: list[Any],
     stage: str = "first",
@@ -331,6 +399,7 @@ def bulk_predict_with_p10(
         p10_m = reg.p10_model(ptype, stage_key)
         p10_off = reg.p10_conformal_offset(ptype, stage_key)
         pts, p10s = predict_batch_ensemble_with_p10(models, weights, sf, df, p10_model=p10_m, p10_conformal_offset=p10_off)
+        _log_prediction_anomalies(sub_props, ptype, stage_key, raw_df, pts, p10s)
         for i, idx in enumerate(sub_indices):
             pt_int = int(max(0, pts[i]))
             p10_int = min(pt_int, int(max(0, p10s[i])))

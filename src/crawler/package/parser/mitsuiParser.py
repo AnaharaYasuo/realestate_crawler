@@ -1825,11 +1825,11 @@ class MitsuiInvestmentApartmentParser(MitsuiInvestmentParser, InvestmentParserBa
 
     def _parseKanrihi(self, response, specs=None):
         target_specs = specs if specs is not None else self._get_specs(response)
-        return converter.parse_price(target_specs["管理費"]) if "管理費" in target_specs else 0
+        return converter.parse_yen(target_specs["管理費"]) if "管理費" in target_specs else 0
     
     def _parseSyuzenTsumitate(self, response, specs=None):
         target_specs = specs if specs is not None else self._get_specs(response)
-        return converter.parse_price(target_specs[RESERVE_FUND_KEY]) if RESERVE_FUND_KEY in target_specs else 0
+        return converter.parse_yen(target_specs[RESERVE_FUND_KEY]) if RESERVE_FUND_KEY in target_specs else 0
 
     def _parseSoukosuStr(self, response, specs=None):
         target_specs = specs if specs is not None else self._get_specs(response)

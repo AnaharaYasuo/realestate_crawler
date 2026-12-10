@@ -323,10 +323,10 @@ class TotateMansionParser(TotateParser, MansionParserBase):
 
         item.kanrihiStr = specs.get("管理費", "") or specs.get("管理費(月額)", "") or specs.get("管理費等(月額)", "")
         if item.kanrihiStr:
-            item.kanrihi = converter.parse_price(item.kanrihiStr)
+            item.kanrihi = converter.parse_yen(item.kanrihiStr)
         item.syuzenTsumitateStr = specs.get("修繕積立金", "") or specs.get("修繕積立金(月額)", "")
         if item.syuzenTsumitateStr:
-            item.syuzenTsumitate = converter.parse_price(item.syuzenTsumitateStr)
+            item.syuzenTsumitate = converter.parse_yen(item.syuzenTsumitateStr)
 
         item.kouzou = self._parseKouzou(response, specs)
         item.kanriKeitai = specs.get("管理形態", "")
