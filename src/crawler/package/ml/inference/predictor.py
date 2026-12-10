@@ -246,7 +246,7 @@ def _predict_single_type_group(
 
     preds_arr = predict_batch_ensemble(models, weights, smearing_factor, df)
     bias_factor = reg.residual_bias_factor(ptype) if hasattr(reg, "residual_bias_factor") else 1.0
-    if bias_factor != 1.0:
+    if not np.isclose(bias_factor, 1.0):
         preds_arr = preds_arr * bias_factor
     for i, val in enumerate(preds_arr):
         final_results[sub_indices[i]] = int(max(0, val))

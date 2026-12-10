@@ -128,6 +128,67 @@ def _resolve_input_dataframe(features_iterator: Any) -> pd.DataFrame:
     return _build_compact_dataframe(_chunk_single_items(sample, features_iterator))
 
 
+def _extract_urls_for_feedback(df: pd.DataFrame) -> Any:
+    """DataFrame から前日誤差フィードバック照合用の URL 配列を抽出する。"""
+    if "pageUrl" in df.columns:
+        return df["pageUrl"].values
+    if "url" in df.columns:
+        return df["url"].values
+    return [""] * len(df)
+
+
+def _promote_or_reject_stage(
+    ptype: str,
+    stage_key: str,
+    ensemble: Any,
+    model_dir: str,
+    all_ensemble_weights: dict[str, Any],
+    all_smearing_factors: dict[str, Any],
+    all_location_encoders: dict[str, Any] | None,
+    all_p10_conformal: dict[str, Any] | None,
+    champion_metrics: dict[str, Any] | None,
+    updated_champion_metrics: dict[str, Any] | None,
+) -> bool:
+    """Champion/Challenger ゲート判定を行い、昇格時のみモデルとメタデータを更新する。"""
+    challenger = {
+        "oof_mape": getattr(ensemble, "oof_mape", None),
+        "oof_mdape": getattr(ensemble, "oof_mdape", None),
+    }
+    gate = evaluate_champion_challenger(ptype, stage_key, challenger, champion_metrics)
+    if not gate["promote"]:
+        logger.warning("[%s][%s] Champion/Challenger gate rejected update: %s", ptype, stage_key, gate["reason"])
+        return False
+
+    all_ensemble_weights.setdefault(ptype, {})[stage_key] = ensemble.weights
+    all_smearing_factors.setdefault(ptype, {})[stage_key] = ensemble.smearing_factor
+    if all_location_encoders is not None:
+        all_location_encoders.setdefault(ptype, {})[stage_key] = ensemble.location_encoder
+    if all_p10_conformal is not None:
+        all_p10_conformal.setdefault(ptype, {})[stage_key] = ensemble.p10_conformal_offset
+    if updated_champion_metrics is not None and challenger["oof_mape"] is not None:
+        updated_champion_metrics.setdefault(ptype, {})[stage_key] = challenger
+    save_stage_models(ensemble, model_dir, ptype, stage_key)
+    return True
+
+
+def _collect_daily_feedback_for_ptype(
+    ptype: str,
+    existing_error_history: dict[str, Any],
+    all_residual_bias: dict[str, Any],
+) -> dict[str, float]:
+    """種別の前日評価結果を読み込み、誤差履歴・ドリフト監視・残差バイアス補正テーブルを更新する。"""
+    error_feedback_map, feedback_records = load_previous_evaluation_feedback(ptype)
+    if not feedback_records:
+        return error_feedback_map
+    err_summary = compute_daily_error_summary(feedback_records, ptype=ptype)
+    drift_res = detect_error_drift(err_summary, existing_error_history.get(ptype))
+    if drift_res["is_drifted"]:
+        logger.warning("[%s] Daily error drift detected: %s", ptype, "; ".join(drift_res["reasons"]))
+    append_daily_error_history(existing_error_history, ptype, err_summary)
+    all_residual_bias[ptype] = compute_residual_bias_table(feedback_records)
+    return error_feedback_map
+
+
 def train_property_type(
     ptype: str,
     features_iterator: Any,
@@ -191,7 +252,7 @@ def train_property_type(
     prices_man = df["price"].values if "price" in df.columns else None
     sample_weights = calculate_time_decay_weights(dates, prices_man=prices_man)
     if error_feedback_map:
-        urls = df["pageUrl"].values if "pageUrl" in df.columns else (df["url"].values if "url" in df.columns else [""] * len(df))
+        urls = _extract_urls_for_feedback(df)
         sample_weights = apply_error_feedback_weights(sample_weights, urls, error_feedback_map)
 
     # 一次モデルの訓練と Champion/Challenger ゲート判定
@@ -202,28 +263,18 @@ def train_property_type(
         f"{ptype} - First Stage (No Image)",
         sample_weight=sample_weights,
     )
-    first_challenger = {
-        "oof_mape": getattr(first_ensemble, "oof_mape", None),
-        "oof_mdape": getattr(first_ensemble, "oof_mdape", None),
-    }
-    first_gate = evaluate_champion_challenger(ptype, "first", first_challenger, champion_metrics)
-    first_promoted = bool(first_gate["promote"])
-    if first_promoted:
-        all_ensemble_weights.setdefault(ptype, {})["first"] = first_ensemble.weights
-        all_smearing_factors.setdefault(ptype, {})["first"] = first_ensemble.smearing_factor
-        if all_location_encoders is not None:
-            all_location_encoders.setdefault(ptype, {})["first"] = (
-                first_ensemble.location_encoder
-            )
-        if all_p10_conformal is not None:
-            all_p10_conformal.setdefault(ptype, {})["first"] = (
-                first_ensemble.p10_conformal_offset
-            )
-        if updated_champion_metrics is not None and first_challenger["oof_mape"] is not None:
-            updated_champion_metrics.setdefault(ptype, {})["first"] = first_challenger
-        save_stage_models(first_ensemble, model_dir, ptype, "first")
-    else:
-        logger.warning("[%s][first] Champion/Challenger gate rejected update: %s", ptype, first_gate["reason"])
+    first_promoted = _promote_or_reject_stage(
+        ptype,
+        "first",
+        first_ensemble,
+        model_dir,
+        all_ensemble_weights,
+        all_smearing_factors,
+        all_location_encoders,
+        all_p10_conformal,
+        champion_metrics,
+        updated_champion_metrics,
+    )
     del first_ensemble
     gc.collect()
 
@@ -235,33 +286,21 @@ def train_property_type(
         f"{ptype} - Second Stage (With Image)",
         sample_weight=sample_weights,
     )
-    second_challenger = {
-        "oof_mape": getattr(second_ensemble, "oof_mape", None),
-        "oof_mdape": getattr(second_ensemble, "oof_mdape", None),
-    }
-    second_gate = evaluate_champion_challenger(ptype, "second", second_challenger, champion_metrics)
-    second_promoted = bool(second_gate["promote"])
     # 二次モデル学習完了後は df / sample_weights を即時解放し、2GiB RAM 環境での joblib.dump 時ピークを抑える (Issue #1853)
     del df, sample_weights
     gc.collect()
-    if second_promoted:
-        all_ensemble_weights.setdefault(ptype, {})["second"] = second_ensemble.weights
-        all_smearing_factors.setdefault(ptype, {})["second"] = (
-            second_ensemble.smearing_factor
-        )
-        if all_location_encoders is not None:
-            all_location_encoders.setdefault(ptype, {})["second"] = (
-                second_ensemble.location_encoder
-            )
-        if all_p10_conformal is not None:
-            all_p10_conformal.setdefault(ptype, {})["second"] = (
-                second_ensemble.p10_conformal_offset
-            )
-        if updated_champion_metrics is not None and second_challenger["oof_mape"] is not None:
-            updated_champion_metrics.setdefault(ptype, {})["second"] = second_challenger
-        save_stage_models(second_ensemble, model_dir, ptype, "second")
-    else:
-        logger.warning("[%s][second] Champion/Challenger gate rejected update: %s", ptype, second_gate["reason"])
+    second_promoted = _promote_or_reject_stage(
+        ptype,
+        "second",
+        second_ensemble,
+        model_dir,
+        all_ensemble_weights,
+        all_smearing_factors,
+        all_location_encoders,
+        all_p10_conformal,
+        champion_metrics,
+        updated_champion_metrics,
+    )
 
     duration = time.perf_counter() - ptype_start
     mem_end_bytes, _, _ = _read_host_memory_fallback()
@@ -369,14 +408,9 @@ def run_training(
         gc.collect()
 
     for idx, ptype in enumerate(types_to_train):
-        error_feedback_map, feedback_records = load_previous_evaluation_feedback(ptype)
-        if feedback_records:
-            err_summary = compute_daily_error_summary(feedback_records, ptype=ptype)
-            drift_res = detect_error_drift(err_summary, existing_error_history.get(ptype))
-            if drift_res["is_drifted"]:
-                logger.warning("[%s] Daily error drift detected: %s", ptype, "; ".join(drift_res["reasons"]))
-            append_daily_error_history(existing_error_history, ptype, err_summary)
-            all_residual_bias[ptype] = compute_residual_bias_table(feedback_records)
+        error_feedback_map = _collect_daily_feedback_for_ptype(
+            ptype, existing_error_history, all_residual_bias
+        )
 
         stream = stream_training_feature_chunks(
             ptype,
