@@ -164,3 +164,9 @@ flowchart TD
   1. クローリング・推論ジョブとのDBロック競合・リソース競合が原理上ゼロ。
   2. その日の全最新物件・推論データが100%揃った完全な状態で高精度診断が実行される。
 
+
+
+## 推論時異常乖離のリアルタイム診断ログおよび上流費用単位の正規化（Issue #2099）
+- `package/ml/inference/predictor.py` の `bulk_predict_with_p10` において、予測価格と売出価格の比率が `>= 2.0x`（過大予測）または `<= 0.35x`（過小予測）となる物件を検出した際、構造化警告ログ `ML_PREDICTION_ANOMALY` を出力する。
+- ログには物件URL・物件名・予測比に加え、入力特徴量スナップショット（`area`, `anchor_log_unit_price`, `chome_oof_unit_price`, `station_walk_oof_unit_price`, `building_oof_unit_price`, `kanrihi`, `syuzen`）を必ず含め、事後的な原因特定を可能とする。
+- 管理費（`kanrihi`）・修繕積立金（`syuzenTsumitate`）の上流パーサーにおける10,000倍汚染（万円単位 `converter.parse_price()` の誤用）を防止するため、全パーサーで `converter.parse_yen()`（`万`/`億` 表記にも対応）を使用する。
