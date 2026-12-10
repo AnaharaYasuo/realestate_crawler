@@ -16,6 +16,7 @@ from package.ml.training.artifacts import (
     load_existing_metadata_dict,
     save_metadata,
     save_stage_models,
+    sync_daily_feedback_metadata_from_storage,
     sync_existing_metadata_from_storage,
     upload_models_to_storage,
 )
@@ -141,7 +142,6 @@ def _promote_or_reject_stage(
     ptype: str,
     stage_key: str,
     ensemble: Any,
-    model_dir: str,
     all_ensemble_weights: dict[str, Any],
     all_smearing_factors: dict[str, Any],
     all_location_encoders: dict[str, Any] | None,
@@ -149,7 +149,7 @@ def _promote_or_reject_stage(
     champion_metrics: dict[str, Any] | None,
     updated_champion_metrics: dict[str, Any] | None,
 ) -> bool:
-    """Champion/Challenger ゲート判定を行い、昇格時のみモデルとメタデータを更新する。"""
+    """Champion/Challenger ゲート判定を行い、昇格時のみメタデータを更新する。"""
     challenger = {
         "oof_mape": getattr(ensemble, "oof_mape", None),
         "oof_mdape": getattr(ensemble, "oof_mdape", None),
@@ -167,7 +167,6 @@ def _promote_or_reject_stage(
         all_p10_conformal.setdefault(ptype, {})[stage_key] = ensemble.p10_conformal_offset
     if updated_champion_metrics is not None and challenger["oof_mape"] is not None:
         updated_champion_metrics.setdefault(ptype, {})[stage_key] = challenger
-    save_stage_models(ensemble, model_dir, ptype, stage_key)
     return True
 
 
@@ -266,7 +265,6 @@ def train_property_type(
         ptype,
         "first",
         first_ensemble,
-        model_dir,
         all_ensemble_weights,
         all_smearing_factors,
         all_location_encoders,
@@ -274,6 +272,8 @@ def train_property_type(
         champion_metrics,
         updated_champion_metrics,
     )
+    if first_promoted:
+        save_stage_models(first_ensemble, model_dir, ptype, "first")
     del first_ensemble
     gc.collect()
 
@@ -292,7 +292,6 @@ def train_property_type(
         ptype,
         "second",
         second_ensemble,
-        model_dir,
         all_ensemble_weights,
         all_smearing_factors,
         all_location_encoders,
@@ -300,6 +299,8 @@ def train_property_type(
         champion_metrics,
         updated_champion_metrics,
     )
+    if second_promoted:
+        save_stage_models(second_ensemble, model_dir, ptype, "second")
 
     duration = time.perf_counter() - ptype_start
     mem_end_bytes, _, _ = _read_host_memory_fallback()
@@ -381,7 +382,7 @@ def run_training(
     )
     os.makedirs(model_dir, exist_ok=True)
 
-    sync_existing_metadata_from_storage(model_dir)
+    sync_daily_feedback_metadata_from_storage(model_dir)
     existing_champion_metrics = load_existing_metadata_dict(model_dir, "champion_metrics.joblib")
     existing_error_history = load_existing_metadata_dict(model_dir, "daily_error_history.joblib")
 

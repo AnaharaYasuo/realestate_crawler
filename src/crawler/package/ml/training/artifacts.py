@@ -16,6 +16,9 @@ SHARED_METADATA_FILES: tuple[str, ...] = (
     "smearing_factors.joblib",
     "location_encoders.joblib",
     "p10_conformal.joblib",
+)
+
+DAILY_FEEDBACK_METADATA_FILES: tuple[str, ...] = (
     "champion_metrics.joblib",
     "residual_bias_corrections.joblib",
     "daily_error_history.joblib",
@@ -55,6 +58,38 @@ def sync_existing_metadata_from_storage(
 
     if synced > 0:
         logger.info("ML: Pre-synced %d existing shared metadata files from storage to %s", synced, model_dir)
+    return synced
+
+
+def sync_daily_feedback_metadata_from_storage(
+    model_dir: str,
+    storage_manager_getter: Any = None,
+    overwrite_existing: bool = False,
+) -> int:
+    """日次精度向上ループ用のメタデータ3点（champion_metrics / residual_bias / daily_error_history）を事前同期する。"""
+    os.makedirs(model_dir, exist_ok=True)
+    synced = 0
+    try:
+        getter = storage_manager_getter or get_storage_manager
+        storage = getter()
+        remote_keys = set(storage.list_files("ml_models/"))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("ML: Could not list remote daily feedback metadata from storage: %s", e)
+        return 0
+
+    for fname in DAILY_FEEDBACK_METADATA_FILES:
+        local_path = os.path.join(model_dir, fname)
+        if os.path.exists(local_path) and not overwrite_existing:
+            continue
+        remote_key = f"ml_models/{fname}"
+        if remote_key not in remote_keys:
+            continue
+        try:
+            storage.download_file(remote_key, local_path)
+            synced += 1
+        except Exception as e:  # noqa: BLE001
+            logger.warning("ML: Could not download daily feedback metadata %s: %s", remote_key, e)
+
     return synced
 
 

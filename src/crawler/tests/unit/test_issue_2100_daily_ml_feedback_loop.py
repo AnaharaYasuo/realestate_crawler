@@ -146,11 +146,11 @@ def test_evaluate_champion_challenger_gate():
 
 
 def test_save_metadata_persists_daily_feedback_artifacts(tmp_path):
-    from package.ml.training.artifacts import SHARED_METADATA_FILES, save_metadata
+    from package.ml.training.artifacts import DAILY_FEEDBACK_METADATA_FILES, save_metadata
 
-    assert "champion_metrics.joblib" in SHARED_METADATA_FILES
-    assert "residual_bias_corrections.joblib" in SHARED_METADATA_FILES
-    assert "daily_error_history.joblib" in SHARED_METADATA_FILES
+    assert "champion_metrics.joblib" in DAILY_FEEDBACK_METADATA_FILES
+    assert "residual_bias_corrections.joblib" in DAILY_FEEDBACK_METADATA_FILES
+    assert "daily_error_history.joblib" in DAILY_FEEDBACK_METADATA_FILES
 
     model_dir = str(tmp_path)
     save_metadata(
