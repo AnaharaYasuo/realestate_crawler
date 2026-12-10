@@ -1326,6 +1326,20 @@ def _apply_parser_failed_eval_mutation(
     return "parser_failed"
 
 
+def _sync_eval_rec_metadata(
+    eval_rec: PropertyEvaluation,
+    prop_id: int,
+    detected_comp: str,
+    eval_ptype: str,
+) -> None:
+    if prop_id and eval_rec.property_id != prop_id:
+        eval_rec.property_id = prop_id
+    if detected_comp != "unknown" and eval_rec.company != detected_comp:
+        eval_rec.company = detected_comp
+    if eval_ptype != "unknown" and eval_rec.property_type != eval_ptype:
+        eval_rec.property_type = eval_ptype
+
+
 def _apply_active_eval_mutation(
     entry: _FetchedOutcomeItem,
     eval_rec: PropertyEvaluation | None,
@@ -1363,12 +1377,7 @@ def _apply_active_eval_mutation(
             eval_rec.heal_status = "healthy"
         eval_creates[key] = eval_rec
     else:
-        if prop_id and eval_rec.property_id != prop_id:
-            eval_rec.property_id = prop_id
-        if detected_comp != "unknown" and eval_rec.company != detected_comp:
-            eval_rec.company = detected_comp
-        if eval_ptype != "unknown" and eval_rec.property_type != eval_ptype:
-            eval_rec.property_type = eval_ptype
+        _sync_eval_rec_metadata(eval_rec, prop_id, detected_comp, eval_ptype)
         apply_integrity_transition(eval_rec, is_valid=is_valid, reasons=reasons, git_sha=cur_sha, now=now_ts)
         eval_updates[int(eval_rec.pk)] = eval_rec
 
