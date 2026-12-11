@@ -216,6 +216,12 @@ class SmtrcParser(ParserBase):
                 try:
                     await context.add_init_script(_SMTRC_STEALTH_INIT)
                     page = await context.new_page()
+                    await page.route(
+                        "**/*",
+                        lambda route: route.abort()
+                        if route.request.resource_type in ("image", "media", "font")
+                        else route.continue_(),
+                    )
                     try:
                         await page.goto(url, wait_until="domcontentloaded", timeout=15000)
                         try:

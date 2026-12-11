@@ -9,6 +9,13 @@ from playwright.async_api import async_playwright
 logger = logging.getLogger(__name__)
 
 MIZUHO_BASE_URL = "https://www.mizuho-re.co.jp/"
+_BLOCKED_PLAYWRIGHT_RESOURCE_TYPES = frozenset({"image", "media", "font"})
+
+
+def _route_block_heavy_assets(route):
+    if route.request.resource_type in _BLOCKED_PLAYWRIGHT_RESOURCE_TYPES:
+        return route.abort()
+    return route.continue_()
 
 # Official detail sitemaps (robots.txt → sitemap_all.xml). WAF-safe discovery.
 _SITEMAP_BY_KIND = {
@@ -251,6 +258,7 @@ async def _get_mizuho_links_once(url: str, limit: int | None = None) -> list:
                 """)
 
                 page = await context.new_page()
+                await page.route("**/*", _route_block_heavy_assets)
                 await page.set_extra_http_headers(
                     {
                         "Accept": (
@@ -395,6 +403,7 @@ async def get_mizuho_page_html(url: str) -> bytes:
                     Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
                 """)
                 page = await context.new_page()
+                await page.route("**/*", _route_block_heavy_assets)
                 await page.goto(
                     MIZUHO_BASE_URL,
                     wait_until="domcontentloaded",
