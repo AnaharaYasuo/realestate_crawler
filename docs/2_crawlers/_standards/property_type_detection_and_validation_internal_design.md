@@ -150,3 +150,9 @@
   - **句点区切り SEO サフィックス除去および積水ハウス不動産ナビゲーション除外 (Issue #2069)**:
     - `PropertyTypeDetector._strip_title_site_suffix` において、`｜` / `|` 区切りに加えて句点区切りのサイト共通 SEO サフィックス（例: `。不動産投資・収益物件を検索するなら【LIFULL HOME'S 不動産投資】`）を除去し、利回り未定の `toushi.homes.co.jp` 戸建が `apartment` に誤判定されるのを防止する。
     - `SekisuiParser`（`_parse_sekisui_dl_specs` / `_parse_sekisui_li_specs` / `_parse_sekisui_tr_specs`）において `<header>` / `<nav>` / `<footer>` 配下の要素をスキップし、サイト共通ナビゲーション文言が `specs` へ混入して `sekisui-tochi` が `apartment` に誤判定されるのを防止する。
+
+
+## 差分クロールにおけるクロステーブル・キャッシュ参照（Issue #2110）
+- `PropertyTypeSwitch` により詳細取得時に別種別テーブル（例：`KenbiyaKodate` → `KenbiyaInvestmentApartment`、`HomesKodate` → `HomesInvestmentApartment` 等）へ保存された物件が、翌日のリスト巡回時に主テーブルの差分キャッシュをミスして毎回再取得される問題を防止するため、`src/crawler/package/api/differential.py` で全社包括的なクロステーブル参照を行う。
+- `_get_switch_target_models(model_class)` が `SiteRegistry.detect_company_from_model()` を用いて同一会社の兄弟物件モデル一覧を解決（キャッシュ付き）し、`_query_existing_records_sync()` は主テーブルで見つからなかった URL（`missing_urls`）のみを兄弟モデルに対して追加検索する。
+- スキップ対象 URL の `updateDateTime` 一括更新（`_batch_update_cached()`）は、各レコードが実際に存在するモデルテーブルごとにグルーピングして実行する。
