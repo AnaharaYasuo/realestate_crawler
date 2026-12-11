@@ -314,42 +314,50 @@ def _get_switch_target_models(model_class: Any) -> list[Any]:
     return siblings
 
 
-def _query_existing_records_sync(model_class: Any, urls: list[str]) -> dict[str, dict[str, Any]]:
-    from django.db import models as dj_models, connection
+def _populate_existing_records_map(
+    target_model: Any,
+    target_urls: list[str],
+    res_map: dict[str, dict[str, Any]],
+) -> None:
     from package.utils.url_matcher import UrlMatcher
 
-    def _populate_map(target_model: Any, target_urls: list[str], res_map: dict[str, dict[str, Any]]) -> None:
-        qs = target_model.objects.filter(pageUrl__in=target_urls).values(
-            "pageUrl", "price", "updateDateTime", "inputDateTime"
-        )
-        for row in qs:
-            row_dict = dict(row)
-            row_dict["_model_class"] = target_model
-            p_url = row_dict["pageUrl"]
-            if p_url not in res_map:
-                res_map[p_url] = row_dict
-            norm_key = UrlMatcher.normalize(p_url).rstrip("/")
-            if norm_key and norm_key not in res_map:
-                res_map[norm_key] = row_dict
+    qs = target_model.objects.filter(pageUrl__in=target_urls).values(
+        "pageUrl", "price", "updateDateTime", "inputDateTime"
+    )
+    for row in qs:
+        row_dict = dict(row)
+        row_dict["_model_class"] = target_model
+        p_url = row_dict["pageUrl"]
+        res_map.setdefault(p_url, row_dict)
+        norm_key = UrlMatcher.normalize(p_url).rstrip("/")
+        if norm_key:
+            res_map.setdefault(norm_key, row_dict)
+
+
+def _find_missing_urls(urls: list[str], res_map: dict[str, dict[str, Any]]) -> list[str]:
+    from package.utils.url_matcher import UrlMatcher
+
+    return [
+        u for u in urls
+        if u not in res_map and UrlMatcher.normalize(u).rstrip("/") not in res_map
+    ]
+
+
+def _query_existing_records_sync(model_class: Any, urls: list[str]) -> dict[str, dict[str, Any]]:
+    from django.db import models as dj_models, connection
 
     def _execute_query():
         res_map: dict[str, dict[str, Any]] = {}
-        _populate_map(model_class, urls, res_map)
+        _populate_existing_records_map(model_class, urls, res_map)
 
         switch_targets = _get_switch_target_models(model_class)
         if switch_targets:
-            missing_urls = [
-                u for u in urls
-                if u not in res_map and UrlMatcher.normalize(u).rstrip("/") not in res_map
-            ]
+            missing_urls = _find_missing_urls(urls, res_map)
             for alt_model in switch_targets:
                 if not missing_urls:
                     break
-                _populate_map(alt_model, missing_urls, res_map)
-                missing_urls = [
-                    u for u in missing_urls
-                    if u not in res_map and UrlMatcher.normalize(u).rstrip("/") not in res_map
-                ]
+                _populate_existing_records_map(alt_model, missing_urls, res_map)
+                missing_urls = _find_missing_urls(missing_urls, res_map)
 
         if res_map and isinstance(model_class, type) and issubclass(model_class, dj_models.Model):
             _enrich_records_with_evaluations(res_map, urls)
