@@ -251,6 +251,12 @@ async def _get_mizuho_links_once(url: str, limit: int | None = None) -> list:
                 """)
 
                 page = await context.new_page()
+                await page.route(
+                    "**/*",
+                    lambda route: route.abort()
+                    if route.request.resource_type in ("image", "media", "font")
+                    else route.continue_(),
+                )
                 await page.set_extra_http_headers(
                     {
                         "Accept": (
@@ -395,6 +401,12 @@ async def get_mizuho_page_html(url: str) -> bytes:
                     Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
                 """)
                 page = await context.new_page()
+                await page.route(
+                    "**/*",
+                    lambda route: route.abort()
+                    if route.request.resource_type in ("image", "media", "font")
+                    else route.continue_(),
+                )
                 await page.goto(
                     MIZUHO_BASE_URL,
                     wait_until="domcontentloaded",

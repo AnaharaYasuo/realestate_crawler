@@ -83,3 +83,8 @@
 
 ### 3. 共通詳細 URL パターンの誤ルーティング防止
 - `UrlRouter` において、ミサワホーム不動産の全種別共通詳細 URL（`realestate.misawa.co.jp/search/sale/detail/`）を `MisawaMansionParser` に強制マッチさせず、一覧クエリ（`bukken_type=9` 等）に限定することで、`MisawaTochi` 等の詳細ページ誤判定を防止する。
+
+
+## 健美家由来レジリエンス・省リソース施策の全社汎用化（Issue #2117）
+- `src/crawler/package/parser/baseParser.py` に `TransientServerErrorException(LoadPropertyPageException)` を追加し、HTTP 500 / 502 / 504 発生時に `ServerBusyException` による全詳細ワーカー一斉中断を行わず、指数バックオフ付きリトライ後に該当URLのみスキップするよう全社共通化（健美家 PR #1994 の汎用化）。
+- `src/crawler/package/parser/smtrcParser.py` および `src/crawler/package/utils/mizuho_bypass.py` の Playwright ページ生成時に `image` / `media` / `font` リソースを `page.route("**/*", ...)` で遮断し、帯域・Chromium メモリ消費を削減（健美家 PR #1485 / #1487 の汎用化）。
