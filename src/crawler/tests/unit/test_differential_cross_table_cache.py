@@ -55,3 +55,26 @@ async def test_filter_differential_items_hits_sibling_table_and_updates_correct_
     ]
     assert len(primary_update_calls) == 1
     assert len(sibling_update_calls) == 1
+
+
+def test_get_switch_target_models_resolves_same_company_siblings():
+    """_get_switch_target_models should resolve same-company sibling models across companies and cache them."""
+    from django.apps import apps
+
+    differential._SWITCH_TARGET_MODELS_CACHE.clear()
+
+    kenbiya_kodate = apps.get_model("package", "KenbiyaKodate")
+    kenbiya_siblings = differential._get_switch_target_models(kenbiya_kodate)
+    kenbiya_names = {m.__name__ for m in kenbiya_siblings}
+    assert "KenbiyaInvestmentApartment" in kenbiya_names
+    assert "KenbiyaKodate" not in kenbiya_names
+    # Cached hit
+    assert differential._get_switch_target_models(kenbiya_kodate) is kenbiya_siblings
+
+    homes_kodate = apps.get_model("package", "HomesKodate")
+    homes_siblings = differential._get_switch_target_models(homes_kodate)
+    assert "HomesInvestmentApartment" in {m.__name__ for m in homes_siblings}
+    assert "HomesKodate" not in {m.__name__ for m in homes_siblings}
+
+    # Non-Django model returns empty list
+    assert differential._get_switch_target_models(MagicMock()) == []
