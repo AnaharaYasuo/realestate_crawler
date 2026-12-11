@@ -1069,7 +1069,7 @@ class AthomeMansionParser(AthomeParser, MansionParserBase):
             or specs.get("階建", "")
         )
         self._ensure_mansion_located_floor(item, response, page_url, specs=specs)
-        if not item.senyuMenseki or float(item.senyuMenseki) <= 5.0:
+        if not item.senyuMenseki or float(item.senyuMenseki) <= 10.0:
             raise SkipPropertyException(f"Athome mansion invalid senyuMenseki ({item.senyuMenseki}) skipped: {page_url}")
         if getattr(item, "price", None) is not None and 0 < float(item.price) < 1_000_000:
             raise SkipPropertyException(f"Athome mansion anomalous low price ({item.price}) skipped: {page_url}")
