@@ -88,3 +88,7 @@
 ## 健美家由来レジリエンス・省リソース施策の全社汎用化（Issue #2117）
 - `src/crawler/package/parser/baseParser.py` に `TransientServerErrorException(LoadPropertyPageException)` を追加し、HTTP 500 / 502 / 504 発生時に `ServerBusyException` による全詳細ワーカー一斉中断を行わず、指数バックオフ付きリトライ後に該当URLのみスキップするよう全社共通化（健美家 PR #1994 の汎用化）。
 - `src/crawler/package/parser/smtrcParser.py` および `src/crawler/package/utils/mizuho_bypass.py` の Playwright ページ生成時に `image` / `media` / `font` リソースを `page.route("**/*", ...)` で遮断し、帯域・Chromium メモリ消費を削減（健美家 PR #1485 / #1487 の汎用化）。
+## ローカル実行時の Windows メモリ検知と詳細ワーカー並列度上限（Issue #2113）
+- `src/crawler/package/utils/resource_limiter.py` の `detect_available_memory_mb()` に Windows 向け空きメモリ検知（`_read_windows_mem_mb()`、`GlobalMemoryStatusEx` 利用）を追加し、Windows ホスト環境でも `Undetermined` にならず実メモリ量を判定できるようにする。
+- `apply_memory_safe_worker_env(env, avail_mb)` を新設し、空きメモリが 8192 MB 以下のローカル実行時に未指定の `LOCAL_DETAIL_CONCURRENCY` および `LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY` へ健美家運用と同様の省メモリ上限値（`2`）を自動適用する。
+- `src/crawler/scripts/ops/run_all_crawlers.py` の子プロセス起動時に上記ヘルパーを適用し、`homes` 等の大規模非健美家クローラー並列実行時の OOM を防止する。

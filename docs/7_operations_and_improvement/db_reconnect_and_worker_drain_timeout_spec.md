@@ -65,3 +65,8 @@
   - 中間ページのパース結果が 0件の場合、HTML 本文に明示的な 0件検索マーカー（`見つかりませんでした` / `該当する物件はありません` 等）が含まれていれば正常な 0件ページとして `info` ログのみ出力し、`FetchOrParseError` テレメトリとして誤記録しない。
 
 
+
+
+## `DbLivenessMonitor` への ProxySQL IAP トンネル自動復旧の汎用化（Issue #2115）
+- 健美家クローラー向けに導入されていた `_ensure_proxysql_tunnel_ready()`（`proxysql-instance-prod` 起動および `127.0.0.1:6033` IAP トンネル自動再構築）を、`src/crawler/scripts/ops/run_all_crawlers.py` の `DbLivenessMonitor` にも汎用適用する。
+- ローカル ProxySQL エンドポイント（`127.0.0.1:6033` / `localhost:6033`）で連続疎通失敗が閾値に達した際、即座に全クローラーを Fast-Fail 停止する前に自動復旧を1回試行し、再疎通に成功すれば `consecutive_failures` をリセットして全社のバッチ実行を継続する。復旧後も疎通不可の場合のみ従来通り Fast-Fail 停止する。
