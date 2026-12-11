@@ -83,3 +83,9 @@
 
 ### 3. 共通詳細 URL パターンの誤ルーティング防止
 - `UrlRouter` において、ミサワホーム不動産の全種別共通詳細 URL（`realestate.misawa.co.jp/search/sale/detail/`）を `MisawaMansionParser` に強制マッチさせず、一覧クエリ（`bukken_type=9` 等）に限定することで、`MisawaTochi` 等の詳細ページ誤判定を防止する。
+
+
+## ローカル実行時の Windows メモリ検知と詳細ワーカー並列度上限（Issue #2113）
+- `src/crawler/package/utils/resource_limiter.py` の `detect_available_memory_mb()` に Windows 向け空きメモリ検知（`_read_windows_mem_mb()`、`GlobalMemoryStatusEx` 利用）を追加し、Windows ホスト環境でも `Undetermined` にならず実メモリ量を判定できるようにする。
+- `apply_memory_safe_worker_env(env, avail_mb)` を新設し、空きメモリが 8192 MB 以下のローカル実行時に未指定の `LOCAL_DETAIL_CONCURRENCY` および `LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY` へ健美家運用と同様の省メモリ上限値（`2`）を自動適用する。
+- `src/crawler/scripts/ops/run_all_crawlers.py` の子プロセス起動時に上記ヘルパーを適用し、`homes` 等の大規模非健美家クローラー並列実行時の OOM を防止する。
