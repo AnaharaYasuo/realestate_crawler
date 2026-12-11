@@ -69,7 +69,10 @@ from package.utils.crawl_jobs import (  # noqa: E402  — SSOT for production + 
     filter_crawl_jobs,
     is_cloud_environment,
 )
-from package.utils.resource_limiter import get_resource_aware_concurrency
+from package.utils.resource_limiter import (
+    apply_memory_safe_worker_env,
+    get_resource_aware_concurrency,
+)
 from package.utils.job_metrics import read_job_metrics
 from package.utils.stop_time import (
     DEFAULT_DAILY_STOP_TIME,
@@ -1099,6 +1102,7 @@ def main():
                             if existing_pythonpath
                             else _crawler_dir
                         )
+                    apply_memory_safe_worker_env(child_env)
                     # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
                     proc = subprocess.Popen(
                         cmd,
