@@ -101,6 +101,10 @@ class ServiceUnavailableException(ServerBusyException):
     """Raised when target server returns HTTP 503 Service Unavailable."""
 
 
+class TransientServerErrorException(LoadPropertyPageException):
+    """Raised on transient HTTP 500/502/504; retried without aborting all detail workers."""
+
+
 class SiteMaintenanceException(ServerBusyException):
     """Raised when the target website is under scheduled or emergency maintenance."""
 
@@ -2813,8 +2817,8 @@ class ParserBase(metaclass=ABCMeta):
                 f"HTTP Status 503 Service Unavailable: {url}"
             )
         if status in (500, 502, 504):
-            raise ServerBusyException(
-                f"Property page returned HTTP status {status}: {url}"
+            raise TransientServerErrorException(
+                f"Property page returned transient HTTP status {status}: {url}"
             )
         raise LoadPropertyPageException(f"HTTP Status {status}: {url}")
 
@@ -2850,9 +2854,18 @@ class ParserBase(metaclass=ABCMeta):
                 )
                 self.consecutive_timeouts = 0
                 return data
-            except (RateLimitedException, ServiceUnavailableException) as retry_exc:
+            except (
+                RateLimitedException,
+                ServiceUnavailableException,
+                TransientServerErrorException,
+            ) as retry_exc:
                 backoff = min(30, 2 ** (attempt + 1))
-                status_label = "429" if isinstance(retry_exc, RateLimitedException) else "503"
+                if isinstance(retry_exc, RateLimitedException):
+                    status_label = "429"
+                elif isinstance(retry_exc, ServiceUnavailableException):
+                    status_label = "503"
+                else:
+                    status_label = "5xx"
                 if attempt == max_timeouts - 1:
                     logging.exception(
                         f"HTTP {status_label} did not recover after {max_timeouts} attempts on {url}: {retry_exc}"
