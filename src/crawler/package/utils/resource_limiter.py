@@ -74,6 +74,35 @@ def _read_sysconf_mb() -> int | None:
     return None
 
 
+def _read_windows_mem_mb() -> int | None:
+    """Read available physical memory in MB on Windows via GlobalMemoryStatusEx."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+
+        class _MemoryStatusEx(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        status = _MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(_MemoryStatusEx)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return int(status.ullAvailPhys / (1024 * 1024))
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"Failed reading Windows memory status: {e}")
+    return None
+
+
 def detect_available_memory_mb() -> int | None:
     """
     Detect available memory in MB for the current container / host environment.
@@ -89,11 +118,33 @@ def detect_available_memory_mb() -> int | None:
         candidates.append(proc_mb)
 
     if not candidates:
+        win_mb = _read_windows_mem_mb()
+        if win_mb is not None:
+            candidates.append(win_mb)
+
+    if not candidates:
         sysconf_mb = _read_sysconf_mb()
         if sysconf_mb is not None:
             candidates.append(sysconf_mb)
 
     return min(candidates) if candidates else None
+
+
+LOW_MEMORY_WORKER_CAP_THRESHOLD_MB = 8192
+LOW_MEMORY_DETAIL_CONCURRENCY_DEFAULT = "2"
+
+
+def apply_memory_safe_worker_env(
+    env: dict[str, str],
+    avail_mb: int | None = None,
+) -> dict[str, str]:
+    """Apply Kenbiya-style detail/worker concurrency caps on <=8GB local hosts when unset."""
+    effective_mb = detect_available_memory_mb() if avail_mb is None else avail_mb
+    if effective_mb is None or effective_mb > LOW_MEMORY_WORKER_CAP_THRESHOLD_MB:
+        return env
+    env.setdefault("LOCAL_DETAIL_CONCURRENCY", LOW_MEMORY_DETAIL_CONCURRENCY_DEFAULT)
+    env.setdefault("LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY", LOW_MEMORY_DETAIL_CONCURRENCY_DEFAULT)
+    return env
 
 
 def _resolve_concurrency_env() -> tuple[int | None, int | None]:
