@@ -276,22 +276,88 @@ def _execute_with_db_reconnect(connection: Any, fn: Any) -> Any:
             raise
 
 
-def _query_existing_records_sync(model_class: Any, urls: list[str]) -> dict[str, dict[str, Any]]:
-    from django.db import models as dj_models, connection
+_SWITCH_TARGET_MODELS_CACHE: dict[type, list[Any]] = {}
+
+
+def _get_switch_target_models(model_class: Any) -> list[Any]:
+    """Return same-company sibling property models that PropertyTypeSwitch may route records into.
+
+    Works comprehensively across all companies registered in SiteRegistry (e.g., kenbiya,
+    homes, athome, etc.) so properties saved to a switched table still hit the differential
+    cache and have their updateDateTime refreshed on their actual table.
+    """
+    from django.apps import apps
+    from django.db import models as dj_models
+    from package.site_registry import SiteRegistry
+
+    if not (isinstance(model_class, type) and issubclass(model_class, dj_models.Model)):
+        return []
+    cached = _SWITCH_TARGET_MODELS_CACHE.get(model_class)
+    if cached is not None:
+        return cached
+
+    company = SiteRegistry.detect_company_from_model(model_class)
+    if not company or company == "unknown":
+        _SWITCH_TARGET_MODELS_CACHE[model_class] = []
+        return []
+
+    siblings: list[Any] = []
+    for candidate in apps.get_models():
+        if candidate is model_class:
+            continue
+        if SiteRegistry.detect_company_from_model(candidate) != company:
+            continue
+        if all(hasattr(candidate, f) for f in ("pageUrl", "price", "updateDateTime", "inputDateTime")):
+            siblings.append(candidate)
+
+    _SWITCH_TARGET_MODELS_CACHE[model_class] = siblings
+    return siblings
+
+
+def _populate_existing_records_map(
+    target_model: Any,
+    target_urls: list[str],
+    res_map: dict[str, dict[str, Any]],
+) -> None:
     from package.utils.url_matcher import UrlMatcher
 
+    qs = target_model.objects.filter(pageUrl__in=target_urls).values(
+        "pageUrl", "price", "updateDateTime", "inputDateTime"
+    )
+    for row in qs:
+        row_dict = dict(row)
+        row_dict["_model_class"] = target_model
+        p_url = row_dict["pageUrl"]
+        res_map.setdefault(p_url, row_dict)
+        norm_key = UrlMatcher.normalize(p_url).rstrip("/")
+        if norm_key:
+            res_map.setdefault(norm_key, row_dict)
+
+
+def _find_missing_urls(urls: list[str], res_map: dict[str, dict[str, Any]]) -> list[str]:
+    from package.utils.url_matcher import UrlMatcher
+
+    return [
+        u for u in urls
+        if u not in res_map and UrlMatcher.normalize(u).rstrip("/") not in res_map
+    ]
+
+
+def _query_existing_records_sync(model_class: Any, urls: list[str]) -> dict[str, dict[str, Any]]:
+    from django.db import models as dj_models, connection
+
     def _execute_query():
-        qs = model_class.objects.filter(pageUrl__in=urls).values(
-            "pageUrl", "price", "updateDateTime", "inputDateTime"
-        )
         res_map: dict[str, dict[str, Any]] = {}
-        for row in qs:
-            row_dict = dict(row)
-            p_url = row_dict["pageUrl"]
-            res_map[p_url] = row_dict
-            norm_key = UrlMatcher.normalize(p_url).rstrip("/")
-            if norm_key and norm_key not in res_map:
-                res_map[norm_key] = row_dict
+        _populate_existing_records_map(model_class, urls, res_map)
+
+        switch_targets = _get_switch_target_models(model_class)
+        if switch_targets:
+            missing_urls = _find_missing_urls(urls, res_map)
+            for alt_model in switch_targets:
+                if not missing_urls:
+                    break
+                _populate_existing_records_map(alt_model, missing_urls, res_map)
+                missing_urls = _find_missing_urls(missing_urls, res_map)
 
         if res_map and isinstance(model_class, type) and issubclass(model_class, dj_models.Model):
             _enrich_records_with_evaluations(res_map, urls)
@@ -365,7 +431,13 @@ async def _process_differential_chunk(
     chunk_to_fetch, chunk_to_skip = _partition_chunk_items(chunk_items, existing_map, now, ttl_days)
     if chunk_to_skip:
         record_thread_activity("differential_batch_update", current_url=chunk_to_skip[0])
-        await _batch_update_cached(model_class, chunk_to_skip, now)
+        skips_by_model: dict[Any, list[str]] = {}
+        for skip_url in chunk_to_skip:
+            rec = existing_map.get(skip_url)
+            target_model = rec.get("_model_class", model_class) if rec else model_class
+            skips_by_model.setdefault(target_model, []).append(skip_url)
+        for target_model, target_urls in skips_by_model.items():
+            await _batch_update_cached(target_model, target_urls, now)
         try:
             from package.utils.job_metrics import record_item_skipped
             record_item_skipped(len(chunk_to_skip))
