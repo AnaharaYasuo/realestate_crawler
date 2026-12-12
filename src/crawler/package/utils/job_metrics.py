@@ -133,7 +133,9 @@ def export_job_metrics(
     cur_detail, cur_skip = get_current_metrics()
     final_detail = cur_detail if detail_cnt is None else detail_cnt
     final_skip = cur_skip if skipped_cnt is None else skipped_cnt
-    final_empty = is_empty_result if is_empty_result is not None else is_empty_result_marked()
+    total_cnt = final_detail + final_skip
+    raw_empty = is_empty_result if is_empty_result is not None else is_empty_result_marked()
+    final_empty = bool(raw_empty) and (total_cnt == 0)
 
     metrics_path = get_metrics_file_path(company, property_type, run_date)
     data: dict[str, Any] = {
@@ -141,8 +143,8 @@ def export_job_metrics(
         "property_type": property_type.lower(),
         "detail_cnt": final_detail,
         "skipped_cnt": final_skip,
-        "total_cnt": final_detail + final_skip,
-        "is_empty_result": bool(final_empty),
+        "total_cnt": total_cnt,
+        "is_empty_result": final_empty,
         "timestamp": datetime.datetime.now(datetime.UTC).isoformat(),
     }
     if field_fill_rates is not None:
