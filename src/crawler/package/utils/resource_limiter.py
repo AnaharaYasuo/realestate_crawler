@@ -184,6 +184,34 @@ def compute_allocated_detail_concurrency(
     return max(1, min(effective_cap, global_limit // jobs))
 
 
+def _parse_positive_int(raw: str | None) -> int | None:
+    """Parse a strictly positive integer string, or return None."""
+    if not raw:
+        return None
+    stripped = raw.strip()
+    if stripped.isdigit() and int(stripped) > 0:
+        return int(stripped)
+    return None
+
+
+def _resolve_global_detail_limit(
+    env: dict[str, str],
+    effective_mb: int | None,
+) -> int | None:
+    """Resolve dynamic or capped global detail concurrency limit from env."""
+    raw_global = (
+        env.get("LOCAL_GLOBAL_DETAIL_CONCURRENCY_LIMIT")
+        or os.getenv("LOCAL_GLOBAL_DETAIL_CONCURRENCY_LIMIT")
+        or ""
+    ).strip().lower()
+    if raw_global == "auto":
+        return compute_dynamic_global_detail_limit(avail_mb=effective_mb)
+    cap = _parse_positive_int(raw_global)
+    if cap is not None:
+        return compute_dynamic_global_detail_limit(avail_mb=effective_mb, max_cap=cap)
+    return None
+
+
 def apply_memory_safe_worker_env(
     env: dict[str, str],
     avail_mb: int | None = None,
@@ -196,43 +224,28 @@ def apply_memory_safe_worker_env(
         env.setdefault("LOCAL_DETAIL_CONCURRENCY", LOW_MEMORY_DETAIL_CONCURRENCY_DEFAULT)
         env.setdefault("LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY", LOW_MEMORY_DETAIL_CONCURRENCY_DEFAULT)
 
-    raw_global = (env.get("LOCAL_GLOBAL_DETAIL_CONCURRENCY_LIMIT") or os.getenv("LOCAL_GLOBAL_DETAIL_CONCURRENCY_LIMIT") or "").strip().lower()
-    if raw_global == "auto":
-        global_limit = compute_dynamic_global_detail_limit(avail_mb=effective_mb)
-    elif raw_global.isdigit() and int(raw_global) > 0:
-        global_limit = compute_dynamic_global_detail_limit(avail_mb=effective_mb, max_cap=int(raw_global))
-    else:
-        global_limit = None
-
+    global_limit = _resolve_global_detail_limit(env, effective_mb)
     if global_limit is None and not is_playwright:
         return env
 
     if global_limit is not None:
         env["EFFECTIVE_GLOBAL_DETAIL_CONCURRENCY_LIMIT"] = str(global_limit)
 
-    raw_detail = env.get("LOCAL_DETAIL_CONCURRENCY") or LOW_MEMORY_DETAIL_CONCURRENCY_DEFAULT
-    raw_worker = env.get("LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY") or raw_detail
-    raw_pw_cap = env.get("ATHOME_DETAIL_CONCURRENCY") or os.getenv("ATHOME_DETAIL_CONCURRENCY") or str(DEFAULT_ATHOME_DETAIL_CONCURRENCY)
-    pw_cap = int(raw_pw_cap) if raw_pw_cap.isdigit() and int(raw_pw_cap) > 0 else DEFAULT_ATHOME_DETAIL_CONCURRENCY
-
-    if raw_detail.isdigit():
-        allocated_detail = compute_allocated_detail_concurrency(
-            per_company_cap=int(raw_detail),
-            global_limit=global_limit,
-            active_jobs=active_jobs,
-            is_playwright=is_playwright,
-            playwright_cap=pw_cap,
-        )
-        env["LOCAL_DETAIL_CONCURRENCY"] = str(allocated_detail)
-    if raw_worker.isdigit():
-        allocated_worker = compute_allocated_detail_concurrency(
-            per_company_cap=int(raw_worker),
-            global_limit=global_limit,
-            active_jobs=active_jobs,
-            is_playwright=is_playwright,
-            playwright_cap=pw_cap,
-        )
-        env["LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY"] = str(allocated_worker)
+    pw_cap = (
+        _parse_positive_int(env.get("ATHOME_DETAIL_CONCURRENCY") or os.getenv("ATHOME_DETAIL_CONCURRENCY"))
+        or DEFAULT_ATHOME_DETAIL_CONCURRENCY
+    )
+    for key in ("LOCAL_DETAIL_CONCURRENCY", "LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY"):
+        per_cap = _parse_positive_int(env.get(key))
+        if per_cap is not None:
+            allocated = compute_allocated_detail_concurrency(
+                per_company_cap=per_cap,
+                global_limit=global_limit,
+                active_jobs=active_jobs,
+                is_playwright=is_playwright,
+                playwright_cap=pw_cap,
+            )
+            env[key] = str(allocated)
     return env
 
 
@@ -250,14 +263,17 @@ def _resolve_concurrency_env() -> tuple[int | None, int | None]:
     return p, pw
 
 
-def _determine_memory_tier_defaults(
-    avail_mb: int | None,
-    default_p: int,
-    default_pw: int,
-) -> tuple[int, int, str]:
-    """Determine safe default concurrency: throttle per-company detail first, company count second."""
-    if avail_mb is None:
-        return default_p, default_pw, "Undetermined"
+def _is_auto_company_parallel() -> bool:
+    """Return True when LOCAL_CRAWLER_PARALLEL/CRAWLER_PARALLEL is explicitly set to 'auto'."""
+    if is_cloud_environment():
+        raw_p = os.getenv("CLOUD_CRAWLER_PARALLEL") or os.getenv("CRAWLER_PARALLEL") or ""
+    else:
+        raw_p = os.getenv("LOCAL_CRAWLER_PARALLEL") or os.getenv("CRAWLER_PARALLEL") or ""
+    return raw_p.strip().lower() == "auto"
+
+
+def _determine_auto_company_tier(avail_mb: int, default_p: int, default_pw: int) -> tuple[int, int, str]:
+    """Detail-first dynamic company tiers when LOCAL_CRAWLER_PARALLEL=auto."""
     cpu_cap = max(3, os.cpu_count() or 4)
     if avail_mb < 512:
         return 0, 0, "CriticalMemory (<512MB)"
@@ -268,6 +284,25 @@ def _determine_memory_tier_defaults(
     if avail_mb <= 8192:
         return min(6, cpu_cap), 1, "StandardMemory (2-8GB)"
     return min(max(default_p, 8), cpu_cap), min(default_pw, 2), "HighMemory (>8GB)"
+
+
+def _determine_memory_tier_defaults(
+    avail_mb: int | None,
+    default_p: int,
+    default_pw: int,
+) -> tuple[int, int, str]:
+    """Determine safe default concurrency and tier name based on available memory."""
+    if avail_mb is None:
+        return default_p, default_pw, "Undetermined"
+    if _is_auto_company_parallel():
+        return _determine_auto_company_tier(avail_mb, default_p, default_pw)
+    if avail_mb < 512:
+        return 0, 0, "CriticalMemory (<512MB)"
+    if avail_mb <= 4096:
+        return 3, 1, "LowMemory (<=4GB)"
+    if avail_mb <= 8192:
+        return 5, 2, "MediumMemory (<=8GB)"
+    return default_p, default_pw, "HighMemory (>8GB)"
 
 
 def get_resource_aware_concurrency(
