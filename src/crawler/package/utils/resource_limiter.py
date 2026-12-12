@@ -132,18 +132,107 @@ def detect_available_memory_mb() -> int | None:
 
 LOW_MEMORY_WORKER_CAP_THRESHOLD_MB = 8192
 LOW_MEMORY_DETAIL_CONCURRENCY_DEFAULT = "2"
+DEFAULT_GLOBAL_DETAIL_CONCURRENCY_LIMIT = 12
+DEFAULT_ATHOME_DETAIL_CONCURRENCY = 2
+
+
+def compute_dynamic_global_detail_limit(
+    avail_mb: int | None = None,
+    cpu_count: int | None = None,
+    max_cap: int | None = None,
+) -> int:
+    """Compute cross-company global detail concurrency limit from host CPU and live free RAM."""
+    effective_mb = detect_available_memory_mb() if avail_mb is None else avail_mb
+    cpus = max(1, (os.cpu_count() or 4) if cpu_count is None else cpu_count)
+
+    if effective_mb is None:
+        mem_budget = DEFAULT_GLOBAL_DETAIL_CONCURRENCY_LIMIT
+    elif effective_mb < 1024:
+        mem_budget = 4
+    elif effective_mb < 2048:
+        mem_budget = 6
+    elif effective_mb < 3072:
+        mem_budget = 10
+    elif effective_mb < 4096:
+        mem_budget = 12
+    elif effective_mb < 6144:
+        mem_budget = 16
+    else:
+        mem_budget = 20
+
+    cpu_cap = max(4, cpus * 2)
+    dynamic_limit = min(mem_budget, cpu_cap)
+    if max_cap is not None and max_cap > 0:
+        return max(1, min(dynamic_limit, max_cap))
+    return max(1, dynamic_limit)
+
+
+def compute_allocated_detail_concurrency(
+    per_company_cap: int,
+    global_limit: int | None,
+    active_jobs: int = 1,
+    is_playwright: bool = False,
+    playwright_cap: int = DEFAULT_ATHOME_DETAIL_CONCURRENCY,
+) -> int:
+    """Compute per-process detail concurrency bounded by per-company cap and global budget."""
+    effective_cap = max(1, per_company_cap)
+    if is_playwright:
+        effective_cap = min(effective_cap, max(1, playwright_cap))
+    if global_limit is None or global_limit <= 0:
+        return effective_cap
+    jobs = max(1, active_jobs)
+    return max(1, min(effective_cap, global_limit // jobs))
 
 
 def apply_memory_safe_worker_env(
     env: dict[str, str],
     avail_mb: int | None = None,
+    active_jobs: int = 1,
+    is_playwright: bool = False,
 ) -> dict[str, str]:
-    """Apply Kenbiya-style detail/worker concurrency caps on <=8GB local hosts when unset."""
+    """Apply per-company and dynamic global-budget detail/worker concurrency caps to child_env."""
     effective_mb = detect_available_memory_mb() if avail_mb is None else avail_mb
-    if effective_mb is None or effective_mb > LOW_MEMORY_WORKER_CAP_THRESHOLD_MB:
+    if effective_mb is not None and effective_mb <= LOW_MEMORY_WORKER_CAP_THRESHOLD_MB:
+        env.setdefault("LOCAL_DETAIL_CONCURRENCY", LOW_MEMORY_DETAIL_CONCURRENCY_DEFAULT)
+        env.setdefault("LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY", LOW_MEMORY_DETAIL_CONCURRENCY_DEFAULT)
+
+    raw_global = (env.get("LOCAL_GLOBAL_DETAIL_CONCURRENCY_LIMIT") or os.getenv("LOCAL_GLOBAL_DETAIL_CONCURRENCY_LIMIT") or "").strip().lower()
+    if raw_global == "auto":
+        global_limit = compute_dynamic_global_detail_limit(avail_mb=effective_mb)
+    elif raw_global.isdigit() and int(raw_global) > 0:
+        global_limit = compute_dynamic_global_detail_limit(avail_mb=effective_mb, max_cap=int(raw_global))
+    else:
+        global_limit = None
+
+    if global_limit is None and not is_playwright:
         return env
-    env.setdefault("LOCAL_DETAIL_CONCURRENCY", LOW_MEMORY_DETAIL_CONCURRENCY_DEFAULT)
-    env.setdefault("LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY", LOW_MEMORY_DETAIL_CONCURRENCY_DEFAULT)
+
+    if global_limit is not None:
+        env["EFFECTIVE_GLOBAL_DETAIL_CONCURRENCY_LIMIT"] = str(global_limit)
+
+    raw_detail = env.get("LOCAL_DETAIL_CONCURRENCY") or LOW_MEMORY_DETAIL_CONCURRENCY_DEFAULT
+    raw_worker = env.get("LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY") or raw_detail
+    raw_pw_cap = env.get("ATHOME_DETAIL_CONCURRENCY") or os.getenv("ATHOME_DETAIL_CONCURRENCY") or str(DEFAULT_ATHOME_DETAIL_CONCURRENCY)
+    pw_cap = int(raw_pw_cap) if raw_pw_cap.isdigit() and int(raw_pw_cap) > 0 else DEFAULT_ATHOME_DETAIL_CONCURRENCY
+
+    if raw_detail.isdigit():
+        allocated_detail = compute_allocated_detail_concurrency(
+            per_company_cap=int(raw_detail),
+            global_limit=global_limit,
+            active_jobs=active_jobs,
+            is_playwright=is_playwright,
+            playwright_cap=pw_cap,
+        )
+        env["LOCAL_DETAIL_CONCURRENCY"] = str(allocated_detail)
+    if raw_worker.isdigit():
+        allocated_worker = compute_allocated_detail_concurrency(
+            per_company_cap=int(raw_worker),
+            global_limit=global_limit,
+            active_jobs=active_jobs,
+            is_playwright=is_playwright,
+            playwright_cap=pw_cap,
+        )
+        env["LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY"] = str(allocated_worker)
     return env
 
 
@@ -156,8 +245,8 @@ def _resolve_concurrency_env() -> tuple[int | None, int | None]:
         raw_p = os.getenv("LOCAL_CRAWLER_PARALLEL") or os.getenv("CRAWLER_PARALLEL")
         raw_pw = os.getenv("LOCAL_CRAWLER_PLAYWRIGHT_PARALLEL") or os.getenv("CRAWLER_PLAYWRIGHT_PARALLEL")
 
-    p = int(raw_p) if (raw_p and raw_p.isdigit() and int(raw_p) > 0) else None
-    pw = int(raw_pw) if (raw_pw and raw_pw.isdigit() and int(raw_pw) >= 0) else None
+    p = int(raw_p) if (raw_p and raw_p.strip().lower() != "auto" and raw_p.isdigit() and int(raw_p) > 0) else None
+    pw = int(raw_pw) if (raw_pw and raw_pw.strip().lower() != "auto" and raw_pw.isdigit() and int(raw_pw) >= 0) else None
     return p, pw
 
 
@@ -166,16 +255,19 @@ def _determine_memory_tier_defaults(
     default_p: int,
     default_pw: int,
 ) -> tuple[int, int, str]:
-    """Determine safe default concurrency and tier name based on available memory."""
+    """Determine safe default concurrency: throttle per-company detail first, company count second."""
     if avail_mb is None:
         return default_p, default_pw, "Undetermined"
+    cpu_cap = max(3, os.cpu_count() or 4)
     if avail_mb < 512:
         return 0, 0, "CriticalMemory (<512MB)"
-    if avail_mb <= 4096:
-        return 3, 1, "LowMemory (<=4GB)"
+    if avail_mb < 1024:
+        return min(2, cpu_cap), 1, "SevereMemory (<1GB)"
+    if avail_mb <= 2048:
+        return min(4, cpu_cap), 1, "TightMemory (<=2GB)"
     if avail_mb <= 8192:
-        return 5, 2, "MediumMemory (<=8GB)"
-    return default_p, default_pw, "HighMemory (>8GB)"
+        return min(6, cpu_cap), 1, "StandardMemory (2-8GB)"
+    return min(max(default_p, 8), cpu_cap), min(default_pw, 2), "HighMemory (>8GB)"
 
 
 def get_resource_aware_concurrency(
