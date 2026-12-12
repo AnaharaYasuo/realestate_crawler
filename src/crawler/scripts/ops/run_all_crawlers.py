@@ -1121,7 +1121,21 @@ def main():
                             if existing_pythonpath
                             else _crawler_dir
                         )
-                    apply_memory_safe_worker_env(child_env)
+                    apply_memory_safe_worker_env(
+                        child_env,
+                        active_jobs=len(active_processes) + 1,
+                        is_playwright=(company in PLAYWRIGHT_COMPANIES),
+                    )
+                    logger.info(
+                        "[DetailBudget] %s-%s active_jobs=%d detail=%s worker=%s global_limit=%s (config=%s)",
+                        company,
+                        ptype,
+                        len(active_processes) + 1,
+                        child_env.get("LOCAL_DETAIL_CONCURRENCY"),
+                        child_env.get("LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY"),
+                        child_env.get("EFFECTIVE_GLOBAL_DETAIL_CONCURRENCY_LIMIT"),
+                        child_env.get("LOCAL_GLOBAL_DETAIL_CONCURRENCY_LIMIT"),
+                    )
                     # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
                     proc = subprocess.Popen(
                         cmd,
