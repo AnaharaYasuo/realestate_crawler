@@ -5,6 +5,8 @@ from typing import Any
 
 from package.utils.property_type_detector import PropertyTypeDetector
 
+MISAWA_PARSER_MODULE = "package.parser.misawaParser"
+MISAWA_MODEL_MODULE = "package.models.misawa"
 KENBIYA_PARSER_MODULE = "package.parser.kenbiyaParser"
 KENBIYA_MODEL_MODULE = "package.models.kenbiya"
 REARIE_PARSER_MODULE = "package.parser.rearieParser"
@@ -354,18 +356,18 @@ class UrlRouter:
             "pattern": re.compile(r"realestate\.misawa\.co\.jp/[^?]*\?[^#]*bukken_type(?:%5B%5D)?=9"),
             "site": "misawa",
             "property_type": "mansion",
-            "parser_module": "package.parser.misawaParser",
+            "parser_module": MISAWA_PARSER_MODULE,
             "parser_cls": "MisawaMansionParser",
-            "model_module": "package.models.misawa",
+            "model_module": MISAWA_MODEL_MODULE,
             "model_cls": "MisawaMansion",
         },
         {
             "pattern": re.compile(r"realestate\.misawa\.co\.jp/[^?]*\?[^#]*bukken_type(?:%5B%5D)?=10"),
             "site": "misawa",
             "property_type": "kodate",
-            "parser_module": "package.parser.misawaParser",
+            "parser_module": MISAWA_PARSER_MODULE,
             "parser_cls": "MisawaKodateParser",
-            "model_module": "package.models.misawa",
+            "model_module": MISAWA_MODEL_MODULE,
             "model_cls": "MisawaKodate",
         },
         *[
@@ -373,9 +375,9 @@ class UrlRouter:
                 "pattern": re.compile(r"realestate\.misawa\.co\.jp/search/sale/detail/"),
                 "site": "misawa",
                 "property_type": ptype,
-                "parser_module": "package.parser.misawaParser",
+                "parser_module": MISAWA_PARSER_MODULE,
                 "parser_cls": parser_cls,
-                "model_module": "package.models.misawa",
+                "model_module": MISAWA_MODEL_MODULE,
                 "model_cls": model_cls,
                 "requires_property_type": True,
             }
