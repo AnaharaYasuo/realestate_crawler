@@ -1,4 +1,5 @@
 import asyncio
+import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -28,6 +29,32 @@ def test_rearie_api_html_404_raises_listing_ended():
                 await tochi_parser.parsePropertyDetailPage(
                     session=object(),
                     url="https://homes.panasonic.com/rearie/buy/property/land/detail.html?id=32442",
+                )
+
+    asyncio.run(_run())
+
+
+def test_rearie_api_empty_data_and_non_html_invalid_json():
+    async def _run():
+        kodate_parser = RearieKodateParser()
+        with patch(
+            "package.parser.rearieParser.async_fetch_html_or_data",
+            new=AsyncMock(return_value=b'{"data": {}}'),
+        ):
+            with pytest.raises(ListingEndedException):
+                await kodate_parser.parsePropertyDetailPage(
+                    session=object(),
+                    url="https://homes.panasonic.com/rearie/buy/property/house/detail.html?id=33128",
+                )
+
+        with patch(
+            "package.parser.rearieParser.async_fetch_html_or_data",
+            new=AsyncMock(return_value=b"not-json-plain-text"),
+        ):
+            with pytest.raises(json.JSONDecodeError):
+                await kodate_parser.parsePropertyDetailPage(
+                    session=object(),
+                    url="https://homes.panasonic.com/rearie/buy/property/house/detail.html?id=33128",
                 )
 
     asyncio.run(_run())
