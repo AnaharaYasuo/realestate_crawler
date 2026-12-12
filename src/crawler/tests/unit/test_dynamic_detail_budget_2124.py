@@ -19,7 +19,8 @@ def test_compute_dynamic_global_detail_limit_tiers():
     assert compute_dynamic_global_detail_limit(avail_mb=8000, cpu_count=8) == 16
     assert compute_dynamic_global_detail_limit(avail_mb=8000, cpu_count=16) == 20
     assert compute_dynamic_global_detail_limit(avail_mb=5000, cpu_count=8, max_cap=10) == 10
-    assert compute_dynamic_global_detail_limit(avail_mb=None, cpu_count=8) == 12
+    with patch("package.utils.resource_limiter.detect_available_memory_mb", return_value=None):
+        assert compute_dynamic_global_detail_limit(avail_mb=None, cpu_count=8) == 12
 
 
 def test_compute_allocated_detail_concurrency():
