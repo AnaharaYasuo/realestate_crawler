@@ -48,6 +48,7 @@ _ATHOME_PLAYWRIGHT_ARGS = [
     '--no-sandbox',
     '--disable-setuid-sandbox',
     '--disable-dev-shm-usage',
+    '--disable-gpu',
     '--disable-infobars',
     '--window-position=0,0',
     '--ignore-certificate-errors',
@@ -670,7 +671,8 @@ class AthomeParser(ParserBase):
         if not branch_list:
             return
         visited_l_urls: set = set()
-        sem = asyncio.Semaphore(6)
+        list_concurrency = max(1, int(os.getenv("ATHOME_LIST_CONCURRENCY", "2")))
+        sem = asyncio.Semaphore(list_concurrency)
         item_queue: asyncio.Queue = asyncio.Queue()
         tasks = [
             asyncio.create_task(

@@ -226,26 +226,7 @@ class DbLivenessMonitor:
         if self._last_checked_at is None or now - self._last_checked_at >= self.interval_sec:
             self._last_checked_at = now
             self._probe()
-            if self.consecutive_failures >= self.max_failures:
-                self._try_local_proxysql_recovery()
         return self.consecutive_failures >= self.max_failures
-
-    def _try_local_proxysql_recovery(self) -> None:
-        """Attempt ProxySQL VM/IAP tunnel auto-recovery for local 127.0.0.1:6033 before Fast-Fail."""
-        if self.host not in ("127.0.0.1", "localhost") or self.port != 6033:
-            return
-        try:
-            from package.api.kenbiya import _ensure_proxysql_tunnel_ready
-
-            logger.warning(
-                "DB/ProxySQL (%s:%s) 疎通喪失のため自動復旧 (_ensure_proxysql_tunnel_ready) を試行します...",
-                self.host,
-                self.port,
-            )
-            _ensure_proxysql_tunnel_ready()
-            self._probe()
-        except Exception as rec_err:
-            logger.warning("DB/ProxySQL 自動復旧に失敗しました: %s", rec_err)
 
     def _probe(self) -> None:
         # IP が未解決の場合はまず再解決を試みる
@@ -1121,7 +1102,21 @@ def main():
                             if existing_pythonpath
                             else _crawler_dir
                         )
-                    apply_memory_safe_worker_env(child_env)
+                    apply_memory_safe_worker_env(
+                        child_env,
+                        active_jobs=len(active_processes) + 1,
+                        is_playwright=(company in PLAYWRIGHT_COMPANIES),
+                    )
+                    logger.info(
+                        "[DetailBudget] %s-%s active_jobs=%d detail=%s worker=%s global_limit=%s (config=%s)",
+                        company,
+                        ptype,
+                        len(active_processes) + 1,
+                        child_env.get("LOCAL_DETAIL_CONCURRENCY"),
+                        child_env.get("LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY"),
+                        child_env.get("EFFECTIVE_GLOBAL_DETAIL_CONCURRENCY_LIMIT"),
+                        child_env.get("LOCAL_GLOBAL_DETAIL_CONCURRENCY_LIMIT"),
+                    )
                     # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
                     proc = subprocess.Popen(
                         cmd,
