@@ -377,6 +377,7 @@ class UrlRouter:
                 "parser_cls": parser_cls,
                 "model_module": "package.models.misawa",
                 "model_cls": model_cls,
+                "requires_property_type": True,
             }
             for ptype, parser_cls, model_cls in (
                 ("mansion", "MisawaMansionParser", "MisawaMansion"),
@@ -1179,7 +1180,9 @@ class UrlRouter:
                 return best
 
         # 4. 種別指定なし、または該当なしの場合は先頭の一致ルートを返却
-        return matched_routes[0]
+        #    (requires_property_type=True の共有詳細URLは誤ルーティング防止のためフォールバックしない)
+        fallback_routes = [r for r in matched_routes if not r.get("requires_property_type")]
+        return fallback_routes[0] if fallback_routes else None
 
     @classmethod
     def create_parser(
