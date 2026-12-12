@@ -4,7 +4,12 @@ import re
 from typing import Optional
 
 import aiohttp
-from playwright.async_api import async_playwright
+
+
+def async_playwright():
+    from playwright.async_api import async_playwright as _impl
+    return _impl()
+
 
 logger = logging.getLogger(__name__)
 

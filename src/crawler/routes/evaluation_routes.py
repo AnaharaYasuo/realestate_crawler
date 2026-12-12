@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 
 os.environ["DJANGO_ALLOW_ASYNC_UNSAFE"] = "true"
@@ -5,18 +7,39 @@ import asyncio
 import importlib
 import logging
 import urllib.parse
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 from django.db import connections, reset_queries
 from flask import Blueprint, jsonify, request
-from package.ml.dcf_valuation import DCFValuationResult, evaluate_dcf_and_yields
-from package.ml.predict import (
-    _serialize_property,
-    predict_both_stages,
-    predict_first_stage_local,
-    predict_second_stage_local,
-)
+
+if TYPE_CHECKING:
+    from package.ml.dcf_valuation import DCFValuationResult
+
+
+def evaluate_dcf_and_yields(*args: Any, **kwargs: Any):
+    from package.ml.dcf_valuation import evaluate_dcf_and_yields as _impl
+    return _impl(*args, **kwargs)
+
+
+def _serialize_property(*args: Any, **kwargs: Any):
+    from package.ml.predict import _serialize_property as _impl
+    return _impl(*args, **kwargs)
+
+
+def predict_both_stages(*args: Any, **kwargs: Any):
+    from package.ml.predict import predict_both_stages as _impl
+    return _impl(*args, **kwargs)
+
+
+def predict_first_stage_local(*args: Any, **kwargs: Any):
+    from package.ml.predict import predict_first_stage_local as _impl
+    return _impl(*args, **kwargs)
+
+
+def predict_second_stage_local(*args: Any, **kwargs: Any):
+    from package.ml.predict import predict_second_stage_local as _impl
+    return _impl(*args, **kwargs)
 from package.models.candidate import CandidatePropertyUrl
 from package.models.evaluation import PropertyEvaluation
 from package.parser.baseParser import (
