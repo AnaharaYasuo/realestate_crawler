@@ -382,7 +382,6 @@ class UrlRouter:
                 ("mansion", "MisawaMansionParser", "MisawaMansion"),
                 ("kodate", "MisawaKodateParser", "MisawaKodate"),
                 ("tochi", "MisawaTochiParser", "MisawaTochi"),
-                ("investment", "MisawaInvestmentParser", "MisawaInvestment"),
                 ("invest_kodate", "MisawaInvestmentKodateParser", "MisawaInvestmentKodate"),
                 ("invest_apartment", "MisawaInvestmentApartmentParser", "MisawaInvestmentApartment"),
             )

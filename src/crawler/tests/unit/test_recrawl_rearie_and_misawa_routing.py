@@ -66,7 +66,6 @@ def test_rearie_api_empty_data_and_non_html_invalid_json():
         ("mansion", "MisawaMansionParser"),
         ("kodate", "MisawaKodateParser"),
         ("tochi", "MisawaTochiParser"),
-        ("investment", "MisawaInvestmentParser"),
         ("invest_kodate", "MisawaInvestmentKodateParser"),
         ("invest_apartment", "MisawaInvestmentApartmentParser"),
     ],
