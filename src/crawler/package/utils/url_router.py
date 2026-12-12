@@ -5,6 +5,8 @@ from typing import Any
 
 from package.utils.property_type_detector import PropertyTypeDetector
 
+MISAWA_PARSER_MODULE = "package.parser.misawaParser"
+MISAWA_MODEL_MODULE = "package.models.misawa"
 KENBIYA_PARSER_MODULE = "package.parser.kenbiyaParser"
 KENBIYA_MODEL_MODULE = "package.models.kenbiya"
 REARIE_PARSER_MODULE = "package.parser.rearieParser"
@@ -354,20 +356,39 @@ class UrlRouter:
             "pattern": re.compile(r"realestate\.misawa\.co\.jp/[^?]*\?[^#]*bukken_type(?:%5B%5D)?=9"),
             "site": "misawa",
             "property_type": "mansion",
-            "parser_module": "package.parser.misawaParser",
+            "parser_module": MISAWA_PARSER_MODULE,
             "parser_cls": "MisawaMansionParser",
-            "model_module": "package.models.misawa",
+            "model_module": MISAWA_MODEL_MODULE,
             "model_cls": "MisawaMansion",
         },
         {
             "pattern": re.compile(r"realestate\.misawa\.co\.jp/[^?]*\?[^#]*bukken_type(?:%5B%5D)?=10"),
             "site": "misawa",
             "property_type": "kodate",
-            "parser_module": "package.parser.misawaParser",
+            "parser_module": MISAWA_PARSER_MODULE,
             "parser_cls": "MisawaKodateParser",
-            "model_module": "package.models.misawa",
+            "model_module": MISAWA_MODEL_MODULE,
             "model_cls": "MisawaKodate",
         },
+        *[
+            {
+                "pattern": re.compile(r"realestate\.misawa\.co\.jp/search/sale/detail/"),
+                "site": "misawa",
+                "property_type": ptype,
+                "parser_module": MISAWA_PARSER_MODULE,
+                "parser_cls": parser_cls,
+                "model_module": MISAWA_MODEL_MODULE,
+                "model_cls": model_cls,
+                "requires_property_type": True,
+            }
+            for ptype, parser_cls, model_cls in (
+                ("mansion", "MisawaMansionParser", "MisawaMansion"),
+                ("kodate", "MisawaKodateParser", "MisawaKodate"),
+                ("tochi", "MisawaTochiParser", "MisawaTochi"),
+                ("invest_kodate", "MisawaInvestmentKodateParser", "MisawaInvestmentKodate"),
+                ("invest_apartment", "MisawaInvestmentApartmentParser", "MisawaInvestmentApartment"),
+            )
+        ],
 
         # 三井住友トラスト (Smtrc)
         {
@@ -1161,7 +1182,9 @@ class UrlRouter:
                 return best
 
         # 4. 種別指定なし、または該当なしの場合は先頭の一致ルートを返却
-        return matched_routes[0]
+        #    (requires_property_type=True の共有詳細URLは誤ルーティング防止のためフォールバックしない)
+        fallback_routes = [r for r in matched_routes if not r.get("requires_property_type")]
+        return fallback_routes[0] if fallback_routes else None
 
     @classmethod
     def create_parser(

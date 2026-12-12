@@ -320,8 +320,19 @@ class RearieParser(ParserBase):
             body = await async_fetch_html_or_data(session, api_url, headers=self.REPROS_HEADERS)
             if not body:
                 raise RuntimeError(f"Failed to fetch Rearie API {api_url}: empty body")
-            res_json = json.loads(body.decode("utf-8"))
+            decoded = body.decode("utf-8", errors="replace").strip()
+            try:
+                res_json = json.loads(decoded)
+            except json.JSONDecodeError as exc:
+                lower_head = decoded[:256].lower()
+                if lower_head.startswith("<!doctype html") or "<html" in lower_head:
+                    raise ListingEndedException(
+                        f"Rearie API returned HTML error page (listing ended/404): {api_url}"
+                    ) from exc
+                raise
             data = res_json.get("data", res_json)
+            if not data or not isinstance(data, dict):
+                raise ListingEndedException(f"Rearie API returned empty data: {api_url}")
             item = self._parsePropertyDetailJson(item, data)
             item = self.clean_parsed_item(item)
             self.validate_required_fields(item)
