@@ -70,3 +70,8 @@
 
 ## Auto-Heal 仕様追記 (2026-12-10 #1797)
 - **PropertyTypeDetector における `/pp5/` 土地カテゴリ判定**: `PropertyTypeDetector._detect_from_url` で `kenbiya.com` の `/pp5/` パスを明示的に `"tochi"` と判定し、タイトルに「隣接戸建2棟」等の戸建語彙が含まれる土地物件であっても、建物・専有面積が未記載であれば最優先で `tochi` に振り分ける（`KenbiyaKodateParser` への混入・建物面積欠損を防止）。
+
+## Auto-Heal 仕様追記 (2026-12-13 #1460, #2039, #2057)
+- **非戸建URLの恒久非公開化 (`permanent=True` / #2039)**: `KenbiyaKodateParser._parsePropertyDetailPage` で `/pp5/`（土地）URLを検知した際は `SkipPropertyException(..., permanent=True)` を送出し、既存DBに残存する誤登録レコードを再クロール時に自動非公開化（Delisting）する。
+- **想定賃料・想定利回りパースの定型文/但し書きノイズ除去 (#2057)**: `KenbiyaParserBase` の `_parseGrossYield` / `_parseAnnualRent` / `_parseMonthlyRent` において、「想定利回り」「想定年収」「想定年間収入」「想定賃料」ラベルをサポートし、`※...` や注記括弧などの但し書き定型文を除去してから数値抽出を行うことで収益還元価値の誤認識を防止する。
+- **新築予定マンション築年数上限の調整 (#1460)**: `PropertyDataValidator._validate_age` の未来年上限を現在年 `+ 5` 年へ引き上げ、大規模再開発タワー等の竣工3〜5年前販売物件（例: 2026年時点で2030年3月完成予定）の誤検知を防止する。

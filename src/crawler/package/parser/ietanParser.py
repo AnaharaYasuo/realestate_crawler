@@ -428,7 +428,7 @@ class IetanMansionParser(IetanBaseParser, MansionParserBase):
         page_url = str(getattr(item, "pageUrl", "") or "")
         if "/kodate/" in page_url or "/land/" in page_url:
             from package.parser.baseParser import SkipPropertyException
-            raise SkipPropertyException(f"IetanMansion: Non-mansion URL skipped: {page_url}")
+            raise SkipPropertyException(f"IetanMansion: Non-mansion URL skipped: {page_url}", permanent=True)
 
         check_ietan_listing_ended(response, page_url)
 
