@@ -52,4 +52,4 @@
 - **物件種別スイッチ回帰防衛**: `IetanMansionParser` へ `/kodate/detail/`（店舗・事務所・住宅付店舗等）が渡された場合、`_maybe_switch_parser` により `IetanKodateParser` へ確実に切り替わることを単体テストで継続保証する。
 
 ## Auto-Heal 仕様追記 (2026-12-13 #1465)
-- **誤登録レコードの恒久非公開化 (`permanent=True`)**: `IetanMansionParser._parsePropertyDetailPage` で `/kodate/` や `/land/` 等の非マンションURLを検知した際は `SkipPropertyException(..., permanent=True)` を送出し、過去に誤登録された既存DBレコードを再クロール時に自動非公開化（Delisting）するとともにサーキットブレーカーの誤発火を防止する。
+- **誤登録レコードの恒久非公開化 (`permanent=True`)**: `IetanMansionParser._reject_non_property_url` および `_parsePropertyDetailPage` で `/kodate/` や `/land/` 等の非マンションURLを検知した際は、HTTP取得・種別スイッチングより前に `SkipPropertyException(..., permanent=True)` を送出し、過去に誤登録された既存DBレコードを再クロール時に確実に自動非公開化（Delisting）するとともにサーキットブレーカーの誤発火を防止する。
