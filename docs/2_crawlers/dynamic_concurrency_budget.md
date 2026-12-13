@@ -12,3 +12,10 @@ On memory-constrained local production hosts (e.g., 4C/8T, 8 GB RAM), running Pl
   - Allocates `max(1, min(effective_cap, global_limit // active_jobs))`, keeping Playwright capped at `ATHOME_DETAIL_CONCURRENCY` (default `2`).
 - `LOCAL_CRAWLER_PARALLEL=auto`:
   - Preserves legacy defaults when unset; when set to `auto`, keeps 6 companies for 2–8 GB, drops to 4 for `<=2 GB`, and 2 for `<1 GB`.
+
+
+## Issue #2144: Runtime Dynamic Parent Parallelism, Playwright Detail Cap=1, and TTL Jitter
+
+- **Runtime Dynamic Parent Parallelism (`run_all_crawlers.py`)**: Before launching each queued job, `run_all_crawlers.py` re-evaluates `get_resource_aware_concurrency()` against live available memory and clamps `effective_parallel` / `effective_playwright_parallel` dynamically.
+- **Playwright Detail Cap (`resource_limiter.py`)**: `DEFAULT_ATHOME_DETAIL_CONCURRENCY` is capped to `1` (down from `2`) to prevent memory spikes on 8GB hosts.
+- **Deterministic TTL Jitter (`differential.py`)**: `_is_ttl_expired()` adds deterministic URL-based jitter (`zlib.crc32(url) % (jitter_days + 1)`, default `jitter_days=7`) so 14-day TTL expirations spread across 14–21 days and avoid thundering-herd refetches.
