@@ -397,7 +397,8 @@ class PropertyDataValidator:
 
     @classmethod
     def _validate_age(cls, item: Any, ptype: str, reasons: list[str]) -> None:
-        max_year = datetime.now(UTC).year + 3
+        # 大規模新築タワーマンション等は竣工3〜5年前から販売開始されるため現在年+5年まで許容 (#1460)
+        max_year = datetime.now(UTC).year + 5
         # 戸建て・古民家（京町家等）は明治初期（1850年以降）を許容、マンション・投資等は1900年以降
         min_year = 1850 if "kodate" in ptype else 1900
         chikunengetsu = getattr(item, "chikunengetsu", None)
