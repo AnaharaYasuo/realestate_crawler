@@ -1075,8 +1075,29 @@ def main():
                 post_slack(f"❌ 【タイムアウト】 {company} - {ptype} (Job {idx}/{len(CRAWL_JOBS)}) | 制限時間 {timeout_sec}秒超過")
                 del active_processes[idx]
         
-        # 2. 新規ジョブの投入 (取扱物件数に応じた階層的並行度 & Playwright/Standard 上限で制御)
-        if job_queue and len(active_processes) < args.parallel:
+        # 2. 新規ジョブの投入 (実行中の空きメモリに応じた動的並列上限 & Playwright/Standard 上限で制御)
+        if job_queue:
+            live_p, live_pw, live_reason = get_resource_aware_concurrency(
+                default_parallel=args.parallel,
+                default_playwright_parallel=args.playwright_parallel,
+            )
+            effective_parallel = min(args.parallel, live_p)
+            effective_playwright_parallel = min(args.playwright_parallel, live_pw)
+            if (effective_parallel, effective_playwright_parallel) != getattr(main, "_last_effective_parallel", None):
+                logger.info(
+                    "🧠 [DynamicParallel] Adjusted parent limits: parallel=%d (cap=%d), playwright_parallel=%d (cap=%d) | %s",
+                    effective_parallel,
+                    args.parallel,
+                    effective_playwright_parallel,
+                    args.playwright_parallel,
+                    live_reason,
+                )
+                main._last_effective_parallel = (effective_parallel, effective_playwright_parallel)
+        else:
+            effective_parallel = args.parallel
+            effective_playwright_parallel = args.playwright_parallel
+
+        if job_queue and len(active_processes) < effective_parallel:
             active_playwright_cnt = sum(1 for proc_tuple in active_processes.values() if proc_tuple[1].lower() in PLAYWRIGHT_COMPANIES)
 
             # 現在実行中の会社別アクティブプロセス数を集計
@@ -1088,7 +1109,7 @@ def main():
             job_select_res = select_next_job(
                 job_queue=job_queue,
                 active_company_counts=active_company_counts,
-                max_playwright_parallel=args.playwright_parallel,
+                max_playwright_parallel=effective_playwright_parallel,
                 current_playwright_count=active_playwright_cnt,
                 playwright_companies=PLAYWRIGHT_COMPANIES,
             )
