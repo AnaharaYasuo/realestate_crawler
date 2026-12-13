@@ -29,7 +29,7 @@ def test_compute_allocated_detail_concurrency():
     assert compute_allocated_detail_concurrency(6, 12, active_jobs=3) == 4
     assert compute_allocated_detail_concurrency(6, 12, active_jobs=4) == 3
     assert compute_allocated_detail_concurrency(6, 12, active_jobs=6) == 2
-    assert compute_allocated_detail_concurrency(6, 12, active_jobs=1, is_playwright=True) == 2
+    assert compute_allocated_detail_concurrency(6, 12, active_jobs=1, is_playwright=True) == 1
     assert compute_allocated_detail_concurrency(6, None, active_jobs=4) == 6
 
 
