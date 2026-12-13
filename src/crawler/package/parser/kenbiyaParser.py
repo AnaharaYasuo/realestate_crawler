@@ -1457,40 +1457,67 @@ class KenbiyaParserBase(ParserBase):
         specs = specs or self._get_specs(response)
         return specs.get("地目", "")
 
+    @staticmethod
+    def _strip_yield_rent_disclaimer(raw: str) -> str:
+        """利回り・想定賃料スペック値から定型文・但し書き（※〜 等）を除去する (#2057)。"""
+        if not raw:
+            return ""
+        cleaned = str(raw)
+        for marker in ("※", "＊", "利回りの詳細を問い合わせる", INFO_GUIDE, INQUIRY_TEXT):
+            if marker in cleaned:
+                cleaned = cleaned.split(marker, 1)[0]
+        disclaimer_keywords = ("想定", "満室", "表面", "現行", "参考", "税込", "税抜", "概算")
+        cleaned = re.sub(
+            r"[（(][^）)]{0,80}[）)]",
+            lambda m: "" if any(kw in m.group(0) for kw in disclaimer_keywords) else m.group(0),
+            cleaned,
+        )
+        return cleaned.strip()
+
     def _parseGrossYield(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
         raw = (
             specs.get("満室時利回り", "")
+            or specs.get("想定利回り", "")
             or specs.get("表面利回り", "")
+            or specs.get("現行利回り", "")
             or specs.get("利回り", "")
         )
-        for noise in ["利回りの詳細を問い合わせる", INFO_GUIDE]:
-            raw = raw.replace(noise, "").strip()
+        raw = self._strip_yield_rent_disclaimer(raw)
         return converter.parse_ratio(raw)
 
     def _parseAnnualRent(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
         rent_str = (
             specs.get("満室時年収/月収", "")
+            or specs.get("想定年収/月収", "")
             or specs.get("満室時年収", "")
+            or specs.get("想定年間収入", "")
             or specs.get("想定年収", "")
+            or specs.get("年間想定収入", "")
         )
         if "/" in rent_str:
             annual_part = rent_str.split("/")[0].strip()
         else:
             annual_part = rent_str
-        for noise in [INFO_GUIDE, INQUIRY_TEXT]:
-            annual_part = annual_part.replace(noise, "").strip()
+        annual_part = self._strip_yield_rent_disclaimer(annual_part)
         return converter.parse_price(annual_part)
 
     def _parseMonthlyRent(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
-        rent_str = specs.get("満室時年収/月収", "")
+        rent_str = specs.get("満室時年収/月収", "") or specs.get("想定年収/月収", "")
         if "/" in rent_str:
-            monthly_part = rent_str.split("/")[1].strip()
-            for noise in [INFO_GUIDE, INQUIRY_TEXT]:
-                monthly_part = monthly_part.replace(noise, "").strip()
+            monthly_part = self._strip_yield_rent_disclaimer(rent_str.split("/")[1])
             val = converter.parse_price(monthly_part)
+            if val:
+                return val
+        direct_monthly = (
+            specs.get("想定賃料", "")
+            or specs.get("満室時月収", "")
+            or specs.get("月額賃料", "")
+        )
+        if direct_monthly:
+            val = converter.parse_price(self._strip_yield_rent_disclaimer(direct_monthly))
             if val:
                 return val
         annual = self._parseAnnualRent(response, specs)
@@ -1837,7 +1864,10 @@ class KenbiyaMansionParser(KenbiyaParserBase, MansionParserBase):
         page_url = str(getattr(item, "pageUrl", "") or "")
         if self.TOCHI_CATEGORY_PATH in page_url:
             from package.parser.baseParser import SkipPropertyException
-            raise SkipPropertyException(f"KenbiyaKodate: Non-kodate land URL (/pp5/) skipped: {page_url}")
+            raise SkipPropertyException(
+                f"KenbiyaKodate: Non-kodate land URL (/pp5/) skipped: {page_url}",
+                permanent=True,
+            )
 
         specs = self._populate_common_fields(item, response)
         item.monthlyRent = self._parseMonthlyRent(response, specs)
@@ -1901,7 +1931,10 @@ class KenbiyaKodateParser(KenbiyaParserBase, KodateParserBase):
         page_url = str(getattr(item, "pageUrl", "") or "")
         if self.TOCHI_CATEGORY_PATH in page_url:
             from package.parser.baseParser import SkipPropertyException
-            raise SkipPropertyException(f"KenbiyaKodate: Non-kodate land URL (/pp5/) skipped: {page_url}")
+            raise SkipPropertyException(
+                f"KenbiyaKodate: Non-kodate land URL (/pp5/) skipped: {page_url}",
+                permanent=True,
+            )
 
         specs = self._populate_common_fields(item, response)
         item.monthlyRent = self._parseMonthlyRent(response, specs)
