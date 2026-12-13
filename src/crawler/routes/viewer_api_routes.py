@@ -1,0 +1,528 @@
+"""Viewer API routes for fetching evaluated Cloud SQL properties (Issue #2152)."""
+
+from __future__ import annotations
+
+import datetime
+import hmac
+import logging
+import os
+import unicodedata
+from dataclasses import dataclass
+from typing import Any
+
+from django.db import close_old_connections
+from django.db.models import F
+from flask import Blueprint, jsonify, request
+from package.ml.features.parsers import _fallback_address
+from package.models.evaluation import (
+    MunicipalPotential,
+    PropertyEvaluation,
+    StationPotential,
+)
+from package.site_registry import SiteRegistry
+
+logger = logging.getLogger(__name__)
+
+viewer_api_bp = Blueprint("viewer_api", __name__)
+
+MAX_VIEWER_LIMIT = 200
+MIN_VIEWER_LIMIT = 1
+SEARCH_SCAN_LIMIT = 1000
+MAX_ROUTE_SLOTS = 5
+INTERNAL_SERVER_ERROR_MSG = "An internal server error occurred."
+
+_TYPE_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("mansion",),
+    ("kodate",),
+    ("tochi",),
+    ("invest_kodate", "investment_kodate", "investmentkodate"),
+    (
+        "apartment",
+        "investmentapartment",
+        "invest_apartment",
+        "investment",
+        "investmentbuilding",
+        "invest_building",
+    ),
+)
+
+PROPERTY_TYPE_ALIASES: dict[str, tuple[str, ...]] = {
+    alias: group
+    for group in _TYPE_GROUPS
+    for alias in group
+}
+PROPERTY_TYPE_ALIASES["investment"] = (
+    *PROPERTY_TYPE_ALIASES["apartment"],
+    *PROPERTY_TYPE_ALIASES["invest_kodate"],
+)
+
+
+@dataclass
+class _ResolvedRecord:
+    evaluation: PropertyEvaluation
+    prop: Any
+    prefecture: str
+    city: str
+    routes: list[dict[str, Any]]
+
+
+def _error_response(message: str, status: int) -> tuple[Any, int]:
+    return jsonify({"success": False, "message": message}), status
+
+
+def _to_float(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _to_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _to_optional_str(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _to_iso_date(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime.datetime):
+        return value.date().isoformat()
+    if isinstance(value, datetime.date):
+        return value.isoformat()
+    return _to_optional_str(value)
+
+
+def _to_iso_datetime(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, (datetime.datetime, datetime.date)):
+        return value.isoformat()
+    return _to_optional_str(value)
+
+
+def _parse_allowed_emails() -> set[str]:
+    raw = os.getenv("ALLOWED_GOOGLE_EMAILS", "")
+    return {entry.strip().lower() for entry in raw.split(",") if entry.strip()}
+
+
+def _check_viewer_auth() -> tuple[Any, int] | None:
+    is_cloud = os.getenv("IS_CLOUD", "").lower() in ("true", "1")
+    required_key = os.getenv("ESTIMATION_API_KEY", "")
+
+    if is_cloud and not required_key:
+        logger.error("ESTIMATION_API_KEY is not configured in cloud environment")
+        return _error_response("Server configuration error: ESTIMATION_API_KEY is not configured", 500)
+
+    provided_key = request.headers.get("X-API-KEY", "")
+    if required_key and not hmac.compare_digest(provided_key, required_key):
+        return _error_response("Unauthorized: Invalid or missing X-API-KEY header", 401)
+
+    allowed_emails = _parse_allowed_emails()
+    if allowed_emails:
+        user_email = request.headers.get("X-Viewer-User-Email", "").strip().lower()
+        is_allowed = bool(user_email) and any(
+            hmac.compare_digest(user_email, candidate) for candidate in allowed_emails
+        )
+        if not is_allowed:
+            return _error_response("Forbidden: X-Viewer-User-Email is not authorized", 403)
+
+    return None
+
+
+@viewer_api_bp.before_request
+def enforce_viewer_auth():
+    if request.method == "OPTIONS":
+        return "", 200
+    return _check_viewer_auth()
+
+
+def _parse_limit(raw_limit: str | None) -> int:
+    if not raw_limit:
+        return MAX_VIEWER_LIMIT
+    try:
+        parsed = int(raw_limit)
+    except ValueError:
+        return MAX_VIEWER_LIMIT
+    return max(MIN_VIEWER_LIMIT, min(MAX_VIEWER_LIMIT, parsed))
+
+
+def _extract_routes(prop: Any) -> list[dict[str, Any]]:
+    routes: list[dict[str, Any]] = []
+    for idx in range(1, MAX_ROUTE_SLOTS + 1):
+        railway = str(getattr(prop, f"railway{idx}", "") or "").strip()
+        station = str(getattr(prop, f"station{idx}", "") or "").strip()
+        walk_min = _to_int(getattr(prop, f"railwayWalkMinute{idx}", None))
+        if railway or station:
+            routes.append({
+                "railway": railway,
+                "station": station,
+                "walkMinute": walk_min,
+            })
+    return routes
+
+
+def _extract_kaisu(prop: Any) -> str | None:
+    raw_kaisu = getattr(prop, "kaisu", None)
+    raw_kaisu_str = getattr(prop, "kaisuStr", None)
+    if isinstance(raw_kaisu, str) and raw_kaisu.strip():
+        return raw_kaisu.strip()
+    if isinstance(raw_kaisu_str, str) and raw_kaisu_str.strip():
+        return raw_kaisu_str.strip()
+    if raw_kaisu is not None:
+        text = str(raw_kaisu).strip()
+        if text:
+            return text
+    return None
+
+
+def _extract_prefecture_and_city(prop: Any) -> tuple[str, str]:
+    pref = str(getattr(prop, "address1", "") or "").strip()
+    city = str(getattr(prop, "address2", "") or "").strip()
+    if not pref or not city:
+        full_address = str(getattr(prop, "address", "") or "").strip()
+        pref, city = _fallback_address(full_address, pref, city)
+    return pref, city
+
+
+def _normalize_station_name(station_name: str) -> str:
+    cleaned = unicodedata.normalize("NFKC", station_name).strip()
+    return cleaned.removesuffix("駅").strip()
+
+
+def _group_evaluations(
+    evaluations: list[PropertyEvaluation],
+) -> dict[tuple[str, str], list[PropertyEvaluation]]:
+    grouped: dict[tuple[str, str], list[PropertyEvaluation]] = {}
+    for ev in evaluations:
+        key = ((ev.company or "").strip().lower(), (ev.property_type or "").strip().lower())
+        grouped.setdefault(key, []).append(ev)
+    return grouped
+
+
+def _resolve_model_properties(
+    model_cls: Any,
+    group_evals: list[PropertyEvaluation],
+) -> dict[int, Any]:
+    ids = [ev.property_id for ev in group_evals if ev.property_id is not None]
+    by_pk = {obj.pk: obj for obj in model_cls.objects.filter(pk__in=ids)} if ids else {}
+
+    resolved: dict[int, Any] = {}
+    missing_evals: list[PropertyEvaluation] = []
+    for ev in group_evals:
+        prop = by_pk.get(ev.property_id)
+        if prop is not None:
+            resolved[ev.id] = prop
+        elif ev.property_url:
+            missing_evals.append(ev)
+
+    if not missing_evals:
+        return resolved
+
+    missing_urls = [ev.property_url for ev in missing_evals]
+    by_url = {obj.pageUrl: obj for obj in model_cls.objects.filter(pageUrl__in=missing_urls)}
+    for ev in missing_evals:
+        prop = by_url.get(ev.property_url)
+        if prop is not None:
+            resolved[ev.id] = prop
+    return resolved
+
+
+def _batch_fetch_properties(
+    evaluations: list[PropertyEvaluation],
+) -> dict[int, Any]:
+    resolved: dict[int, Any] = {}
+    for (company, prop_type), group_evals in _group_evaluations(evaluations).items():
+        model_cls = SiteRegistry.resolve_model_class(company, prop_type)
+        if model_cls is not None:
+            resolved.update(_resolve_model_properties(model_cls, group_evals))
+    return resolved
+
+
+def _matches_search_query(record: _ResolvedRecord, needle: str) -> bool:
+    prop = record.prop
+    ev = record.evaluation
+    haystack_parts = [
+        getattr(prop, "propertyName", ""),
+        getattr(prop, "address", ""),
+        record.prefecture,
+        record.city,
+        getattr(prop, "traffic", ""),
+        ev.company,
+        ev.property_type,
+        getattr(prop, "pageUrl", "") or ev.property_url,
+    ]
+    for route in record.routes:
+        haystack_parts.append(route["railway"])
+        haystack_parts.append(route["station"])
+    combined = " ".join(str(part or "") for part in haystack_parts).lower()
+    return needle in combined
+
+
+def _batch_fetch_municipal_potentials(
+    records: list[_ResolvedRecord],
+) -> dict[tuple[str, str], MunicipalPotential]:
+    prefs = {rec.prefecture for rec in records if rec.prefecture and rec.city}
+    cities = {rec.city for rec in records if rec.prefecture and rec.city}
+    if not prefs or not cities:
+        return {}
+    rows = MunicipalPotential.objects.filter(prefecture__in=prefs, city__in=cities)
+    return {(row.prefecture, row.city): row for row in rows}
+
+
+def _collect_station_candidates(records: list[_ResolvedRecord]) -> set[str]:
+    candidates: set[str] = set()
+    for rec in records:
+        if not rec.routes:
+            continue
+        raw_station = rec.routes[0]["station"]
+        if not raw_station:
+            continue
+        candidates.add(raw_station)
+        normalized = _normalize_station_name(raw_station)
+        if normalized:
+            candidates.add(normalized)
+            candidates.add(f"{normalized}駅")
+    return candidates
+
+
+def _batch_fetch_station_potentials(
+    records: list[_ResolvedRecord],
+) -> dict[str, list[StationPotential]]:
+    candidates = _collect_station_candidates(records)
+    if not candidates:
+        return {}
+    by_norm_name: dict[str, list[StationPotential]] = {}
+    for row in StationPotential.objects.filter(station_name__in=candidates):
+        norm = _normalize_station_name(row.station_name)
+        by_norm_name.setdefault(norm, []).append(row)
+    return by_norm_name
+
+
+def _select_station_potential(
+    routes: list[dict[str, Any]],
+    station_map: dict[str, list[StationPotential]],
+) -> StationPotential | None:
+    if not routes:
+        return None
+    primary = routes[0]
+    norm_station = _normalize_station_name(primary["station"])
+    matches = station_map.get(norm_station)
+    if not matches:
+        return None
+
+    railway = primary["railway"]
+    if railway:
+        for candidate in matches:
+            if candidate.railway_line == railway or railway in candidate.railway_line or candidate.railway_line in railway:
+                return candidate
+    return max(matches, key=lambda item: item.passenger_volume or 0)
+
+
+def _serialize_evaluation(ev: PropertyEvaluation) -> dict[str, Any]:
+    return {
+        "firstStagePredictedPrice": _to_float(ev.first_stage_predicted_price),
+        "firstStageP10Price": _to_float(ev.first_stage_p10_price),
+        "predictionUncertaintyRatio": _to_float(ev.prediction_uncertainty_ratio),
+        "isFirstStagePassed": bool(ev.is_first_stage_passed),
+        "secondStagePredictedPrice": _to_float(ev.second_stage_predicted_price),
+        "interiorScore": _to_float(ev.interior_score),
+        "layoutScore": _to_float(ev.layout_score),
+        "maintenanceScore": _to_float(ev.maintenance_score),
+        "maintenanceComment": ev.maintenance_comment or "",
+        "investmentScore": _to_float(ev.investment_score),
+        "cashflowScore": _to_float(ev.cashflow_score),
+        "financeScore": _to_float(ev.finance_score),
+        "totalInvestmentScore": _to_float(ev.total_investment_score),
+        "monthlyLandRent": _to_int(ev.monthly_land_rent),
+        "landRentLiability": _to_float(ev.land_rent_liability),
+        "estimatedSekisanPrice": _to_float(ev.estimated_sekisan_price),
+        "sekisanRatio": _to_float(ev.sekisan_ratio),
+        "netOperatingIncome": _to_float(ev.net_operating_income),
+        "debtService": _to_float(ev.debt_service),
+        "cashFlow": _to_float(ev.cash_flow),
+        "dscr": _to_float(ev.dscr),
+        "cocReturn": _to_float(ev.coc_return),
+        "expectedGrossYield": _to_float(ev.expected_gross_yield),
+        "expectedNetYield": _to_float(ev.expected_net_yield),
+        "estimatedAnnualRent": _to_int(ev.estimated_annual_rent),
+        "dcfTheoreticalPrice": _to_int(ev.dcf_theoretical_price),
+        "plotShapeType": ev.plot_shape_type or "unknown",
+        "plotShapeDescription": ev.plot_shape_description or "",
+        "shadowAreaRatio": _to_float(ev.shadow_area_ratio),
+        "frontageLengthEst": _to_float(ev.frontage_length_est),
+    }
+
+
+def _serialize_municipal_potential(mp: MunicipalPotential | None) -> dict[str, Any] | None:
+    if mp is None:
+        return None
+    return {
+        "prefecture": mp.prefecture,
+        "city": mp.city,
+        "populationGrowthRate": _to_float(mp.population_growth_rate),
+        "averageIncome": _to_int(mp.average_income),
+        "totalPopulation": _to_int(mp.total_population),
+        "incomeGrowthRate": _to_float(mp.income_growth_rate),
+        "populationDensity": _to_float(mp.population_density),
+    }
+
+
+def _serialize_station_potential(sp: StationPotential | None) -> dict[str, Any] | None:
+    if sp is None:
+        return None
+    return {
+        "stationName": sp.station_name,
+        "railwayLine": sp.railway_line,
+        "passengerVolume": _to_int(sp.passenger_volume),
+    }
+
+
+def _serialize_item(
+    record: _ResolvedRecord,
+    muni_map: dict[tuple[str, str], MunicipalPotential],
+    station_map: dict[str, list[StationPotential]],
+) -> dict[str, Any]:
+    ev = record.evaluation
+    prop = record.prop
+    muni = muni_map.get((record.prefecture, record.city))
+    station = _select_station_potential(record.routes, station_map)
+    current_status = _to_optional_str(getattr(prop, "currentStatus", None)) or _to_optional_str(
+        getattr(prop, "genkyo", None)
+    )
+    return {
+        "id": ev.id,
+        "propertyId": ev.property_id,
+        "company": ev.company,
+        "propertyType": ev.property_type,
+        "propertyName": str(getattr(prop, "propertyName", "") or ""),
+        "pageUrl": str(getattr(prop, "pageUrl", "") or ev.property_url or ""),
+        "price": _to_int(getattr(prop, "price", None)),
+        "priceStr": str(getattr(prop, "priceStr", "") or ""),
+        "address": str(getattr(prop, "address", "") or ""),
+        "prefecture": record.prefecture,
+        "city": record.city,
+        "traffic": str(getattr(prop, "traffic", "") or ""),
+        "routes": record.routes,
+        "senyuMenseki": _to_float(getattr(prop, "senyuMenseki", None)),
+        "tochiMenseki": _to_float(getattr(prop, "tochiMenseki", None)),
+        "tatemonoMenseki": _to_float(getattr(prop, "tatemonoMenseki", None)),
+        "madori": _to_optional_str(getattr(prop, "madori", None)),
+        "kouzou": _to_optional_str(getattr(prop, "kouzou", None)),
+        "kaisu": _extract_kaisu(prop),
+        "chikunengetsu": _to_iso_date(getattr(prop, "chikunengetsu", None)),
+        "chikunengetsuStr": _to_optional_str(getattr(prop, "chikunengetsuStr", None)),
+        "kanrihi": _to_int(getattr(prop, "kanrihi", None)),
+        "syuzenTsumitate": _to_int(getattr(prop, "syuzenTsumitate", None)),
+        "chidai": _to_int(getattr(prop, "chidai", None)),
+        "grossYield": _to_float(getattr(prop, "grossYield", None)),
+        "annualRent": _to_int(getattr(prop, "annualRent", None)),
+        "currentStatus": current_status,
+        "inputDate": _to_iso_date(getattr(prop, "inputDate", None)),
+        "updateDateTime": _to_iso_datetime(getattr(prop, "updateDateTime", None)),
+        "evaluation": _serialize_evaluation(ev),
+        "municipalPotential": _serialize_municipal_potential(muni),
+        "stationPotential": _serialize_station_potential(station),
+    }
+
+
+def _query_evaluations(
+    company: str,
+    property_type: str,
+    scan_limit: int,
+) -> list[PropertyEvaluation]:
+    qs = PropertyEvaluation.objects.filter(
+        is_published=True,
+        duplicate_of__isnull=True,
+    )
+    if company and company != "all":
+        qs = qs.filter(company__iexact=company)
+    if property_type and property_type != "all":
+        aliases = PROPERTY_TYPE_ALIASES.get(property_type)
+        if aliases:
+            qs = qs.filter(property_type__in=aliases)
+        else:
+            qs = qs.filter(property_type__iexact=property_type)
+
+    ordered = qs.order_by(F("total_investment_score").desc(nulls_last=True), "-id")
+    return list(ordered[:scan_limit])
+
+
+def _fetch_viewer_properties(
+    *,
+    company: str,
+    property_type: str,
+    query_text: str,
+    limit: int,
+) -> list[dict[str, Any]]:
+    scan_limit = SEARCH_SCAN_LIMIT if query_text else limit
+    evaluations = _query_evaluations(company, property_type, scan_limit)
+    if not evaluations:
+        return []
+
+    props_by_eval_id = _batch_fetch_properties(evaluations)
+    records: list[_ResolvedRecord] = []
+    needle = query_text.lower()
+
+    for ev in evaluations:
+        prop = props_by_eval_id.get(ev.id)
+        if prop is None:
+            continue
+        pref, city = _extract_prefecture_and_city(prop)
+        routes = _extract_routes(prop)
+        rec = _ResolvedRecord(
+            evaluation=ev,
+            prop=prop,
+            prefecture=pref,
+            city=city,
+            routes=routes,
+        )
+        if needle and not _matches_search_query(rec, needle):
+            continue
+        records.append(rec)
+        if len(records) >= limit:
+            break
+
+    if not records:
+        return []
+
+    muni_map = _batch_fetch_municipal_potentials(records)
+    station_map = _batch_fetch_station_potentials(records)
+    return [_serialize_item(rec, muni_map, station_map) for rec in records]
+
+
+@viewer_api_bp.route("/api/viewer/properties", methods=["GET", "OPTIONS"])
+def get_viewer_properties():
+    """Return evaluated properties for the Next.js viewer with batch-joined metadata."""
+    close_old_connections()
+    try:
+        company = (request.args.get("company") or "").strip().lower()
+        property_type = (request.args.get("property_type") or "").strip().lower()
+        query_text = (request.args.get("q") or "").strip()
+        limit = _parse_limit(request.args.get("limit"))
+
+        items = _fetch_viewer_properties(
+            company=company,
+            property_type=property_type,
+            query_text=query_text,
+            limit=limit,
+        )
+        synced_at = datetime.datetime.now(datetime.UTC).isoformat()
+        return jsonify({"items": items, "syncedAt": synced_at}), 200
+    except Exception:
+        logger.exception("Failed to fetch viewer properties")
+        return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+    finally:
+        close_old_connections()

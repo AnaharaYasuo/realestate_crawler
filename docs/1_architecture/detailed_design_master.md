@@ -1071,5 +1071,22 @@ stateDiagram-v2
 - **配信直前ガード (`send_recommendations.py`: `_get_saved_ai_exclusion_reason`)**:
   - DBに既保存の `eval_rec.ai_evaluation_summary` を利用し新規AIレポート生成をスキップした場合（`cached_rep is None`）でも、保存済みサマリー内に `exclude_from_pickup: true` または借地権・定期借地権の記載が含まれていればSlack配信をスキップする。
 
+---
+
+## 10. Next.js 閲覧画面向け物件一覧API (`GET /api/viewer/properties`) 内部設計 (Issue #2152)
+
+- **Blueprint 構成**:
+  - `src/crawler/routes/viewer_api_routes.py` に `viewer_api_bp` を定義し、`src/crawler/main.py` に登録する。CORS ヘッダー `Access-Control-Allow-Headers` に `X-Viewer-User-Email` を含める。
+- **認証・認可 (`before_request`)**:
+  - `OPTIONS` プリフライトは即座に `200` を返却。
+  - 既存の `X-API-KEY`（`ESTIMATION_API_KEY`）認証を適用（`IS_CLOUD` 環境で未設定時は `500`、不一致・欠落時は `401`）。
+  - 環境変数 `ALLOWED_GOOGLE_EMAILS`（カンマ区切り）が設定されている場合、`X-Viewer-User-Email` ヘッダーを小文字正規化＋定数時間比較（`hmac.compare_digest`）で照合し、不一致または未指定時は `403` を返却する。
+- **N+1 回避バッチ結合フロー**:
+  1. `PropertyEvaluation.objects.filter(is_published=True, duplicate_of__isnull=True)` を `company` / `property_type`（エイリアス展開対応）で絞り込み、`F("total_investment_score").desc(nulls_last=True), "-id"` でソートして取得する（`q` 未指定時は最大200件、`q` 指定時は上位候補ウィンドウをバッチ結合後にフリーテキスト照合し最大200件に絞り込む）。
+  2. 評価レコードを `(company, property_type)` 単位にグルーピングし、`SiteRegistry.resolve_model_class(company, property_type)` で各社モデルを解決。モデルごとに `pk__in`（未ヒット分は `pageUrl__in`）の1クエリで物件本体を一括取得する。
+  3. 抽出された `(prefecture, city)` 集合に対して `MunicipalPotential` を `prefecture__in` / `city__in` で一括取得し、最寄り駅名集合に対して `StationPotential` を `station_name__in` で一括取得してメモリ上で結合する。
+- **レスポンス形式**:
+  - `{"items": [...], "syncedAt": "<UTC ISO-8601>"}` を返却し、各要素に物件基本属性・`routes`・`evaluation`（30項目）・`municipalPotential`（7項目）・`stationPotential`（3項目）を含める。
+
 
 
