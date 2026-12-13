@@ -43,6 +43,12 @@
 - エンドポイント `/docs` にて、ブラウザから仕様確認および対話的テスト呼出し（Try it out）が可能な Swagger UI を提供すること。
 - 仕様定義ファイルは OpenAPI 3.0 準拠の YAML 形式で `/api/openapi.yaml` より配信すること。
 
+#### FR-VIEW-2152: Next.js 閲覧画面向け物件一覧API (`GET /api/viewer/properties`) (Issue #2152)
+- Next.js 閲覧画面から Cloud SQL の評価済み物件一覧を取得するための `GET /api/viewer/properties` エンドポイントを Flask API（`src/crawler/routes/viewer_api_routes.py`）に提供すること。
+- 既存の `X-API-KEY`（`ESTIMATION_API_KEY`）認証で保護し、環境変数 `ALLOWED_GOOGLE_EMAILS` が設定されている場合は `X-Viewer-User-Email` ヘッダーの許可リスト照合も行うこと。
+- `PropertyEvaluation` を `total_investment_score` 降順（上限200件、`company` / `property_type` / `q` クエリ対応）で取得し、`SiteRegistry` 経由で各社テーブル・`MunicipalPotential`・`StationPotential` とバッチ結合（N+1 回避）すること。
+- レスポンスは `{"items": [...], "syncedAt": "<ISO日時>"}` 形式で、基本物件属性・路線配列 `routes`・`evaluation`・`municipalPotential`・`stationPotential` を返却すること。
+
 #### FR-EST-004: マクロ経済指標の自動結合
 - 国土交通省不動産価格指数、新発10年物国債利回り、日経平均株価、東証REIT指数、建設物価指数等のマクロ経済時系列データを物件の掲載年月（`inputDate`）に連動して特徴量に結合すること。
 - 年代別の市場相場変動をモデルが説明可能とし、過去データ（2019〜2024）と現在（2026年）の価格水準差を吸収すること。

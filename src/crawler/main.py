@@ -82,6 +82,7 @@ from routes.athome_routes import athome_bp
 from routes.homes_routes import homes_bp
 from routes.evaluation_routes import evaluation_bp
 from routes.swagger_routes import swagger_bp
+from routes.viewer_api_routes import viewer_api_bp
 
 
 # Import specific functions needed for dispatch and allMansionStart
@@ -174,6 +175,7 @@ app.register_blueprint(mid_brokers_bp)
 app.register_blueprint(reguide_bp)
 app.register_blueprint(evaluation_bp)
 app.register_blueprint(swagger_bp)
+app.register_blueprint(viewer_api_bp)
 
 # リクエスト・レスポンスの送受信ペイロード構造化ログ出力設定
 setup_api_logging(app)
@@ -216,7 +218,7 @@ def enforce_api_authentication():
 def add_cors_headers(response):
     response.headers['Access-Control-Allow-Origin'] = '*'
     response.headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'
-    response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-API-KEY'
+    response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-API-KEY, X-Viewer-User-Email'
     return response
 
 
