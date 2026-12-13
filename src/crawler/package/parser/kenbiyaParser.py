@@ -1466,7 +1466,12 @@ class KenbiyaParserBase(ParserBase):
         for marker in ("※", "＊", "利回りの詳細を問い合わせる", INFO_GUIDE, INQUIRY_TEXT):
             if marker in cleaned:
                 cleaned = cleaned.split(marker, 1)[0]
-        cleaned = re.sub(r"[（(][^）)]*(?:想定|満室|表面|現行|参考|税込|税抜|概算)[^）)]*[）)]", "", cleaned)
+        disclaimer_keywords = ("想定", "満室", "表面", "現行", "参考", "税込", "税抜", "概算")
+        cleaned = re.sub(
+            r"[（(][^）)]{0,80}[）)]",
+            lambda m: "" if any(kw in m.group(0) for kw in disclaimer_keywords) else m.group(0),
+            cleaned,
+        )
         return cleaned.strip()
 
     def _parseGrossYield(self, response: BeautifulSoup, specs=None):
