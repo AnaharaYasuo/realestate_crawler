@@ -50,7 +50,13 @@ class ListItem(str):
         return cls(url=str(raw))
 
 
-def _is_ttl_expired(db_dt: Any, now: Any, ttl_days: int) -> bool:
+def _is_ttl_expired(
+    db_dt: Any,
+    now: Any,
+    ttl_days: int,
+    url: str | None = None,
+    jitter_days: int = 7,
+) -> bool:
     if ttl_days <= 0 or not db_dt:
         return False
     dt_cmp = db_dt
@@ -58,7 +64,11 @@ def _is_ttl_expired(db_dt: Any, now: Any, ttl_days: int) -> bool:
         dt_cmp = timezone.make_aware(dt_cmp)
     elif timezone.is_naive(now) and timezone.is_aware(dt_cmp):
         dt_cmp = timezone.make_naive(dt_cmp)
-    return (now - dt_cmp).total_seconds() > ttl_days * 86400
+    effective_ttl_days = ttl_days
+    if url and jitter_days > 0:
+        import zlib
+        effective_ttl_days += zlib.crc32(url.encode("utf-8")) % (jitter_days + 1)
+    return (now - dt_cmp).total_seconds() > effective_ttl_days * 86400
 
 
 def _normalize_price_yen(p: int | float | None) -> int | None:
@@ -102,11 +112,11 @@ def _should_fetch_item(item: ListItem, record: dict[str, Any] | None, now: Any, 
         if norm_item_price != norm_db_price:
             logger.info(f"[Differential Crawl] Price change detected for {item.url}: {db_price} -> {item.price}")
             return True
-        if not _is_ttl_expired(db_dt, now, ttl_days):
+        if not _is_ttl_expired(db_dt, now, ttl_days, url=item.url):
             return False
 
-    if _is_ttl_expired(db_dt, now, ttl_days):
-        logger.debug(f"[Differential Crawl] TTL expired ({ttl_days}d) for {item.url}. Refreshing.")
+    if _is_ttl_expired(db_dt, now, ttl_days, url=item.url):
+        logger.debug(f"[Differential Crawl] TTL expired ({ttl_days}d+jitter) for {item.url}. Refreshing.")
         return True
     return False
 
