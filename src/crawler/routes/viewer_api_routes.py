@@ -202,42 +202,52 @@ def _normalize_station_name(station_name: str) -> str:
     return cleaned.removesuffix("駅").strip()
 
 
-def _batch_fetch_properties(
+def _group_evaluations(
     evaluations: list[PropertyEvaluation],
-) -> dict[int, Any]:
+) -> dict[tuple[str, str], list[PropertyEvaluation]]:
     grouped: dict[tuple[str, str], list[PropertyEvaluation]] = {}
     for ev in evaluations:
         key = ((ev.company or "").strip().lower(), (ev.property_type or "").strip().lower())
         grouped.setdefault(key, []).append(ev)
+    return grouped
+
+
+def _resolve_model_properties(
+    model_cls: Any,
+    group_evals: list[PropertyEvaluation],
+) -> dict[int, Any]:
+    ids = [ev.property_id for ev in group_evals if ev.property_id is not None]
+    by_pk = {obj.pk: obj for obj in model_cls.objects.filter(pk__in=ids)} if ids else {}
 
     resolved: dict[int, Any] = {}
-    for (company, prop_type), group_evals in grouped.items():
+    missing_evals: list[PropertyEvaluation] = []
+    for ev in group_evals:
+        prop = by_pk.get(ev.property_id)
+        if prop is not None:
+            resolved[ev.id] = prop
+        elif ev.property_url:
+            missing_evals.append(ev)
+
+    if not missing_evals:
+        return resolved
+
+    missing_urls = [ev.property_url for ev in missing_evals]
+    by_url = {obj.pageUrl: obj for obj in model_cls.objects.filter(pageUrl__in=missing_urls)}
+    for ev in missing_evals:
+        prop = by_url.get(ev.property_url)
+        if prop is not None:
+            resolved[ev.id] = prop
+    return resolved
+
+
+def _batch_fetch_properties(
+    evaluations: list[PropertyEvaluation],
+) -> dict[int, Any]:
+    resolved: dict[int, Any] = {}
+    for (company, prop_type), group_evals in _group_evaluations(evaluations).items():
         model_cls = SiteRegistry.resolve_model_class(company, prop_type)
-        if model_cls is None:
-            continue
-
-        ids = [ev.property_id for ev in group_evals if ev.property_id is not None]
-        by_pk = {obj.pk: obj for obj in model_cls.objects.filter(pk__in=ids)} if ids else {}
-
-        missing_evals: list[PropertyEvaluation] = []
-        for ev in group_evals:
-            prop = by_pk.get(ev.property_id)
-            if prop is not None:
-                resolved[ev.id] = prop
-            elif ev.property_url:
-                missing_evals.append(ev)
-
-        if missing_evals:
-            missing_urls = [ev.property_url for ev in missing_evals]
-            by_url = {
-                obj.pageUrl: obj
-                for obj in model_cls.objects.filter(pageUrl__in=missing_urls)
-            }
-            for ev in missing_evals:
-                prop = by_url.get(ev.property_url)
-                if prop is not None:
-                    resolved[ev.id] = prop
-
+        if model_cls is not None:
+            resolved.update(_resolve_model_properties(model_cls, group_evals))
     return resolved
 
 
