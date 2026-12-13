@@ -67,7 +67,9 @@ def _is_ttl_expired(
     effective_ttl_days = ttl_days
     if url and jitter_days > 0:
         import zlib
-        effective_ttl_days += zlib.crc32(url.encode("utf-8")) % (jitter_days + 1)
+        capped_jitter = min(jitter_days, max(0, ttl_days // 3))
+        if capped_jitter > 0:
+            effective_ttl_days = max(1, ttl_days - (zlib.crc32(url.encode("utf-8")) % (capped_jitter + 1)))
     return (now - dt_cmp).total_seconds() > effective_ttl_days * 86400
 
 
