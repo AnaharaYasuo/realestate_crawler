@@ -1606,36 +1606,48 @@ class KenbiyaParserBase(ParserBase):
                 return Decimal(m.group(1))
         return None
 
+    _KENBIYA_TRAFFIC_ENTRY_RE = re.compile(
+        r"([^\s]+?(?:線|ライン|ライナー|鉄道|メトロ))\s+"
+        r"([^\s]+?駅)\s*"
+        r"(?:バス(\d+)分\s*(?:(?:徒歩|停歩|歩)(\d+)分)?(?:\s*[（(]バス[:：]\s*([^（）()\s]+?)(?:停留所|バス停)?[）)])?"
+        r"|(?:徒歩)?(\d+)分?)"
+    )
+
     def _parse_traffic(self, item, traffic_text: str):
-        """健美家の交通情報テキストから沿線・駅・徒歩分数を抽出"""
-        matches = re.finditer(
-            r"([^\s]+?(?:線|ライン|ライナー|鉄道|メトロ))\s+([^\s]+?駅)\s*(?:徒歩)?(\d+)分?",
-            traffic_text,
-        )
-        idx = 1
-        for m in matches:
+        """健美家の交通情報テキストから沿線・駅・バス乗車時間・徒歩分数を抽出"""
+        matches = self._KENBIYA_TRAFFIC_ENTRY_RE.finditer(traffic_text)
+        for idx, m in enumerate(matches, start=1):
+            if idx > 3:
+                break
             railway = m.group(1).strip()
             station = m.group(2).strip()
             if station.endswith("駅"):
                 station = station[:-1].strip()
-            walk = int(m.group(3))
+            bus_min_str = m.group(3)
+            bus_walk_str = m.group(4)
+            bus_stop = (m.group(5) or "").strip()
+            walk_str = m.group(6)
 
-            if idx == 1:
-                item.railway1 = railway
-                item.station1 = station
-                item.railwayWalkMinute1 = walk
-                item.walkMinutes1 = walk
-            elif idx == 2:
-                item.railway2 = railway
-                item.station2 = station
-                item.railwayWalkMinute2 = walk
-                item.walkMinutes2 = walk
-            elif idx == 3:
-                item.railway3 = railway
-                item.station3 = station
-                item.railwayWalkMinute3 = walk
-                item.walkMinutes3 = walk
-            idx += 1
+            setattr(item, f"railway{idx}", railway)
+            setattr(item, f"station{idx}", station)
+
+            if bus_min_str is not None:
+                if hasattr(item, f"busUse{idx}"):
+                    setattr(item, f"busUse{idx}", 1)
+                if hasattr(item, f"busWalkMinute{idx}"):
+                    setattr(item, f"busWalkMinute{idx}", int(bus_min_str))
+                if hasattr(item, f"busWalkMinute{idx}Str"):
+                    setattr(item, f"busWalkMinute{idx}Str", bus_min_str)
+                if bus_stop and hasattr(item, f"busStation{idx}"):
+                    setattr(item, f"busStation{idx}", bus_stop)
+                if bus_walk_str is not None:
+                    walk = int(bus_walk_str)
+                    setattr(item, f"railwayWalkMinute{idx}", walk)
+                    setattr(item, f"walkMinutes{idx}", walk)
+            elif walk_str is not None:
+                walk = int(walk_str)
+                setattr(item, f"railwayWalkMinute{idx}", walk)
+                setattr(item, f"walkMinutes{idx}", walk)
 
     def _populate_common_fields(self, item, response: BeautifulSoup, specs=None):
         """全種別共通プロパティの自動バインド（コード重複削減）"""
