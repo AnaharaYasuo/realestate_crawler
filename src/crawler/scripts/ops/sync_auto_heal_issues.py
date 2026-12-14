@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from datetime import UTC, datetime
 import logging
 import os
 import re
@@ -114,7 +115,7 @@ class SubprocessGhClient:
                 "--limit",
                 "200",
                 "--json",
-                "number,title,body,state,labels,comments",
+                "number,title,body,state,labels,comments,closedAt",
             ]
         )
         items = json.loads(out) if out else []
@@ -136,7 +137,7 @@ class SubprocessGhClient:
                 "--limit",
                 str(limit),
                 "--json",
-                "number,title,body,state,labels,comments",
+                "number,title,body,state,labels,comments,closedAt",
             ]
         )
         items = json.loads(out) if out else []
@@ -170,7 +171,7 @@ class SubprocessGhClient:
                 "view",
                 str(number),
                 "--json",
-                "number,title,body,state,labels,comments",
+                "number,title,body,state,labels,comments,closedAt",
             ]
         )
         data = json.loads(out)
@@ -264,6 +265,11 @@ def group_instruction_targets(instruction: dict[str, Any]) -> dict[str, dict[str
             entry["sample_urls"].append(url)
         if reason and reason not in entry["reasons"] and len(entry["reasons"]) < 5:
             entry["reasons"].append(reason)
+        det_ts = _parse_detected_at_epoch(target.get("detected_at"))
+        if det_ts is not None:
+            prev_ts = entry.get("latest_detected_ts")
+            if prev_ts is None or det_ts > prev_ts:
+                entry["latest_detected_ts"] = det_ts
 
     for step in instruction.get("failed_pipeline_steps", []) or []:
         step_str = str(step).strip()
@@ -321,6 +327,45 @@ def build_issue_body(key: str, group: dict[str, Any], instruction: dict[str, Any
 def _extract_issue_key(body: str) -> str | None:
     match = _KEY_MARKER_RE.search(body or "")
     return match.group(1) if match else None
+
+
+def _parse_detected_at_epoch(raw: Any) -> float | None:
+    """Parse Slack float timestamp or UTC datetime string into Unix epoch seconds."""
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S%z"):
+        try:
+            dt = datetime.strptime(s, fmt)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return dt.timestamp()
+        except ValueError:
+            continue
+    try:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def _is_telemetry_older_than_closed_at(group: dict[str, Any], closed_issue: dict[str, Any]) -> bool:
+    """Return True when the group's latest detected_at precedes the closed issue's closedAt."""
+    latest_ts = group.get("latest_detected_ts")
+    if latest_ts is None:
+        return False
+    closed_epoch = _parse_detected_at_epoch(closed_issue.get("closedAt"))
+    if closed_epoch is None:
+        return False
+    return float(latest_ts) <= closed_epoch
 
 
 def _has_sync_timestamp(issue: dict[str, Any], generated_at: str) -> bool:
@@ -386,6 +431,14 @@ def _sync_single_active_group(
                 # 過去にクローズ済みの同一キーIssueで異常が再発した場合、コメント追記して再オープン(re-open)する
                 if _has_sync_timestamp(closed_existing, generated_at):
                     logger.info("Skipping duplicate Issue update for %s: already recorded on #%d", key, c_num)
+                    return
+                if _is_telemetry_older_than_closed_at(group, closed_existing):
+                    logger.info(
+                        "Skipping stale telemetry re-open for %s on #%d: latest detected_at precedes closedAt (%s)",
+                        key,
+                        c_num,
+                        closed_existing.get("closedAt"),
+                    )
                     return
                 comment = _build_refresh_comment(key, group, generated_at)
                 if dry_run:
