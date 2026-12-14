@@ -111,8 +111,8 @@ def get_average_land_price(prefecture, city):
 
     try:
         prices = LandPricePotential.objects.filter(
-            prefecture__contains=prefecture,
-            city__contains=city
+            prefecture__icontains=prefecture,
+            city__icontains=city
         )
         if prices.exists():
             res_price = prices.filter(land_use='residential').first()
@@ -120,7 +120,7 @@ def get_average_land_price(prefecture, city):
                 return res_price.average_land_price
             return prices.first().average_land_price
 
-        prices_pref = LandPricePotential.objects.filter(prefecture__contains=prefecture)
+        prices_pref = LandPricePotential.objects.filter(prefecture__icontains=prefecture)
         if prices_pref.exists():
             avg = prices_pref.aggregate(models.Avg('average_land_price'))['average_land_price__avg']
             if avg:

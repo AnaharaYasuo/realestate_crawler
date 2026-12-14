@@ -631,14 +631,42 @@ def tag_property_integrity(item: Any, property_type: str, company: str) -> tuple
             "heal_status": "healthy" if is_valid else "detected",
         },
     )
+    update_fields: list[str] = ["last_detail_fetched_at"]
     if prop_id and eval_rec.property_id != prop_id:
         eval_rec.property_id = prop_id
+        update_fields.append("property_id")
     if company and company != "unknown" and eval_rec.company != company:
         eval_rec.company = company
+        update_fields.append("company")
     if eval_ptype and eval_ptype != "unknown" and eval_rec.property_type != eval_ptype:
         eval_rec.property_type = eval_ptype
+        update_fields.append("property_type")
     apply_integrity_transition(eval_rec, is_valid=is_valid, reasons=reasons)
-    if created and is_valid:
-        eval_rec.heal_status = "healthy"
-    eval_rec.save()
+    if not is_valid:
+        update_fields.extend([
+            "needs_parser_fix",
+            "needs_recrawl",
+            "data_quality_issue",
+            "is_published",
+            "heal_status",
+            "failed_git_sha",
+            "first_stage_predicted_price",
+            "second_stage_predicted_price",
+            "dcf_theoretical_price",
+            "is_first_stage_passed",
+        ])
+    else:
+        if created:
+            eval_rec.heal_status = "healthy"
+        update_fields.extend([
+            "needs_parser_fix",
+            "needs_recrawl",
+            "is_published",
+            "delisted_at",
+            "data_quality_issue",
+            "failed_git_sha",
+            "recrawl_attempts",
+            "heal_status",
+        ])
+    eval_rec.save(update_fields=update_fields)
     return is_valid, reasons

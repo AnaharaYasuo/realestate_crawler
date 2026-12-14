@@ -46,7 +46,7 @@ class MockEvalMsg:
         self.ai_negative_points = ""
         self.far_slack_ratio = None
 
-    def save(self):
+    def save(self, *args, **kwargs):
         pass
 
 def test_format_access_and_area():

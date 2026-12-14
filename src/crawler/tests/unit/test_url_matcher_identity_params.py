@@ -65,11 +65,11 @@ def test_build_db_filter_for_identity_query_covers_slash_variants():
     pairs = _flatten(q)
     assert ("pageUrl", f"{path_no}?id=33874") in pairs
     assert ("pageUrl", f"{path_yes}?id=33874") in pairs
-    assert ("pageUrl__startswith", f"{path_no}?id=33874&") in pairs
-    assert ("pageUrl__startswith", f"{path_yes}?id=33874&") in pairs
+    assert ("pageUrl__istartswith", f"{path_no}?id=33874&") in pairs
+    assert ("pageUrl__istartswith", f"{path_yes}?id=33874&") in pairs
     # 追跡パラメータが先頭のDB値用（この2つが無いと回帰する）
-    assert ("pageUrl__startswith", f"{path_no}?") in pairs
-    assert ("pageUrl__startswith", f"{path_yes}?") in pairs
+    assert ("pageUrl__istartswith", f"{path_no}?") in pairs
+    assert ("pageUrl__istartswith", f"{path_yes}?") in pairs
 
 
 def test_find_match_when_db_has_tracking_before_identity():
@@ -89,7 +89,7 @@ def test_find_match_when_db_has_tracking_before_identity():
 
         def filter(self, *args, **kwargs):
             self.last_q = args[0] if args else kwargs
-            # 簡略: startswith path? があれば utm 先頭レコードを候補に含める
+            # 簡略: istartswith path? があれば utm 先頭レコードを候補に含める
             path_prefix = (
                 "https://homes.panasonic.com/rearie/buy/property/land/detail.html?"
             )
@@ -100,7 +100,7 @@ def test_find_match_when_db_has_tracking_before_identity():
                     if isinstance(child, tuple):
                         pairs.append(child)
             has_broad = any(
-                k == "pageUrl__startswith" and v == path_prefix for k, v in pairs
+                k == "pageUrl__istartswith" and v == path_prefix for k, v in pairs
             )
             if not has_broad:
                 return []
