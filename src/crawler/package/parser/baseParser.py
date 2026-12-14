@@ -1673,6 +1673,9 @@ class ParserBase(metaclass=ABCMeta):
                 candidate = cls._strip_bus_stop_affixes(after_bus[:idx])
                 if candidate and not any(ch.isdigit() for ch in candidate[:1]):
                     return candidate
+        standalone = cls._extract_standalone_bus_stop(text or "")
+        if standalone:
+            return cls._strip_bus_stop_affixes(standalone)
         return ""
 
     _STANDALONE_BUS_PATTERNS = (
