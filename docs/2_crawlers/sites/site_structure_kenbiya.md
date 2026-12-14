@@ -75,3 +75,9 @@
 - **非戸建URLの恒久非公開化 (`permanent=True` / #2039)**: `KenbiyaKodateParser._parsePropertyDetailPage` で `/pp5/`（土地）URLを検知した際は `SkipPropertyException(..., permanent=True)` を送出し、既存DBに残存する誤登録レコードを再クロール時に自動非公開化（Delisting）する。
 - **想定賃料・想定利回りパースの定型文/但し書きノイズ除去 (#2057)**: `KenbiyaParserBase` の `_parseGrossYield` / `_parseAnnualRent` / `_parseMonthlyRent` において、「想定利回り」「想定年収」「想定年間収入」「想定賃料」ラベルをサポートし、`※...` や注記括弧などの但し書き定型文を除去してから数値抽出を行うことで収益還元価値の誤認識を防止する。
 - **新築予定マンション築年数上限の調整 (#1460)**: `PropertyDataValidator._validate_age` の未来年上限を現在年 `+ 5` 年へ引き上げ、大規模再開発タワー等の竣工3〜5年前販売物件（例: 2026年時点で2030年3月完成予定）の誤検知を防止する。
+
+## 仕様追記 (2026-12-14 #2165)
+- **バス利用交通表記のパース対応 (`KenbiyaParserBase._parse_traffic` / `BaseParser._extract_bus_stop_from_text`)**:
+  - 健美家詳細ページの `交通` 欄に記載される `JR横浜線 橋本駅 バス32分 徒歩5分（バス：関停留所）` のようなバス利用表記を `KenbiyaParserBase._parse_traffic` で抽出し、`railway{N}`・`station{N}`・`busUse{N}=1`・`busWalkMinute{N}`・`busWalkMinute{N}Str`・`busStation{N}`・`railwayWalkMinute{N}`・`walkMinutes{N}` を設定する。
+  - `BaseParser._extract_bus_stop_from_text` で `（バス：XXX停留所）` 形式のバス停名を `_extract_standalone_bus_stop` 経由でフォールバック抽出する。
+
