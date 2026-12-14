@@ -1106,6 +1106,9 @@ stateDiagram-v2
 - **Cloud Run IAM 認証必須化 (`terraform/cloud_run_api_service.tf`, Issue #2184)**:
   - `google_cloud_run_v2_service_iam_member.estimation_api_public_access`（`member = "allUsers"`）を削除する。
   - `google_cloud_run_v2_service_iam_member.estimation_api_invoker` により `crawler_runner` SA に `roles/run.invoker` を付与し、追加の呼び出し元（Next.js サーバー SA / GAS SA 等）は `var.estimation_api_invoker_members`（`set(string)`）経由の `for_each` で個別に許可する。
+- **物件ビューワー専用 SA & OIDC 認証付きヘルスチェック (Issue #2189)**:
+  - `terraform/cloud_run_api_service.tf` に `google_service_account.viewer_invoker`（`viewer-api-invoker-${var.environment}`）を定義し、`estimation_api_viewer_invoker` および `estimation_api_scheduler_invoker` に `roles/run.invoker` を付与する。
+  - `terraform/scheduler.tf` に `google_cloud_scheduler_job.estimation_api_healthcheck`（5分間隔・`GET /health`・`oidc_token` 認証）を追加し、`src/crawler/scripts/setup_new_relic_synthetics.py` に `--disable` オプションを追加する。
 
 
 

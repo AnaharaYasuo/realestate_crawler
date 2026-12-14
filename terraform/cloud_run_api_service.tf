@@ -131,6 +131,13 @@ resource "google_cloud_run_v2_service" "estimation_api_service" {
   }
 }
 
+# 物件ビューワー (Next.js BFF) 専用の最小権限サービスアカウント
+resource "google_service_account" "viewer_invoker" {
+  account_id   = "viewer-api-invoker-${var.environment}"
+  display_name = "RealEstate Viewer API Invoker (${var.environment})"
+  description  = "Dedicated least-privilege SA for Next.js property viewer to invoke realestate-api via Cloud Run IAM"
+}
+
 # Cloud Run IAM 認証必須化 (allUsers を廃止し、認可済みサービスアカウント/メンバーのみ呼出し許可)
 resource "google_cloud_run_v2_service_iam_member" "estimation_api_invoker" {
   project  = var.project_id
@@ -138,6 +145,22 @@ resource "google_cloud_run_v2_service_iam_member" "estimation_api_invoker" {
   name     = google_cloud_run_v2_service.estimation_api_service.name
   role     = "roles/run.invoker"
   member   = "serviceAccount:${google_service_account.crawler_runner.email}"
+}
+
+resource "google_cloud_run_v2_service_iam_member" "estimation_api_viewer_invoker" {
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.estimation_api_service.name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${google_service_account.viewer_invoker.email}"
+}
+
+resource "google_cloud_run_v2_service_iam_member" "estimation_api_scheduler_invoker" {
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.estimation_api_service.name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${google_service_account.scheduler_invoker.email}"
 }
 
 resource "google_cloud_run_v2_service_iam_member" "estimation_api_additional_invokers" {
