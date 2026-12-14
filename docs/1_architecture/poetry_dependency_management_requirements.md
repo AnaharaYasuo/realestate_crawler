@@ -20,3 +20,5 @@
 ## 4. 関連 Issue
 * GitHub Issue #358
 * 先行: #339 / PR #344
+* GitHub Issue #2175: `poetry update --lock` による Python 依存パッケージ最新化、`curl-cffi` の `pyproject.toml` 統合、`requirements.txt` 同期、`Dockerfile` の旧 `django==5.2.19` ピン留め削除、および npm パッケージ（`@slack/bolt`, `@slack/web-api`）最新化
+
