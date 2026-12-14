@@ -222,8 +222,8 @@ def _start_proxysql_vm_if_needed(gcloud_bin: str, vm_name: str, vm_zone: str) ->
         timeout=120,
         check=False,
     )
-    if start_res.returncode != 0:
-        err_output = f"{start_res.stderr or ''}\n{start_res.stdout or ''}"
+    if getattr(start_res, "returncode", 0) != 0:
+        err_output = f"{getattr(start_res, 'stderr', '') or ''}\n{getattr(start_res, 'stdout', '') or ''}"
         if "ZONE_RESOURCE_POOL_EXHAUSTED" not in err_output:
             logging.warning(f"[KENBIYA_PROXYSQL_RECOVERY] Failed to start {vm_name}: {err_output.strip()}")
             return
