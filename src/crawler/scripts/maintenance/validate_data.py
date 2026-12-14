@@ -23,11 +23,14 @@ while True:
     _cur = _parent
 
 from asgiref.sync import async_to_sync
-from django.db import OperationalError, close_old_connections, transaction
+from django.db import OperationalError, close_old_connections, connection, transaction
 from django.utils import timezone
 from package.models.evaluation import PropertyEvaluation
 from package.site_registry import SiteRegistry
-from package.utils.data_validator import PropertyDataValidator, apply_integrity_transition
+from package.utils.data_validator import (
+    PropertyDataValidator,
+    apply_integrity_transition,
+)
 from package.utils.db_timeouts import bound_mysql_timeouts
 from package.utils.slack import send_dev_report, verify_url_active
 
@@ -169,12 +172,31 @@ async def _run_parallel_validation(
     return await asyncio.gather(*coros)
 
 
+_LOCK_CONTENTION_MARKERS = ("1205", "1213", "lock wait timeout", "deadlock")
+MAX_CONSECUTIVE_SAVE_ERRORS = 10
+
+
 def _safe_close_old_connections() -> None:
     """Close stale DB connections when DB access is active; ignore pytest-django blocked non-DB unit tests."""
     try:
         close_old_connections()
     except RuntimeError:
         return
+
+
+def _safe_reset_connection() -> None:
+    """Force-close the active DB connection so stale transactions/locks are cleared before retry."""
+    try:
+        connection.close()
+    except RuntimeError:
+        pass
+    _safe_close_old_connections()
+
+
+def _is_lock_contention_error(exc: Exception) -> bool:
+    """Return True if the OperationalError indicates a MySQL lock wait timeout (1205) or deadlock (1213)."""
+    msg = str(exc).lower()
+    return any(marker in msg for marker in _LOCK_CONTENTION_MARKERS)
 
 
 def _fetch_eval_chunk_with_retry(chunk: list[str], max_retries: int = 3) -> list[PropertyEvaluation]:
@@ -226,18 +248,25 @@ def _fetch_model_candidates_with_retry(model_cls: Any, since_date: Any, max_retr
     return []
 
 
-def _save_eval_with_retry(eval_rec: PropertyEvaluation, max_retries: int = 3) -> None:
+def _save_eval_with_retry(eval_rec: PropertyEvaluation, max_retries: int = 5) -> None:
     for attempt in range(max_retries):
         try:
             with transaction.atomic():
                 eval_rec.save()
             return
         except OperationalError as oe:
-            _safe_close_old_connections()
+            _safe_reset_connection()
             if attempt >= max_retries - 1:
                 raise
-            logger.warning("OperationalError saving PropertyEvaluation (attempt %d/%d): %s", attempt + 1, max_retries, oe)
-            time.sleep(0.2 * (attempt + 1))
+            backoff = min(1.0 * (2 ** attempt), 16.0) if _is_lock_contention_error(oe) else 0.5 * (attempt + 1)
+            logger.warning(
+                "OperationalError saving PropertyEvaluation (attempt %d/%d, backoff=%.1fs): %s",
+                attempt + 1,
+                max_retries,
+                backoff,
+                oe,
+            )
+            time.sleep(backoff)
 
 
 def validate_data(
@@ -286,7 +315,7 @@ def validate_data(
         else:
             logger.info("Full scan mode enabled via days/VALIDATE_DATA_DAYS=0.")
             
-    since_date = (datetime.datetime.now(tz=datetime.timezone.utc).date() - datetime.timedelta(days=days_limit)) if days_limit else None
+    since_date = (datetime.datetime.now(tz=datetime.UTC).date() - datetime.timedelta(days=days_limit)) if days_limit else None
     
     anomalies = []
     delisted_count = 0
@@ -320,15 +349,34 @@ def validate_data(
             skip_url_check=skip_url_check,
         )
         _safe_close_old_connections()
+        consecutive_save_errors = 0
+        total_save_errors = 0
         for res, eval_rec in results:
             if eval_rec:
-                _save_eval_with_retry(eval_rec)
+                try:
+                    _save_eval_with_retry(eval_rec)
+                    consecutive_save_errors = 0
+                except OperationalError as oe:
+                    consecutive_save_errors += 1
+                    total_save_errors += 1
+                    logger.error(
+                        "Failed to save PropertyEvaluation for %s after retries (consecutive=%d/%d): %s",
+                        res.get("url", "unknown"),
+                        consecutive_save_errors,
+                        MAX_CONSECUTIVE_SAVE_ERRORS,
+                        oe,
+                    )
+                    if consecutive_save_errors >= MAX_CONSECUTIVE_SAVE_ERRORS:
+                        raise
 
             if res["status"] == "delisted":
                 delisted_count += 1
             elif res["status"] == "invalid":
                 recrawl_queued_count += 1
                 anomalies.append(res)
+
+        if total_save_errors:
+            logger.warning("Completed PropertyEvaluation saves with %d non-fatal OperationalError(s).", total_save_errors)
                         
     logger.info(
         "Scan finished. Anomalies: %d, Delisted: %d, Auto-Heal queued: %d",
@@ -346,7 +394,7 @@ def validate_data(
         if os.path.exists(script_path):
             subprocess.run([sys.executable, script_path], check=True)
         
-        today_str = datetime.datetime.now(tz=datetime.timezone.utc).date().strftime("%Y%m%d")
+        today_str = datetime.datetime.now(tz=datetime.UTC).date().strftime("%Y%m%d")
         current_dir = os.path.dirname(os.path.abspath(__file__))
         project_root = os.path.dirname(os.path.dirname(os.path.dirname(current_dir)))
         report_path = os.path.join(project_root, "logs", f"error_report_{today_str}.json")
