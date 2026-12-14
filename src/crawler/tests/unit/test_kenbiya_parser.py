@@ -931,6 +931,67 @@ async def test_kenbiya_multi_area_crawls_all_four_prefectures_before_detail_disp
     assert res == [f"{a}re_1/" for a in areas]
 
 
+def test_kenbiya_parse_traffic_with_bus_and_stop_name():
+    """Issue #2165: 健美家のバス利用交通表記（例: JR横浜線 橋本駅 バス32分 徒歩5分（バス：関停留所））の抽出テスト"""
+    from bs4 import BeautifulSoup
+    from package.parser.kenbiyaParser import KenbiyaKodateParser
+    from package.models.kenbiya import KenbiyaKodate
+
+    html = """
+    <html><body><div id="box_tbl_detail" class="property"><dl>
+      <dt>物件名</dt><dd><h2>青山戸建</h2></dd>
+      <dt>価格</dt><dd>748万円</dd>
+      <dt>交通</dt><dd>
+        JR横浜線 橋本駅 バス32分 徒歩5分（バス：関停留所）
+      </dd>
+      <dt>所在地</dt><dd>神奈川県相模原市緑区</dd>
+      <dt>築年月</dt><dd>1985年3月</dd>
+      <dt>土地面積</dt><dd>100.0㎡</dd>
+      <dt>建物面積</dt><dd>80.0㎡</dd>
+    </dl></div></body></html>
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    parser = KenbiyaKodateParser()
+    item = KenbiyaKodate()
+    parser._parsePropertyDetailPage(item, soup)
+
+    assert item.railway1 == "JR横浜線"
+    assert item.station1 == "橋本"
+    assert item.busUse1 == 1
+    assert item.busWalkMinute1 == 32
+    assert item.busWalkMinute1Str == "32"
+    assert item.busStation1 == "関"
+    assert item.railwayWalkMinute1 == 5
+    assert item.walkMinutes1 == 5
+
+
+def test_kenbiya_parse_traffic_bus_followed_by_walk_route():
+    """Issue #2165: 1路線目がバス利用・2路線目が徒歩のみの場合に順序とバス情報が正しく抽出されること"""
+    from package.parser.kenbiyaParser import KenbiyaKodateParser
+    from package.models.kenbiya import KenbiyaKodate
+
+    parser = KenbiyaKodateParser()
+    item = KenbiyaKodate()
+    traffic_text = (
+        "JR横浜線 橋本駅 バス32分 徒歩5分（バス：関停留所）\n"
+        "JR横浜線 相模原駅 徒歩15分"
+    )
+    parser._parse_traffic(item, traffic_text)
+
+    assert item.railway1 == "JR横浜線"
+    assert item.station1 == "橋本"
+    assert item.busUse1 == 1
+    assert item.busWalkMinute1 == 32
+    assert item.busStation1 == "関"
+    assert item.railwayWalkMinute1 == 5
+    assert item.walkMinutes1 == 5
+
+    assert item.railway2 == "JR横浜線"
+    assert item.station2 == "相模原"
+    assert item.railwayWalkMinute2 == 15
+    assert item.walkMinutes2 == 15
+
+
 
 
 
