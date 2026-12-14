@@ -251,6 +251,36 @@ New Relic Query Builder にて以下のクエリを実行することで、CPU�
    SELECT max(memoryUsageMb) AS 'Peak Mem MB', average(memoryPercent) AS 'Avg Mem %' FROM ContainerSample SINCE 7 days ago FACET parallel, playwright_parallel
    ```
 
+### 2.13 アプリ直接ログ送信 (APM Logs in Context) ＆ DB/API タイムアウト診断設計 (Issue #2193)
+1. **`newrelic_helper.py` での APM ログ直接転送デフォルト有効化**:
+   - `init_new_relic()` 実行時、以下の環境変数を `os.environ.setdefault(...)` で設定した上で `agent.initialize()` を呼び出す（呼び出し側で明示的に `"false"` が指定された場合はそれを尊重）:
+     - `NEW_RELIC_APPLICATION_LOGGING_ENABLED="true"`
+     - `NEW_RELIC_APPLICATION_LOGGING_FORWARDING_ENABLED="true"`
+     - `NEW_RELIC_APPLICATION_LOGGING_FORWARDING_CONTEXT_DATA_ENABLED="true"`
+     - `NEW_RELIC_APPLICATION_LOGGING_METRICS_ENABLED="true"`
+   - Python 標準 `logging` の全ログが `trace.id` / `span.id` / `entity.name` 付きで New Relic Logs（Live Tail）へ数秒遅延で直接転送される。
+2. **Cloud Logging Sink 二重取り込み防止 (`terraform/new_relic_gcp_integration.tf`)**:
+   - `google_logging_project_sink.new_relic_log_sink` のフィルタで `cloudsql_database` と `gce_instance`（ProxySQL VM）を全件維持しつつ、`cloud_run_revision` と `cloud_run_job` は `NOT logName:"run.googleapis.com%2Fstdout"` でアプリ通常出力を除外し、`requests`（504/5xx タイムアウト）・`stderr`・`system`（OOM/クラッシュ）のみ補完転送する。
+3. **全主要 Cloud Run サービス・ジョブへの New Relic 配線**:
+   - `estimation_api_service`, `crawler_worker_service`, `crawler_pipeline_job`, `ml_pipeline_job`, `crawler_dispatcher_job`, `recrawl_anomalies_job` に `NEW_RELIC_LICENSE_KEY`, `NEW_RELIC_APP_NAME`, `NEW_RELIC_DISTRIBUTED_TRACING_ENABLED`, `NEW_RELIC_APPLICATION_LOGGING_*` を注入。
+   - `run_ml_pipeline.py` / `run_dispatcher.py` にも `init_new_relic()` および終了時 `shutdown_new_relic()` を組み込む。
+4. **API スローリクエスト・DB障害診断フック (`api_logger.py`)**:
+   - `log_api_response`: 経過時間 `duration_ms >= API_SLOW_REQUEST_THRESHOLD_MS`（デフォルト `5000`）のとき `[API SlowRequest]` を `WARNING` ログ出力（`db_host`, `db_port`, `status`, `duration_ms` 付き）。
+   - `log_api_exception`（`app.teardown_request`）: 未捕捉例外発生時に `[API Exception]` を `ERROR` ログ出力（`endpoint`, `method`, `duration_ms`, `db_host`, `db_port`, `error_type`）し、`notice_error()` へ報告。
+5. **障害切り分け用 NRQL クエリ（Live Tail / Query Builder）**:
+   - **API の DB 接続エラー・スローリクエスト確認**:
+     ```sql
+     SELECT timestamp, level, message, `entity.name`, `trace.id` FROM Log WHERE `entity.name` LIKE 'realestate-api-%' AND (message LIKE '%[API SlowRequest]%' OR message LIKE '%[API Exception]%' OR message LIKE '%OperationalError%' OR message LIKE '%MySQL%' OR level IN ('ERROR', 'WARNING')) SINCE 1 hour ago LIMIT 100
+     ```
+   - **Cloud SQL / ProxySQL VM の稼働・エラー確認**:
+     ```sql
+     SELECT timestamp, severity, `resource.type`, message FROM Log WHERE `resource.type` IN ('cloudsql_database', 'gce_instance') SINCE 1 hour ago LIMIT 100
+     ```
+   - **同時実行中のクローラー・ML ジョブ負荷・DB 接続数確認**:
+     ```sql
+     SELECT max(dbConnectionsOpen), max(cpuPercent), max(memoryUsageMb) FROM ContainerSample FACET containerName SINCE 1 hour ago TIMESERIES
+     ```
+
 ## 3. テスト計画
 - `test_record_http_request`: 正常・ブロックステータス、レスポンス時間の送信検証。
 - `test_record_database_operation`: DB保存所要時間、件数、エラーの送信検証。
@@ -259,3 +289,5 @@ New Relic Query Builder にて以下のクエリを実行することで、CPU�
 - `test_container_sample_concurrency_and_net_rates`: `ContainerSample` への並列度情報およびネットワーク送受信レート付与の検証 (Issue #1185)。
 - `test_crawler_execution_concurrency_attributes`: `CrawlerExecution` への並列度情報付与の検証 (Issue #1185)。
 - `test_setup_new_relic_dashboard`: ダッシュボード削除および作成 GraphQL ペイロードの組み立てと有限タイムアウト処理を検証。
+- `test_new_relic_direct_log_forwarding`: APM ログ直接送信デフォルト有効化・オーバーライド、API スローリクエスト/例外診断ログ、全主要 Cloud Run Terraform 配線、二重取り込み除外フィルタ、バッチスクリプトの `init_new_relic`/`shutdown_new_relic` 呼び出しを検証 (Issue #2193)。
+

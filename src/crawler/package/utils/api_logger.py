@@ -1,15 +1,41 @@
 # -*- coding: utf-8 -*-
+import os
 import time
 import logging
 from typing import Any
 from flask import Flask, request, g
 
+from package.utils.newrelic_helper import notice_error
+
 logger = logging.getLogger(__name__)
+
+DEFAULT_SLOW_REQUEST_THRESHOLD_MS = 5000.0
 
 SENSITIVE_KEY_SUBSTRINGS = (
     "password", "secret", "token", "api_key", "apikey", "authorization",
     "cookie", "credential", "auth"
 )
+
+
+def _get_slow_request_threshold_ms() -> float:
+    """Resolve slow-request warning threshold in milliseconds."""
+    raw = os.getenv("API_SLOW_REQUEST_THRESHOLD_MS", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return DEFAULT_SLOW_REQUEST_THRESHOLD_MS
+
+
+def _get_db_target_context() -> tuple[str, str]:
+    """Return configured DB host and port for diagnostic log correlation."""
+    return (
+        os.getenv("DB_HOST", "unknown"),
+        os.getenv("DB_PORT", "unknown"),
+    )
 
 
 def mask_sensitive_data(data: Any) -> Any:
@@ -143,16 +169,58 @@ def log_api_response(response):
             f"[API Response] {request.method} {request.path} | "
             f"Status: {response.status_code} | Duration: {duration_ms}ms | Body: {resp_body}"
         )
+
+        threshold_ms = _get_slow_request_threshold_ms()
+        if duration_ms is not None and duration_ms >= threshold_ms:
+            db_host, db_port = _get_db_target_context()
+            logging.warning(
+                f"[API SlowRequest] {request.method} {request.path} | "
+                f"Status: {response.status_code} | Duration: {duration_ms}ms "
+                f"(threshold={threshold_ms}ms) | DB: {db_host}:{db_port}"
+            )
     except Exception as e:
         logging.warning(f"Failed to log API response payload: {e}")
 
     return response
 
 
+def log_api_exception(exc: BaseException | None) -> None:
+    """未捕捉例外（DB接続タイムアウト・OperationalError等）発生時の診断ログ＆New Relic報告フック"""
+    if exc is None or _is_skip_path(request.path):
+        return
+
+    try:
+        start_t = getattr(g, 'request_start_time', None)
+        duration_ms = round((time.time() - start_t) * 1000, 2) if start_t else None
+        db_host, db_port = _get_db_target_context()
+        err_type = type(exc).__name__
+        err_msg = get_logged_body_preview(str(exc), max_len=1000)
+
+        logging.error(
+            f"[API Exception] {request.method} {request.path} | "
+            f"Error: {err_type}: {err_msg} | Duration: {duration_ms}ms | DB: {db_host}:{db_port}"
+        )
+        if isinstance(exc, Exception):
+            notice_error(
+                exc,
+                custom_params={
+                    "endpoint": request.path,
+                    "method": request.method,
+                    "duration_ms": duration_ms,
+                    "db_host": db_host,
+                    "db_port": db_port,
+                    "error_type": err_type,
+                },
+            )
+    except Exception as e:
+        logging.warning(f"Failed to log API exception diagnostic: {e}")
+
+
 def setup_api_logging(app: Flask) -> None:
     """
-    Flask アプリケーションに対してリクエスト・レスポンスの送受信ペイロードログフックを登録します。
+    Flask アプリケーションに対してリクエスト・レスポンスおよび例外診断ログフックを登録します。
     """
     app.before_request(log_api_request)
     app.after_request(log_api_response)
+    app.teardown_request(log_api_exception)
 
