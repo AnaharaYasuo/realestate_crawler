@@ -576,42 +576,45 @@ def _set_instance_machine_type(
     return False
 
 
-def _execute_instance_action_once(
+def _execute_instance_action_via_compute_v1(
     action: str,
     project: str,
     zone: str,
     instance_name: str,
     compute_module: Any,
+) -> tuple[bool, bool]:
+    """Execute a single start/stop attempt via compute_v1. Returns (succeeded, is_zone_exhausted)."""
+    if compute_module is None or not hasattr(compute_module, "InstancesClient"):
+        return False, False
+    try:
+        client = compute_module.InstancesClient()
+        method = getattr(client, action)
+        op = method(project=project, zone=zone, instance=instance_name)
+        if hasattr(op, "result") and callable(op.result):
+            op.result(timeout=120.0)
+        logger.info(
+            f"Instance {action} operation submitted via compute_v1: {getattr(op, 'name', op)}"
+        )
+        return True, False
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Failed to {action} instance via compute_v1: {e}")
+        return False, ZONE_RESOURCE_POOL_EXHAUSTED_MARKER in str(e)
+
+
+def _execute_instance_action_via_rest(
+    action: str,
+    project: str,
+    zone: str,
+    instance_name: str,
     token_fn: Callable[[], str | None],
 ) -> tuple[bool, bool]:
-    """Execute a single start/stop attempt. Returns (succeeded, is_zone_exhausted)."""
-    zone_exhausted = False
-    if compute_module is not None and hasattr(compute_module, "InstancesClient"):
-        try:
-            client = compute_module.InstancesClient()
-            method = getattr(client, action)
-            op = method(
-                project=project,
-                zone=zone,
-                instance=instance_name,
-            )
-            if hasattr(op, "result") and callable(op.result):
-                op.result(timeout=120.0)
-            logger.info(
-                f"Instance {action} operation submitted via compute_v1: {getattr(op, 'name', op)}"
-            )
-            return True, False
-        except Exception as e:  # noqa: BLE001
-            if ZONE_RESOURCE_POOL_EXHAUSTED_MARKER in str(e):
-                zone_exhausted = True
-            logger.warning(f"Failed to {action} instance via compute_v1: {e}")
-
+    """Execute a single start/stop attempt via REST API. Returns (succeeded, is_zone_exhausted)."""
     token = token_fn()
     if not token:
         logger.error(
             f"No GCP access token available to {action} ProxySQL instance via REST."
         )
-        return False, zone_exhausted
+        return False, False
 
     url = f"https://compute.googleapis.com/compute/v1/projects/{project}/zones/{zone}/instances/{instance_name}/{action}"
     try:
@@ -623,15 +626,32 @@ def _execute_instance_action_once(
                 f"Instance {action} operation submitted via REST API: HTTP {resp.status_code}"
             )
             return True, False
-        if ZONE_RESOURCE_POOL_EXHAUSTED_MARKER in (resp.text or ""):
-            zone_exhausted = True
         logger.error(f"REST API {action} failed: HTTP {resp.status_code} - {resp.text}")
+        return False, ZONE_RESOURCE_POOL_EXHAUSTED_MARKER in (resp.text or "")
     except Exception as e:  # noqa: BLE001
-        if ZONE_RESOURCE_POOL_EXHAUSTED_MARKER in str(e):
-            zone_exhausted = True
         logger.warning(f"REST API {action} request error: {e}")
+        return False, ZONE_RESOURCE_POOL_EXHAUSTED_MARKER in str(e)
 
-    return False, zone_exhausted
+
+def _execute_instance_action_once(
+    action: str,
+    project: str,
+    zone: str,
+    instance_name: str,
+    compute_module: Any,
+    token_fn: Callable[[], str | None],
+) -> tuple[bool, bool]:
+    """Execute a single start/stop attempt. Returns (succeeded, is_zone_exhausted)."""
+    ok, v1_exhausted = _execute_instance_action_via_compute_v1(
+        action, project, zone, instance_name, compute_module
+    )
+    if ok:
+        return True, False
+
+    rest_ok, rest_exhausted = _execute_instance_action_via_rest(
+        action, project, zone, instance_name, token_fn
+    )
+    return rest_ok, (v1_exhausted or rest_exhausted)
 
 
 def _execute_instance_action(
