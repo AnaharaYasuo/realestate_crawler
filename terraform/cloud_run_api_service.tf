@@ -47,6 +47,10 @@ resource "google_cloud_run_v2_service" "estimation_api_service" {
         value = "true"
       }
       env {
+        name  = "API_PUBLIC_ONLY"
+        value = "true"
+      }
+      env {
         name  = "LOG_FORMAT"
         value = "json"
       }

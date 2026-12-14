@@ -118,6 +118,49 @@ def _parse_allowed_emails() -> set[str]:
     return {entry.strip().lower() for entry in raw.split(",") if entry.strip()}
 
 
+def _verify_google_id_token(token: str) -> tuple[str | None, tuple[Any, int] | None]:
+    try:
+        from google.auth import exceptions as google_exceptions
+        from google.auth.transport import requests as google_requests
+        from google.oauth2 import id_token as google_id_token
+    except ImportError:
+        logger.error("google-auth is not installed; cannot verify Google ID token")
+        return None, _error_response("Server configuration error: google-auth is unavailable", 500)
+
+    audience = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip() or None
+    try:
+        claims = google_id_token.verify_oauth2_token(
+            token,
+            google_requests.Request(),
+            audience=audience,
+        )
+    except (ValueError, google_exceptions.GoogleAuthError) as exc:
+        logger.warning("Google ID token verification failed: %s", exc)
+        return None, _error_response("Unauthorized: Invalid Google ID token", 401)
+
+    if not claims.get("email_verified"):
+        return None, _error_response("Forbidden: Google account email is not verified", 403)
+
+    email = str(claims.get("email", "")).strip().lower()
+    if not email:
+        return None, _error_response("Unauthorized: Google ID token missing email claim", 401)
+    return email, None
+
+
+def _extract_bearer_token() -> str | None:
+    auth_header = request.headers.get("Authorization", "").strip()
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip()
+        return token or None
+    return None
+
+
+def _is_email_allowed(email: str, allowed_emails: set[str]) -> bool:
+    return bool(email) and any(
+        hmac.compare_digest(email, candidate) for candidate in allowed_emails
+    )
+
+
 def _check_viewer_auth() -> tuple[Any, int] | None:
     is_cloud = os.getenv("IS_CLOUD", "").lower() in ("true", "1")
     required_key = os.getenv("ESTIMATION_API_KEY", "")
@@ -131,12 +174,21 @@ def _check_viewer_auth() -> tuple[Any, int] | None:
         return _error_response("Unauthorized: Invalid or missing X-API-KEY header", 401)
 
     allowed_emails = _parse_allowed_emails()
+    bearer_token = _extract_bearer_token()
+    if bearer_token is not None:
+        verified_email, err = _verify_google_id_token(bearer_token)
+        if err is not None:
+            return err
+        if allowed_emails and not _is_email_allowed(verified_email or "", allowed_emails):
+            return _error_response("Forbidden: Google account is not authorized", 403)
+        return None
+
+    if os.getenv("REQUIRE_GOOGLE_ID_TOKEN", "").lower() in ("true", "1"):
+        return _error_response("Unauthorized: Missing Authorization Bearer Google ID token", 401)
+
     if allowed_emails:
         user_email = request.headers.get("X-Viewer-User-Email", "").strip().lower()
-        is_allowed = bool(user_email) and any(
-            hmac.compare_digest(user_email, candidate) for candidate in allowed_emails
-        )
-        if not is_allowed:
+        if not _is_email_allowed(user_email, allowed_emails):
             return _error_response("Forbidden: X-Viewer-User-Email is not authorized", 403)
 
     return None

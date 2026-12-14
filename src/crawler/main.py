@@ -22,6 +22,7 @@ import time
 import inspect
 import asyncio
 import datetime
+import hmac
 import html
 import uuid
 from typing import Any
@@ -180,43 +181,79 @@ app.register_blueprint(viewer_api_bp)
 # リクエスト・レスポンスの送受信ペイロード構造化ログ出力設定
 setup_api_logging(app)
 
+_PUBLIC_API_EXACT_PATHS = frozenset(("/", "/health", "/api/health", "/docs", "/api/openapi.yaml"))
+_PUBLIC_API_PREFIXES = ("/docs/", "/api/evaluation/", "/api/viewer/")
+
+
+def _is_truthy_env(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in ("true", "1")
+
+
+def _is_public_api_path(path: str) -> bool:
+    return path in _PUBLIC_API_EXACT_PATHS or path.startswith(_PUBLIC_API_PREFIXES)
+
+
+def _verify_api_key(is_cloud: bool):
+    api_key = os.getenv("ESTIMATION_API_KEY", "")
+    request_key = request.headers.get("X-API-KEY", "")
+
+    if is_cloud and not api_key:
+        return {
+            "success": False,
+            "message": "Server configuration error: ESTIMATION_API_KEY is not configured"
+        }, 500
+
+    if api_key and not hmac.compare_digest(request_key, api_key):
+        return {
+            "success": False,
+            "message": "Unauthorized: Invalid or missing X-API-KEY header"
+        }, 401
+
+    return None
+
+
 @app.before_request
 def enforce_api_authentication():
     # OPTIONS は CORS プリフライトのため無条件で許可
     if request.method == 'OPTIONS':
         return "", 200
 
-    # ドキュメント（Swagger UI, OpenAPI spec）は公開アクセス許可
-    if request.path in ('/docs', '/api/openapi.yaml') or request.path.startswith('/docs/'):
-        return None
+    # 外部公開専用モード (realestate-api-*): 推論・ビューワー・ヘルスチェック以外のルートを遮断
+    if _is_truthy_env("API_PUBLIC_ONLY") and not _is_public_api_path(request.path):
+        return {
+            "success": False,
+            "message": "Forbidden: Endpoint is not available on public API service"
+        }, 403
 
     # ヘルスチェックエンドポイント
     if request.path in ('/', '/health', '/api/health'):
         return None
 
-    # すべての /api/ エンドポイントに API キー認証を適用
-    if request.path.startswith('/api/'):
-        api_key = os.getenv("ESTIMATION_API_KEY", "")
-        request_key = request.headers.get("X-API-KEY", "")
+    is_cloud = _is_truthy_env("IS_CLOUD")
+    is_docs_path = request.path in ('/docs', '/api/openapi.yaml') or request.path.startswith('/docs/')
 
-        if os.getenv("IS_CLOUD") and not api_key:
-            return {
-                "success": False,
-                "message": "Server configuration error: ESTIMATION_API_KEY is not configured"
-            }, 500
+    # ドキュメント（Swagger UI, OpenAPI spec）はローカル開発時のみ無認証許可（本番 IS_CLOUD=true では認証必須）
+    if is_docs_path and not is_cloud:
+        return None
 
-        if api_key and request_key != api_key:
-            return {
-                "success": False,
-                "message": "Unauthorized: Invalid or missing X-API-KEY header"
-            }, 401
+    # すべての /api/ エンドポイント（および本番環境の Swagger/OpenAPI）に API キー認証を適用
+    if request.path.startswith('/api/') or (is_docs_path and is_cloud):
+        return _verify_api_key(is_cloud)
 
     return None
 
 
 @app.after_request
 def add_cors_headers(response):
-    response.headers['Access-Control-Allow-Origin'] = '*'
+    allowed_origins_raw = os.getenv("CORS_ALLOWED_ORIGINS", "").strip()
+    if allowed_origins_raw:
+        allowed_origins = {o.strip() for o in allowed_origins_raw.split(",") if o.strip()}
+        origin = request.headers.get("Origin", "").strip()
+        if origin and origin in allowed_origins:
+            response.headers['Access-Control-Allow-Origin'] = origin
+            response.headers['Vary'] = 'Origin'
+    else:
+        response.headers['Access-Control-Allow-Origin'] = '*'
     response.headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'
     response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-API-KEY, X-Viewer-User-Email'
     return response

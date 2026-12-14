@@ -49,6 +49,13 @@
 - `PropertyEvaluation` を `total_investment_score` 降順（上限200件、`company` / `property_type` / `q` クエリ対応）で取得し、`SiteRegistry` 経由で各社テーブル・`MunicipalPotential`・`StationPotential` とバッチ結合（N+1 回避）すること。
 - レスポンスは `{"items": [...], "syncedAt": "<ISO日時>"}` 形式で、基本物件属性・路線配列 `routes`・`evaluation`・`municipalPotential`・`stationPotential` を返却すること。
 
+#### FR-SEC-2176: 外部公開 API エンドポイント セキュリティ強化 (Issue #2176)
+- **外部公開 API サーフェス最小化 (`API_PUBLIC_ONLY=true`)**: `realestate-api-*` では価格推定 (`/api/evaluation/*`)・物件ビューワー (`/api/viewer/*`)・ヘルスチェック (`/`, `/health`, `/api/health`)・OpenAPI (`/docs`, `/api/openapi.yaml`) 以外の管理・クローラー起動・停止系エンドポイント (`/api/kill`, `/api/crawl/task`, 各社クローラールート等) を `403 Forbidden` で遮断すること。
+- **API キー定数時間比較**: `src/crawler/main.py` の `X-API-KEY` 検証は `hmac.compare_digest` による定数時間比較を行うこと。
+- **本番環境 Swagger UI / OpenAPI 認証保護**: `IS_CLOUD=true` 環境では `/docs`, `/docs/*`, `/api/openapi.yaml` にも `X-API-KEY` 認証を必須とすること（ローカル開発環境では従来通り無認証アクセスを許可）。
+- **CORS オリジン制限 (`CORS_ALLOWED_ORIGINS`)**: 環境変数 `CORS_ALLOWED_ORIGINS`（カンマ区切り）が設定されている場合、許可オリジンに一致するリクエストにのみ `Access-Control-Allow-Origin` と `Vary: Origin` を付与すること。
+- **Google ID トークン (JWT) 署名検証**: 物件ビューワー API (`viewer_api_routes.py`) において、`Authorization: Bearer <id_token>` が渡された場合は `google.oauth2.id_token.verify_oauth2_token` で署名・`email_verified`・`ALLOWED_GOOGLE_EMAILS` を検証すること。また `REQUIRE_GOOGLE_ID_TOKEN=true` 設定時は平文 `X-Viewer-User-Email` ヘッダーによるフォールバックを拒否し `401` を返却すること。
+
 #### FR-EST-004: マクロ経済指標の自動結合
 - 国土交通省不動産価格指数、新発10年物国債利回り、日経平均株価、東証REIT指数、建設物価指数等のマクロ経済時系列データを物件の掲載年月（`inputDate`）に連動して特徴量に結合すること。
 - 年代別の市場相場変動をモデルが説明可能とし、過去データ（2019〜2024）と現在（2026年）の価格水準差を吸収すること。

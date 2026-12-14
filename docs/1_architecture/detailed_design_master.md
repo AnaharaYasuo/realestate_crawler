@@ -1088,5 +1088,22 @@ stateDiagram-v2
 - **レスポンス形式**:
   - `{"items": [...], "syncedAt": "<UTC ISO-8601>"}` を返却し、各要素に物件基本属性・`routes`・`evaluation`（30項目）・`municipalPotential`（7項目）・`stationPotential`（3項目）を含める。
 
+---
+
+## 11. 外部公開 API セキュリティ強化 内部設計 (Issue #2176)
+
+- **外部公開ルート制限 (`src/crawler/main.py`: `enforce_api_authentication`)**:
+  - 環境変数 `API_PUBLIC_ONLY` が `true` / `1` の場合、許可プレフィックス（`/`, `/health`, `/api/health`, `/docs`, `/api/openapi.yaml`, `/api/evaluation/`, `/api/viewer/`）以外のパスを `403 Forbidden` で遮断する。
+  - `terraform/cloud_run_api_service.tf` の `realestate-api-*` コンテナ環境変数に `API_PUBLIC_ONLY=true` を設定する（`realestate-crawler-worker-*` の `/api/crawl/task` は影響を受けない）。
+- **定数時間比較 & 本番 Swagger 保護 (`src/crawler/main.py`)**:
+  - `X-API-KEY` の照合に `hmac.compare_digest(request_key, api_key)` を使用する。
+  - `IS_CLOUD` が `true` / `1` の場合は `/docs`, `/docs/*`, `/api/openapi.yaml` を認証除外から外し、`X-API-KEY` 認証を強制する。
+- **CORS オリジン制御 (`src/crawler/main.py`: `add_cors_headers`)**:
+  - 環境変数 `CORS_ALLOWED_ORIGINS`（カンマ区切り）が設定されている場合、リクエストの `Origin` ヘッダーが許可リストに含まれる場合のみ `Access-Control-Allow-Origin: <origin>` と `Vary: Origin` を設定する（未設定時は従来通り `*`）。
+- **Google ID トークン検証 (`src/crawler/routes/viewer_api_routes.py`: `_verify_google_id_token`)**:
+  - `Authorization: Bearer <token>` ヘッダーが存在する場合、`google.oauth2.id_token.verify_oauth2_token(token, google_requests.Request(), audience=os.getenv("GOOGLE_OAUTH_CLIENT_ID") or None)` で署名検証し、`email_verified` が真かつ `email` が `ALLOWED_GOOGLE_EMAILS`（設定時）に含まれることを検証する。
+  - `REQUIRE_GOOGLE_ID_TOKEN=true` 設定時は `Authorization: Bearer` が必須となり、平文 `X-Viewer-User-Email` のみのリクエストは `401 Unauthorized` で拒否する。
+
+
 
 
