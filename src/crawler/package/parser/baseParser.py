@@ -1534,7 +1534,7 @@ class ParserBase(metaclass=ABCMeta):
     @staticmethod
     def _strip_bus_stop_affixes(stop: str) -> str:
         stop = stop.strip()
-        for pfx in ("バス停", "停留所", "停"):
+        for pfx in ("バス：", "バス:", "バス停", "停留所", "停"):
             if stop.startswith(pfx) and len(stop) > len(pfx):
                 stop = stop[len(pfx) :].strip()
         for sfx in ("バス停", "停留所", "停"):
@@ -1803,6 +1803,15 @@ class ParserBase(metaclass=ABCMeta):
         if cls._apply_bus_ride_with_minutes(item, target_bus_text):
             return
         cls._apply_standalone_bus_info(item, target_bus_text)
+        if (
+            "バス" in (text or "")
+            and getattr(item, "busUse1", None) in (None, 0)
+            and getattr(item, "railwayWalkMinute1", None) in (None, 0)
+        ):
+            joined = " ".join((text or "").splitlines())
+            if not cls._apply_standard_bus_line(item, joined):
+                if not cls._apply_bus_ride_with_minutes(item, joined):
+                    cls._apply_standalone_bus_info(item, joined)
 
     @staticmethod
     def _normalize_station_name(station: str) -> str:

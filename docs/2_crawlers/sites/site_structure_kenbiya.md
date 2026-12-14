@@ -80,4 +80,8 @@
 - **バス利用交通表記のパース対応 (`KenbiyaParserBase._parse_traffic` / `BaseParser._extract_bus_stop_from_text`)**:
   - 健美家詳細ページの `交通` 欄に記載される `JR横浜線 橋本駅 バス32分 徒歩5分（バス：関停留所）` のようなバス利用表記を `KenbiyaParserBase._parse_traffic` で抽出し、`railway{N}`・`station{N}`・`busUse{N}=1`・`busWalkMinute{N}`・`busWalkMinute{N}Str`・`busStation{N}`・`railwayWalkMinute{N}`・`walkMinutes{N}` を設定する。
   - `BaseParser._extract_bus_stop_from_text` で `（バス：XXX停留所）` 形式のバス停名を `_extract_standalone_bus_stop` 経由でフォールバック抽出する。
+- **全サイト交通領域のバス文言チェック・抽出保証 (2026-12-14 #2172)**:
+  - `adcastParser.py` / `hasekoParser.py` / `ietanParser.py` / `tohoParser.py` の全種別 `_parsePropertyDetailPage` で `self._populateTraffic(item, item.traffic)` を明示呼び出しする。
+  - `KenbiyaParserBase._parse_traffic` で `"バス" in traffic_text` かつ `busUse1` 未設定時は `self._apply_bus_fields` へフォールバックする。
+  - `BaseParser._apply_bus_fields` で1行目に駅名のみ・2行目に `バスN分` がある複数行テキストもフォールバック抽出する。
 

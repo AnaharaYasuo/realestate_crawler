@@ -450,6 +450,8 @@ class IetanMansionParser(IetanBaseParser, MansionParserBase):
         item.address = self._parseAddress(response, specs)
 
         item.traffic = self._parseTransport1(response, specs)
+        if item.traffic:
+            self._populateTraffic(item, item.traffic)
 
         item.senyuMenseki = self._parseSenyuMenseki(response, specs)
 
@@ -546,6 +548,8 @@ class IetanKodateParser(IetanBaseParser, KodateParserBase):
         item.address = self._parseAddress(response, specs)
 
         item.traffic = self._parseTransport1(response, specs)
+        if item.traffic:
+            self._populateTraffic(item, item.traffic)
 
         item.tochiMenseki = self._parseTochiMenseki(response, specs)
 
@@ -622,6 +626,8 @@ class IetanTochiParser(IetanBaseParser, TochiParserBase):
         item.address = self._parseAddress(response, specs)
 
         item.traffic = self._parseTransport1(response, specs)
+        if item.traffic:
+            self._populateTraffic(item, item.traffic)
 
         item.tochiMenseki = self._parseTochiMenseki(response, specs)
 

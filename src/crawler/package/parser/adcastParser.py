@@ -211,6 +211,8 @@ class AdCastKodateParser(AdCastBaseParser, KodateParserBase):
         item.price = self._parsePrice(response, specs) or 0
         item.address = self._parseAddress(response, specs)
         item.traffic = self._parseTransport1(response, specs)
+        if item.traffic:
+            self._populateTraffic(item, item.traffic)
         item.tochiMenseki = self._parseTochiMenseki(response, specs)
         item.tochiMensekiStr = specs.get("土地面積", "")
         item.tatemonoMenseki = self._parseTatemonoMenseki(response, specs)
@@ -244,6 +246,8 @@ class AdCastTochiParser(AdCastBaseParser, TochiParserBase):
         item.price = self._parsePrice(response, specs) or 0
         item.address = self._parseAddress(response, specs)
         item.traffic = self._parseTransport1(response, specs)
+        if item.traffic:
+            self._populateTraffic(item, item.traffic)
         item.tochiMenseki = self._parseTochiMenseki(response, specs)
         item.tochiMensekiStr = specs.get("土地面積", "")
         item.youtoChiiki = self._parseYoutoChiiki(response, specs)

@@ -287,6 +287,8 @@ class TohoMansionParser(TohoBaseParser, MansionParserBase):
         item.price = self._parsePrice(response, specs) or 0
         item.address = self._parseAddress(response, specs)
         item.traffic = self._parseTransport1(response, specs)
+        if item.traffic:
+            self._populateTraffic(item, item.traffic)
         item.senyuMenseki = self._parseSenyuMenseki(response, specs)
         item.madori = self._parseMadori(response, specs)
         item.chikunengetsu = self._parseChikunengetsu(response, specs)
@@ -334,6 +336,8 @@ class TohoKodateParser(TohoBaseParser, KodateParserBase):
         item.price = self._parsePrice(response, specs) or 0
         item.address = self._parseAddress(response, specs)
         item.traffic = self._parseTransport1(response, specs)
+        if item.traffic:
+            self._populateTraffic(item, item.traffic)
         item.tochiMenseki = self._parseTochiMenseki(response, specs)
         item.tochiMensekiStr = specs.get("土地面積", "")
         item.tatemonoMenseki = self._parseTatemonoMenseki(response, specs)
@@ -371,6 +375,8 @@ class TohoTochiParser(TohoBaseParser, TochiParserBase):
         item.price = self._parsePrice(response, specs) or 0
         item.address = self._parseAddress(response, specs)
         item.traffic = self._parseTransport1(response, specs)
+        if item.traffic:
+            self._populateTraffic(item, item.traffic)
         item.tochiMenseki = self._parseTochiMenseki(response, specs)
         item.youtoChiiki = self._parseYoutoChiiki(response, specs)
         item.kenpei = self._parseKenpei(response, specs)
