@@ -86,3 +86,18 @@ GCE `proxysql-instance-prod`（`asia-northeast1-a`）の起動時にゾーンリ
   1. `start` 実行結果に `ZONE_RESOURCE_POOL_EXHAUSTED` が含まれる場合、マシンタイプを `e2-small`（`zones/<zone>/machineTypes/e2-small`）へ切り替える。
   2. マシンタイプ切替成功後、起動を **1回だけ** 再試行する。
   3. `e2-small` でも枯渇（または起動失敗）した場合は、それ以上リトライせずエラー終了（`False` 返却 / `RuntimeError` 送出 / 復帰中断）とする。
+
+
+---
+
+## `validate_data.py` の `PropertyEvaluation` 保存時 MySQL ロック競合（1205 / 1213）耐性強化仕様 (Issue #2202 / #1884)
+
+Cloud Run の定期メンテナンス（pause / resume）直後や並列クローラーとの競合により、`src/crawler/scripts/maintenance/validate_data.py` の `_save_eval_with_retry()` で `django.db.utils.OperationalError: (1205, 'Lock wait timeout exceeded; try restarting transaction')` が発生し、`Step 1/5: Scraping Data Validation & Automated Cleansing` および後続の ML パイプライン・割安物件通知配信全体が停止する事象を防ぐため、以下の仕様を適用する。
+
+- **対象箇所**:
+  - `src/crawler/scripts/maintenance/validate_data.py` (`_safe_reset_connection`, `_is_lock_contention_error`, `_save_eval_with_retry`, `validate_data`)
+- **動作**:
+  1. `OperationalError` 発生時は `close_old_connections()` に加えて `connection.close()` を明示実行し、残留セッションや不整合トランザクションを確実に破棄して再接続する。
+  2. `_save_eval_with_retry` の既定リトライ回数を `max_retries=5` とし、MySQL ロック競合（`1205` / `1213` / `lock wait timeout` / `deadlock`）時は指数バックオフ（`min(1.0 * (2 ** attempt), 16.0)` 秒）、その他の一時エラーは `0.5 * (attempt + 1)` 秒で再試行する。
+  3. `validate_data()` の結果保存ループにおいて、リトライ上限を超えた単一レコードの保存失敗（`OperationalError`）では即座にパイプライン全体を停止せず、エラーログを出力して残りのレコード保存および後続ステップ（ML推論・割安物件通知配信）を継続する。
+  4. DB 全体障害を黙殺しないよう、連続保存失敗数が閾値（`MAX_CONSECUTIVE_SAVE_ERRORS = 10`）に達した場合は `OperationalError` を再送出して停止する。

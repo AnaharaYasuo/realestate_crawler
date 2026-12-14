@@ -51,7 +51,7 @@ def test_validate_data_recent_days_filtering(monkeypatch):
     mock_all_qs.filter.return_value = mock_filtered_qs
     mock_model.objects.all.return_value = mock_all_qs
 
-    fixed_now = datetime.datetime(2026, 10, 1, 12, 0, 0, tzinfo=datetime.timezone.utc)
+    fixed_now = datetime.datetime(2026, 10, 1, 12, 0, 0, tzinfo=datetime.UTC)
     fixed_today = fixed_now.date()
 
     with patch("scripts.maintenance.validate_data.get_all_models_flat", return_value=[(mock_model, "mitsui", "mansion")]), \
@@ -257,6 +257,104 @@ def test_batch_resolve_evaluations_chunking():
         assert len(res) == 10
         # 25件を chunk_size=10 で分割するため filter は 3回呼ばれる (10, 10, 5)
         assert mock_filter.call_count == 3
+
+
+def test_save_eval_with_retry_handles_lock_wait_timeout_with_exponential_backoff():
+    """MySQL 1205 (Lock wait timeout) 時に接続リセット＋指数バックオフでリトライ成功すること (Issue #2202)"""
+    from django.db import OperationalError
+    from scripts.maintenance.validate_data import _save_eval_with_retry
+
+    eval_rec = MagicMock()
+    lock_err = OperationalError(1205, "Lock wait timeout exceeded; try restarting transaction")
+    eval_rec.save.side_effect = [lock_err, lock_err, None]
+
+    with patch("scripts.maintenance.validate_data.transaction.atomic"), \
+         patch("scripts.maintenance.validate_data._safe_reset_connection") as mock_reset, \
+         patch("scripts.maintenance.validate_data.time.sleep") as mock_sleep:
+        _save_eval_with_retry(eval_rec)
+
+    assert eval_rec.save.call_count == 3
+    assert mock_reset.call_count == 2
+    assert [call.args[0] for call in mock_sleep.call_args_list] == [1.0, 2.0]
+
+
+def test_validate_data_survives_isolated_save_operational_error():
+    """単一レコードの保存がリトライ後も 1205 で失敗してもパイプライン全体が停止しないこと (Issue #2202/#1884)"""
+    from django.db import OperationalError
+
+    mock_items = []
+    for idx in (1, 2):
+        item = MagicMock()
+        item.id = idx
+        item.pageUrl = f"https://example.com/property/{idx}"
+        item.propertyName = f"テスト物件{idx}"
+        mock_items.append(item)
+
+    mock_qs = MagicMock()
+    mock_qs.__iter__.return_value = mock_items
+    mock_model = MagicMock()
+    mock_model.__name__ = "MitsuiMansion"
+    del mock_model.inputDate
+    mock_model.objects.all.return_value = mock_qs
+
+    eval_1 = MagicMock()
+    eval_2 = MagicMock()
+    lock_err = OperationalError(1205, "Lock wait timeout exceeded; try restarting transaction")
+
+    with patch("scripts.maintenance.validate_data.get_all_models_flat", return_value=[(mock_model, "mitsui", "mansion")]), \
+         patch("scripts.maintenance.validate_data.batch_resolve_evaluations", return_value={}), \
+         patch("scripts.maintenance.validate_data._run_parallel_validation") as mock_parallel_run, \
+         patch("scripts.maintenance.validate_data._save_eval_with_retry", side_effect=[lock_err, None]) as mock_save, \
+         patch("scripts.maintenance.validate_data.send_dev_report"), \
+         patch("subprocess.run"):
+        mock_parallel_run.return_value = [
+            ({"status": "valid", "reasons": [], "company": "mitsui", "property_type": "mansion", "url": mock_items[0].pageUrl, "name": mock_items[0].propertyName, "is_critical": False}, eval_1),
+            ({"status": "valid", "reasons": [], "company": "mitsui", "property_type": "mansion", "url": mock_items[1].pageUrl, "name": mock_items[1].propertyName, "is_critical": False}, eval_2),
+        ]
+
+        validate_data(skip_url_check=True)
+
+    assert mock_save.call_count == 2
+
+
+def test_validate_data_raises_on_consecutive_save_operational_errors():
+    """DB 全体障害等で連続保存失敗が上限に達した場合は OperationalError を送出すること (Issue #2202)"""
+    import pytest
+    from django.db import OperationalError
+    from scripts.maintenance.validate_data import MAX_CONSECUTIVE_SAVE_ERRORS
+
+    mock_items = []
+    for idx in range(MAX_CONSECUTIVE_SAVE_ERRORS):
+        item = MagicMock()
+        item.id = idx
+        item.pageUrl = f"https://example.com/property/{idx}"
+        item.propertyName = f"テスト物件{idx}"
+        mock_items.append(item)
+
+    mock_qs = MagicMock()
+    mock_qs.__iter__.return_value = mock_items
+    mock_model = MagicMock()
+    mock_model.__name__ = "MitsuiMansion"
+    del mock_model.inputDate
+    mock_model.objects.all.return_value = mock_qs
+
+    lock_err = OperationalError(1205, "Lock wait timeout exceeded; try restarting transaction")
+    parallel_results = [
+        (
+            {"status": "valid", "reasons": [], "company": "mitsui", "property_type": "mansion", "url": it.pageUrl, "name": it.propertyName, "is_critical": False},
+            MagicMock(),
+        )
+        for it in mock_items
+    ]
+
+    with patch("scripts.maintenance.validate_data.get_all_models_flat", return_value=[(mock_model, "mitsui", "mansion")]), \
+         patch("scripts.maintenance.validate_data.batch_resolve_evaluations", return_value={}), \
+         patch("scripts.maintenance.validate_data._run_parallel_validation", return_value=parallel_results), \
+         patch("scripts.maintenance.validate_data._save_eval_with_retry", side_effect=lock_err), \
+         patch("scripts.maintenance.validate_data.send_dev_report"), \
+         patch("subprocess.run"):
+        with pytest.raises(OperationalError):
+            validate_data(skip_url_check=True)
 
 
 
