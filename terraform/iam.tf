@@ -48,6 +48,13 @@ resource "google_project_iam_member" "crawler_runner_monitoring_viewer" {
   member  = "serviceAccount:${google_service_account.crawler_runner.email}"
 }
 
+# Grant Logging Viewer (read Cloud SQL mysql-slow.log and Cloud Run logs for SQL/API diagnostics, Issue #2195)
+resource "google_project_iam_member" "crawler_runner_logging_viewer" {
+  project = var.project_id
+  role    = "roles/logging.viewer"
+  member  = "serviceAccount:${google_service_account.crawler_runner.email}"
+}
+
 # Grant Cloud Run Developer & Viewer to crawler_runner (Workflows orchestrates Cloud Run Jobs with overrides)
 resource "google_cloud_run_v2_job_iam_member" "crawler_runner_crawler_executor" {
   project  = var.project_id
