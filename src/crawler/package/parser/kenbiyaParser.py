@@ -759,6 +759,20 @@ class KenbiyaParserBase(ParserBase):
             or "お探しの情報は見つかりませんでした" in text
         )
 
+    async def _raise_if_403_not_found(
+        self, response: aiohttp.ClientResponse, url: str
+    ) -> None:
+        if response.status != 403:
+            return
+        try:
+            body = await response.read()
+        except Exception:
+            body = b""
+        if self._is_not_found_html(body):
+            raise ListingEndedException(
+                f"Kenbiya listing not found (HTTP 403 not_found page): {url}"
+            )
+
     async def _handle_response_or_403(
         self,
         session: aiohttp.ClientSession,
@@ -768,15 +782,7 @@ class KenbiyaParserBase(ParserBase):
         max_timeouts: int,
     ) -> Optional[bytes]:
         if response.status in (403, 429):
-            if response.status == 403:
-                try:
-                    body = await response.read()
-                except Exception:
-                    body = b""
-                if self._is_not_found_html(body):
-                    raise ListingEndedException(
-                        f"Kenbiya listing not found (HTTP 403 not_found page): {url}"
-                    )
+            await self._raise_if_403_not_found(response, url)
             pw_content = await self._try_playwright_on_403(session, response.status, url)
             if pw_content is not None:
                 if self._is_not_found_html(pw_content):
