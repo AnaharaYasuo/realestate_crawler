@@ -746,6 +746,19 @@ class KenbiyaParserBase(ParserBase):
             logging.warning(f"Kenbiya Playwright fallback failed for {url}: {pw_err}")
         return None
 
+    @staticmethod
+    def _is_not_found_html(content: bytes | str | None) -> bool:
+        if not content:
+            return False
+        text = content.decode("utf-8", errors="ignore") if isinstance(content, bytes) else str(content)
+        return (
+            'id="not_found"' in text
+            or "id='not_found'" in text
+            or "error_datalayer_parameter_notfound" in text
+            or "ページが見つかりませんでした" in text
+            or "お探しの情報は見つかりませんでした" in text
+        )
+
     async def _handle_response_or_403(
         self,
         session: aiohttp.ClientSession,
@@ -755,8 +768,21 @@ class KenbiyaParserBase(ParserBase):
         max_timeouts: int,
     ) -> Optional[bytes]:
         if response.status in (403, 429):
+            if response.status == 403:
+                try:
+                    body = await response.read()
+                except Exception:
+                    body = b""
+                if self._is_not_found_html(body):
+                    raise ListingEndedException(
+                        f"Kenbiya listing not found (HTTP 403 not_found page): {url}"
+                    )
             pw_content = await self._try_playwright_on_403(session, response.status, url)
             if pw_content is not None:
+                if self._is_not_found_html(pw_content):
+                    raise ListingEndedException(
+                        f"Kenbiya listing not found (Playwright not_found page): {url}"
+                    )
                 return pw_content
             if response.status == 403:
                 raise ServerBusyException(f"Kenbiya WAF/403 blocked: {url}")
@@ -1639,6 +1665,13 @@ class KenbiyaParserBase(ParserBase):
 
     def _populate_common_fields(self, item, response: BeautifulSoup, specs=None):
         """全種別共通プロパティの自動バインド（コード重複削減）"""
+        if response is not None and (
+            response.find("body", id="not_found") is not None
+            or self._is_not_found_html(str(response))
+        ):
+            raise ListingEndedException(
+                f"Kenbiya listing not found (not_found page): {getattr(item, 'pageUrl', '')}"
+            )
         specs = specs or self._get_specs(response)
         item.price = self._parsePrice(response, specs)
         item.priceStr = self._parsePriceStr(response, specs)
