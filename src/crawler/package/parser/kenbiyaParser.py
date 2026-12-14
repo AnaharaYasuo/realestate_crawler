@@ -1682,6 +1682,8 @@ class KenbiyaParserBase(ParserBase):
                 walk = int(m.group(6))
                 setattr(item, f"railwayWalkMinute{idx}", walk)
                 setattr(item, f"walkMinutes{idx}", walk)
+        if "バス" in traffic_text and getattr(item, "busUse1", None) in (None, 0):
+            self._apply_bus_fields(item, traffic_text)
 
     def _populate_common_fields(self, item, response: BeautifulSoup, specs=None):
         """全種別共通プロパティの自動バインド（コード重複削減）"""
