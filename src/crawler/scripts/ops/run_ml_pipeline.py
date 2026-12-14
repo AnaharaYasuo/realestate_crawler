@@ -35,6 +35,7 @@ while True:
     _cur = _parent
 
 from package.utils.logging_config import configure_logging
+from package.utils.newrelic_helper import init_new_relic, shutdown_new_relic
 from package.models.crawler_task_execution import CrawlerTaskExecution
 from package.utils.task_distribution import STANDALONE_EXECUTION_PREFIX
 from package.utils.crawl_jobs import CRAWL_JOBS, filter_crawl_jobs, is_cloud_environment
@@ -668,6 +669,7 @@ def main(argv=None):
         help="Concurrency for bulk ML evaluation in Step 4 (default: BULK_EVAL_CONCURRENCY or 1, Issue #1683)",
     )
     args = parser.parse_args(argv)
+    init_new_relic()
 
     skip_train = _resolve_skip_train_flag(args)
 
@@ -927,6 +929,7 @@ def main(argv=None):
                 )
         except Exception:
             logger.exception("Failed to scale in ProxySQL MIG in finally block")
+        shutdown_new_relic()
 
 
 if __name__ == "__main__":

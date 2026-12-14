@@ -58,13 +58,22 @@ def init_new_relic() -> bool:
 
     Calls register_application(timeout=10) so that record_custom_event() outside
     a transaction can specify application= and actually deliver events.
-    APM log forwarding is disabled to prevent double-ingestion from Cloud Logging.
+    Enables APM direct log forwarding (Logs in Context) by default so Python
+    logging records stream to New Relic Live Tail with trace correlation
+    (Issue #2193); callers may override via NEW_RELIC_APPLICATION_LOGGING_* env vars.
     """
     license_key = os.getenv("NEW_RELIC_LICENSE_KEY", "").strip()
     if not license_key:
         return False
     # Write back stripped key so the agent picks it up correctly (Issue #529, #562 #9)
     os.environ["NEW_RELIC_LICENSE_KEY"] = license_key
+
+    # Enable APM direct log forwarding (Logs in Context) by default (Issue #2193).
+    # Explicit env var overrides (e.g. "false") are preserved via setdefault.
+    os.environ.setdefault("NEW_RELIC_APPLICATION_LOGGING_ENABLED", "true")
+    os.environ.setdefault("NEW_RELIC_APPLICATION_LOGGING_FORWARDING_ENABLED", "true")
+    os.environ.setdefault("NEW_RELIC_APPLICATION_LOGGING_FORWARDING_CONTEXT_DATA_ENABLED", "true")
+    os.environ.setdefault("NEW_RELIC_APPLICATION_LOGGING_METRICS_ENABLED", "true")
 
     app_name = os.getenv("NEW_RELIC_APP_NAME", "realestate-crawler")
 
@@ -74,7 +83,6 @@ def init_new_relic() -> bool:
             logger.warning("New Relic package not installed or agent unavailable")
             return False
 
-        # Disable APM log forwarding — logs flow via Cloud Logging → Pub/Sub (Issue #562 #9)
         agent.initialize(config_file=None, environment=None, ignore_errors=True)
 
         global _NR_APP

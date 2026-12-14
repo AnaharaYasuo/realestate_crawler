@@ -31,6 +31,7 @@ while True:
     _cur = _parent
 
 from package.utils.logging_config import configure_logging
+from package.utils.newrelic_helper import init_new_relic, shutdown_new_relic
 from package.utils.crawl_jobs import CRAWL_JOBS
 from package.models.crawler_task_execution import CrawlerTaskExecution
 from package.utils.gcp_resources import (
@@ -148,20 +149,24 @@ def main(argv=None):
     parser.add_argument("--skip-portals", action="store_true", help="Skip large portal sites (homes, athome)")
     args = parser.parse_args(argv)
 
-    logger.info("=== [DISPATCHER START] Starting Real Estate Pipeline Dispatcher ===")
-    
-    # 1. ProxySQL MIG 起動 (size: 0 -> 1)
-    scale_proxysql_mig(target_size=1, dry_run=args.dry_run)
+    init_new_relic()
+    try:
+        logger.info("=== [DISPATCHER START] Starting Real Estate Pipeline Dispatcher ===")
 
-    # 2. ProxySQL 疎通待機
-    wait_for_proxysql_health(timeout_sec=60)
+        # 1. ProxySQL MIG 起動 (size: 0 -> 1)
+        scale_proxysql_mig(target_size=1, dry_run=args.dry_run)
 
-    # 3. Cloud Tasks へ全タスク投入 (スキーマ変更は CI/CD 専用: Issue #932。
-    #    deploy-production.yml は migrate ジョブ成功後にのみ本ジョブのイメージを更新する)
-    enqueue_crawl_tasks(skip_portals=args.skip_portals, dry_run=args.dry_run)
+        # 2. ProxySQL 疎通待機
+        wait_for_proxysql_health(timeout_sec=60)
 
-    logger.info("=== [DISPATCHER SUCCESS] All tasks dispatched. Exiting immediately (CPU cost ¥0). ===")
-    return 0
+        # 3. Cloud Tasks へ全タスク投入 (スキーマ変更は CI/CD 専用: Issue #932。
+        #    deploy-production.yml は migrate ジョブ成功後にのみ本ジョブのイメージを更新する)
+        enqueue_crawl_tasks(skip_portals=args.skip_portals, dry_run=args.dry_run)
+
+        logger.info("=== [DISPATCHER SUCCESS] All tasks dispatched. Exiting immediately (CPU cost ¥0). ===")
+        return 0
+    finally:
+        shutdown_new_relic()
 
 
 if __name__ == "__main__":

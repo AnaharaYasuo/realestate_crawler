@@ -113,6 +113,22 @@ resource "google_cloud_run_v2_service" "estimation_api_service" {
         name  = "NEW_RELIC_DISTRIBUTED_TRACING_ENABLED"
         value = "true"
       }
+      env {
+        name  = "NEW_RELIC_APPLICATION_LOGGING_ENABLED"
+        value = "true"
+      }
+      env {
+        name  = "NEW_RELIC_APPLICATION_LOGGING_FORWARDING_ENABLED"
+        value = "true"
+      }
+      env {
+        name  = "NEW_RELIC_APPLICATION_LOGGING_FORWARDING_CONTEXT_DATA_ENABLED"
+        value = "true"
+      }
+      env {
+        name  = "NEW_RELIC_APPLICATION_LOGGING_METRICS_ENABLED"
+        value = "true"
+      }
     }
   }
 
