@@ -728,6 +728,7 @@ def _persist_report(eval_rec, report_data: dict[str, Any], far_slack: float | No
         raw_rating = report_data.get("investment_rating", "")
         eval_rec.investment_rating = raw_rating if raw_rating in ALLOWED_RATINGS else "A"
 
+        update_fields: list[str] = ["investment_rating"]
         column_map = {
             "area_evaluation": "area_evaluation",
             "station_evaluation": "station_evaluation",
@@ -738,6 +739,7 @@ def _persist_report(eval_rec, report_data: dict[str, Any], far_slack: float | No
         for attr, key in column_map.items():
             if hasattr(eval_rec, attr):
                 setattr(eval_rec, attr, report_data.get(key, ""))
+                update_fields.append(attr)
 
         eval_rec.ai_evaluation_summary = _build_evaluation_summary(report_data)
         eval_rec.highest_and_best_use = report_data.get("highest_and_best_use", "")
@@ -745,10 +747,21 @@ def _persist_report(eval_rec, report_data: dict[str, Any], far_slack: float | No
         eval_rec.ai_positive_points = report_data.get("ai_positive_points", "")
         eval_rec.ai_negative_points = report_data.get("ai_negative_points", "")
         eval_rec.far_slack_ratio = far_slack
+        update_fields.extend([
+            "ai_evaluation_summary",
+            "highest_and_best_use",
+            "danchou_comment",
+            "ai_positive_points",
+            "ai_negative_points",
+            "far_slack_ratio",
+        ])
 
         _apply_capital_gain_fields(eval_rec, report_data)
+        for cg_attr in ("capital_gain_score", "capital_gain_perspective"):
+            if hasattr(eval_rec, cg_attr):
+                update_fields.append(cg_attr)
 
-        eval_rec.save()
+        eval_rec.save(update_fields=update_fields)
         logger.info("Successfully persisted report for %s", eval_rec.property_url)
     except (RuntimeError, ValueError, OSError) as e:
         logger.warning("Failed to save report fields: %s", e)

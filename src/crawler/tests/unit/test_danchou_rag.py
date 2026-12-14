@@ -32,7 +32,7 @@ class MockEval:
         self.ai_negative_points = ""
         self.far_slack_ratio = None
 
-    def save(self):
+    def save(self, *args, **kwargs):
         pass
 
 def test_load_danchou_knowledge_base():

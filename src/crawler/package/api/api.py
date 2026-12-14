@@ -3036,9 +3036,11 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
             eval_rec.delisted_at = now_utc
             eval_rec.needs_parser_fix = bool(eval_rec.needs_parser_fix)
             eval_rec.needs_recrawl = False
+            update_fields = ["is_published", "delisted_at", "needs_parser_fix", "needs_recrawl"]
             if not eval_rec.needs_parser_fix:
                 eval_rec.heal_status = "healthy"
-            eval_rec.save()
+                update_fields.append("heal_status")
+            eval_rec.save(update_fields=update_fields)
             logger.info("[Lifecycle] Marked existing PropertyEvaluation as delisted: %s", self.url)
             return
 
@@ -3078,7 +3080,19 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
             eval_rec.dcf_theoretical_price = None
             eval_rec.is_first_stage_passed = False
             # 既存の公開ステータスを維持（既に掲載終了となっているものを誤って復活させない）
-            eval_rec.save()
+            eval_rec.save(
+                update_fields=[
+                    "needs_parser_fix",
+                    "needs_recrawl",
+                    "heal_status",
+                    "failed_git_sha",
+                    "data_quality_issue",
+                    "first_stage_predicted_price",
+                    "second_stage_predicted_price",
+                    "dcf_theoretical_price",
+                    "is_first_stage_passed",
+                ]
+            )
             logger.info("[Lifecycle] Tagged PropertyEvaluation with needs_parser_fix: %s (is_published=%s)", self.url, eval_rec.is_published)
             return
 

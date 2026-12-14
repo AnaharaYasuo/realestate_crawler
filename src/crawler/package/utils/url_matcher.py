@@ -86,10 +86,39 @@ class UrlMatcher:
         return bool(n1 and n2 and n1 == n2)
 
     @classmethod
+    def build_exact_candidates(cls, url: str) -> list[str]:
+        """
+        完全一致ファストパス用の候補URLリストを生成する（順序保持・重複排除）。
+        IN句による等価検索で UNIQUE KEY / B-Tree インデックスを確実に効かせる (Issue #2200)。
+        """
+        norm = cls.normalize(url)
+        candidates: list[str] = []
+        if "?" in norm:
+            path_part, query_part = norm.split("?", 1)
+            path_no_slash = path_part.rstrip("/")
+            path_with_slash = path_no_slash + "/"
+            raw_list = [
+                url,
+                norm,
+                f"{path_no_slash}?{query_part}",
+                f"{path_with_slash}?{query_part}",
+            ]
+        else:
+            norm_no_slash = norm.rstrip("/")
+            norm_with_slash = norm_no_slash + "/"
+            raw_list = [url, norm_with_slash, norm_no_slash]
+
+        for item in raw_list:
+            if item and item not in candidates:
+                candidates.append(item)
+        return candidates
+
+    @classmethod
     def build_db_filter(cls, field_name: str, url: str) -> Q:
         """
         正規化後URLでDB突合するQオブジェクトを生成。
         パス末尾スラッシュ差異および追跡クエリ有無に双方向適合する。
+        MySQL utf8mb4_unicode_ci で LIKE BINARY によるフルスキャンを防ぐため __istartswith を使用する (Issue #2200)。
         """
         norm = cls.normalize(url)
         if "?" in norm:
@@ -99,28 +128,33 @@ class UrlMatcher:
             return (
                 Q(**{field_name: f"{path_no_slash}?{query_part}"}) |
                 Q(**{field_name: f"{path_with_slash}?{query_part}"}) |
-                Q(**{f"{field_name}__startswith": f"{path_no_slash}?{query_part}&"}) |
-                Q(**{f"{field_name}__startswith": f"{path_with_slash}?{query_part}&"}) |
+                Q(**{f"{field_name}__istartswith": f"{path_no_slash}?{query_part}&"}) |
+                Q(**{f"{field_name}__istartswith": f"{path_with_slash}?{query_part}&"}) |
                 # 追跡パラメータが先頭のDB値も候補にし、is_same_url で再検証する
-                Q(**{f"{field_name}__startswith": f"{path_no_slash}?"}) |
-                Q(**{f"{field_name}__startswith": f"{path_with_slash}?"})
+                Q(**{f"{field_name}__istartswith": f"{path_no_slash}?"}) |
+                Q(**{f"{field_name}__istartswith": f"{path_with_slash}?"})
             )
 
         norm_no_slash = norm.rstrip("/")
         norm_with_slash = norm_no_slash + "/"
         return (
             Q(**{field_name: norm_with_slash}) |
-            Q(**{f"{field_name}__startswith": norm_with_slash + "?"}) |
+            Q(**{f"{field_name}__istartswith": norm_with_slash + "?"}) |
             Q(**{field_name: norm_no_slash}) |
-            Q(**{f"{field_name}__startswith": norm_no_slash + "?"})
+            Q(**{f"{field_name}__istartswith": norm_no_slash + "?"})
         )
 
     @classmethod
     def _match_in_candidates(cls, candidates: Any, field_name: str, url: str) -> Any | None:
+        from django.db.models.query import QuerySet
+
         for item in candidates:
             item_url = getattr(item, field_name, None)
             if isinstance(item_url, str) and cls.is_same_url(item_url, url):
                 return item
+        # 実 Django QuerySet で 0 件だった場合、.first() で同一クエリを2回発行しない (Issue #2200)
+        if isinstance(candidates, QuerySet):
+            return None
         first = getattr(candidates, "first", None)
         if callable(first):
             item = first()
@@ -133,22 +167,40 @@ class UrlMatcher:
         return None
 
     @classmethod
+    def _execute_two_stage_lookup(cls, queryset: Any, field_name: str, url: str) -> Any | None:
+        from django.db.models.query import QuerySet
+
+        # Stage 1: 完全一致ファストパス (IN 句で UNIQUE / B-Tree インデックスを直接利用)
+        exact_candidates = cls.build_exact_candidates(url)
+        if exact_candidates:
+            exact_qs = queryset.filter(Q(**{f"{field_name}__in": exact_candidates}))
+            matched = cls._match_in_candidates(exact_qs, field_name, url)
+            if matched is not None:
+                return matched
+
+        # Stage 2: 追跡パラメータ付き等のフォールバック (__istartswith + 上限 50 件)
+        db_filter = cls.build_db_filter(field_name, url)
+        fallback_qs = queryset.filter(db_filter)
+        if isinstance(fallback_qs, QuerySet):
+            fallback_qs = fallback_qs[:50]
+        return cls._match_in_candidates(fallback_qs, field_name, url)
+
+    @classmethod
     def find_match_in_queryset(cls, queryset: Any, field_name: str, url: str) -> Any | None:
         """
         QuerySet/Manager から正規化後に一致するレコードを1件抽出。
-        build_db_filter の候補を is_same_url で再検証し、誤一致を防ぐ。
+        完全一致ファストパスを先に試行し、未一致時のみ build_db_filter へフォールバックする。
         """
         if queryset is None or not url:
             return None
-        db_filter = cls.build_db_filter(field_name, url)
         try:
-            return cls._match_in_candidates(queryset.filter(db_filter), field_name, url)
+            return cls._execute_two_stage_lookup(queryset, field_name, url)
         except Exception as e:
             if "2006" in str(e) or "gone away" in str(e).lower():
                 from django.db import close_old_connections
                 close_old_connections()
                 try:
-                    return cls._match_in_candidates(queryset.filter(db_filter), field_name, url)
+                    return cls._execute_two_stage_lookup(queryset, field_name, url)
                 except Exception as retry_err:
                     logger.exception(f"UrlMatcher retry query failed on {field_name}={url}: {retry_err}")
                     raise

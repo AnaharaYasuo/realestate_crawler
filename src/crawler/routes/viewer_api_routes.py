@@ -490,6 +490,20 @@ def _serialize_item(
     }
 
 
+_VIEWER_DEFERRED_EVAL_FIELDS: tuple[str, ...] = (
+    "ai_evaluation_summary",
+    "area_evaluation",
+    "station_evaluation",
+    "hazard_evaluation",
+    "property_spec_evaluation",
+    "mansion_market_evaluation",
+    "highest_and_best_use",
+    "danchou_comment",
+    "ai_positive_points",
+    "ai_negative_points",
+)
+
+
 def _query_evaluations(
     company: str,
     property_type: str,
@@ -500,16 +514,26 @@ def _query_evaluations(
         duplicate_of__isnull=True,
     )
     if company and company != "all":
-        qs = qs.filter(company__iexact=company)
+        qs = qs.filter(company=company)
     if property_type and property_type != "all":
         aliases = PROPERTY_TYPE_ALIASES.get(property_type)
         if aliases:
             qs = qs.filter(property_type__in=aliases)
         else:
-            qs = qs.filter(property_type__iexact=property_type)
+            qs = qs.filter(property_type=property_type)
 
     ordered = qs.order_by(F("total_investment_score").desc(nulls_last=True), "-id")
-    return list(ordered[:scan_limit])
+    # 2段階ID取得 (Deferred Join): ソート対象を id のみに絞り、未使用の長文 TEXT 10列を除外して本体を取得 (Issue #2200)
+    eval_ids = list(ordered.values_list("id", flat=True)[:scan_limit])
+    if not eval_ids:
+        return []
+    fetched = {
+        ev.id: ev
+        for ev in PropertyEvaluation.objects.filter(id__in=eval_ids).defer(
+            *_VIEWER_DEFERRED_EVAL_FIELDS
+        )
+    }
+    return [fetched[eid] for eid in eval_ids if eid in fetched]
 
 
 def _fetch_viewer_properties(
