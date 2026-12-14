@@ -70,3 +70,14 @@
 ## `DbLivenessMonitor` への ProxySQL IAP トンネル自動復旧の汎用化（Issue #2115）
 - 健美家クローラー向けに導入されていた `_ensure_proxysql_tunnel_ready()`（`proxysql-instance-prod` 起動および `127.0.0.1:6033` IAP トンネル自動再構築）を、`src/crawler/scripts/ops/run_all_crawlers.py` の `DbLivenessMonitor` にも汎用適用する。
 - ローカル ProxySQL エンドポイント（`127.0.0.1:6033` / `localhost:6033`）で連続疎通失敗が閾値に達した際、即座に全クローラーを Fast-Fail 停止する前に自動復旧を1回試行し、再疎通に成功すれば `consecutive_failures` をリセットして全社のバッチ実行を継続する。復旧後も疎通不可の場合のみ従来通り Fast-Fail 停止する。
+
+## ProxySQL VM 起動時の `ZONE_RESOURCE_POOL_EXHAUSTED` フォールバック（Issue #2162）
+
+- **対象**: `proxysql-instance-prod` の起動経路
+  - `src/crawler/package/utils/gcp_resources.py` (`_execute_instance_action` / `_set_instance_machine_type`)
+  - `src/crawler/package/api/kenbiya.py` (`_start_proxysql_vm_if_needed` / `_retry_proxysql_vm_start_on_e2_small`)
+  - `src/crawler/scripts/ops/run_ttl_expired_recrawl.py` (`LocalProdInfraContext._ensure_proxysql_running`)
+- **仕様**:
+  1. VM 起動時に `ZONE_RESOURCE_POOL_EXHAUSTED` を検知した場合、対象インスタンスのマシンタイプを `e2-small` へ切り替えて起動を **1回だけ** 再試行する。
+  2. `e2-small` への切替後の再試行でも `ZONE_RESOURCE_POOL_EXHAUSTED` が発生した場合は、それ以上のリトライを行わずエラー終了する。
+  3. `ZONE_RESOURCE_POOL_EXHAUSTED` 以外の起動エラーではマシンタイプ変更を行わない。
