@@ -173,13 +173,54 @@ def _start_proxysql_vm_if_needed(gcloud_bin: str, vm_name: str, vm_zone: str) ->
     if status == "RUNNING":
         return
     logging.info(f"[KENBIYA_PROXYSQL_RECOVERY] Starting {vm_name} (status={status or 'UNKNOWN'})...")
-    subprocess.run(
+    start_res = subprocess.run(
         [gcloud_bin, "compute", "instances", "start", vm_name, f"--zone={vm_zone}"],
         capture_output=True,
         text=True,
         timeout=120,
         check=False,
     )
+    if start_res.returncode != 0:
+        err_out = f"{start_res.stderr or ''}\n{start_res.stdout or ''}"
+        if "ZONE_RESOURCE_POOL_EXHAUSTED" in err_out:
+            logging.warning(
+                f"[KENBIYA_PROXYSQL_RECOVERY] {vm_name} hit ZONE_RESOURCE_POOL_EXHAUSTED; "
+                "switching machine type to e2-small and retrying start once..."
+            )
+            set_res = subprocess.run(
+                [
+                    gcloud_bin,
+                    "compute",
+                    "instances",
+                    "set-machine-type",
+                    vm_name,
+                    f"--zone={vm_zone}",
+                    "--machine-type=e2-small",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            if set_res.returncode != 0:
+                logging.error(
+                    f"[KENBIYA_PROXYSQL_RECOVERY] Failed to switch {vm_name} to e2-small: "
+                    f"{(set_res.stderr or set_res.stdout or '').strip()}"
+                )
+                return
+            retry_res = subprocess.run(
+                [gcloud_bin, "compute", "instances", "start", vm_name, f"--zone={vm_zone}"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            if retry_res.returncode != 0:
+                logging.error(
+                    f"[KENBIYA_PROXYSQL_RECOVERY] Retry start of {vm_name} on e2-small failed: "
+                    f"{(retry_res.stderr or retry_res.stdout or '').strip()}"
+                )
+                return
     time.sleep(15)
 
 

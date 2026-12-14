@@ -504,15 +504,88 @@ def get_instance_status(
         return "UNKNOWN", str(e)
 
 
-def _execute_instance_action(
+ZONE_RESOURCE_POOL_EXHAUSTED_MARKER = "ZONE_RESOURCE_POOL_EXHAUSTED"
+PROXYSQL_FALLBACK_MACHINE_TYPE = "e2-small"
+
+
+def _set_instance_machine_type(
+    project: str,
+    zone: str,
+    instance_name: str,
+    machine_type: str,
+    compute_module: Any,
+    token_fn: Callable[[], str | None],
+) -> bool:
+    """Change GCE instance machine type via compute_v1 or REST API."""
+    machine_type_uri = f"zones/{zone}/machineTypes/{machine_type}"
+    if compute_module is not None and hasattr(compute_module, "InstancesClient"):
+        try:
+            client = compute_module.InstancesClient()
+            req_cls = getattr(compute_module, "InstancesSetMachineTypeRequest", None)
+            req_body = (
+                req_cls(machine_type=machine_type_uri)
+                if req_cls is not None
+                else {"machine_type": machine_type_uri}
+            )
+            op = client.set_machine_type(
+                project=project,
+                zone=zone,
+                instance=instance_name,
+                instances_set_machine_type_request_resource=req_body,
+            )
+            if hasattr(op, "result") and callable(op.result):
+                op.result(timeout=60.0)
+            logger.info(
+                f"Instance '{instance_name}' machine type switched to '{machine_type}' via compute_v1."
+            )
+            return True
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                f"Failed to set machine type '{machine_type}' via compute_v1: {e}"
+            )
+
+    token = token_fn()
+    if not token:
+        logger.error(
+            f"No GCP access token available to set machine type '{machine_type}' via REST."
+        )
+        return False
+
+    url = (
+        f"https://compute.googleapis.com/compute/v1/projects/{project}/zones/{zone}"
+        f"/instances/{instance_name}/setMachineType"
+    )
+    try:
+        resp = requests.post(
+            url,
+            json={"machineType": machine_type_uri},
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=30,
+        )
+        if resp.status_code in (200, 204):
+            logger.info(
+                f"Instance '{instance_name}' machine type switched to '{machine_type}' via REST API: HTTP {resp.status_code}"
+            )
+            return True
+        logger.error(
+            f"REST API setMachineType failed: HTTP {resp.status_code} - {resp.text}"
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"REST API setMachineType request error: {e}")
+
+    return False
+
+
+def _execute_instance_action_once(
     action: str,
     project: str,
     zone: str,
     instance_name: str,
     compute_module: Any,
     token_fn: Callable[[], str | None],
-) -> bool:
-    """Execute start/stop action via compute_v1 or fallback to REST API."""
+) -> tuple[bool, bool]:
+    """Execute a single start/stop attempt. Returns (succeeded, is_zone_exhausted)."""
+    zone_exhausted = False
     if compute_module is not None and hasattr(compute_module, "InstancesClient"):
         try:
             client = compute_module.InstancesClient()
@@ -522,11 +595,15 @@ def _execute_instance_action(
                 zone=zone,
                 instance=instance_name,
             )
+            if hasattr(op, "result") and callable(op.result):
+                op.result(timeout=120.0)
             logger.info(
                 f"Instance {action} operation submitted via compute_v1: {getattr(op, 'name', op)}"
             )
-            return True
+            return True, False
         except Exception as e:  # noqa: BLE001
+            if ZONE_RESOURCE_POOL_EXHAUSTED_MARKER in str(e):
+                zone_exhausted = True
             logger.warning(f"Failed to {action} instance via compute_v1: {e}")
 
     token = token_fn()
@@ -534,7 +611,7 @@ def _execute_instance_action(
         logger.error(
             f"No GCP access token available to {action} ProxySQL instance via REST."
         )
-        return False
+        return False, zone_exhausted
 
     url = f"https://compute.googleapis.com/compute/v1/projects/{project}/zones/{zone}/instances/{instance_name}/{action}"
     try:
@@ -545,10 +622,61 @@ def _execute_instance_action(
             logger.info(
                 f"Instance {action} operation submitted via REST API: HTTP {resp.status_code}"
             )
-            return True
+            return True, False
+        if ZONE_RESOURCE_POOL_EXHAUSTED_MARKER in (resp.text or ""):
+            zone_exhausted = True
         logger.error(f"REST API {action} failed: HTTP {resp.status_code} - {resp.text}")
     except Exception as e:  # noqa: BLE001
+        if ZONE_RESOURCE_POOL_EXHAUSTED_MARKER in str(e):
+            zone_exhausted = True
         logger.warning(f"REST API {action} request error: {e}")
+
+    return False, zone_exhausted
+
+
+def _execute_instance_action(
+    action: str,
+    project: str,
+    zone: str,
+    instance_name: str,
+    compute_module: Any,
+    token_fn: Callable[[], str | None],
+) -> bool:
+    """Execute start/stop action via compute_v1 or fallback to REST API.
+
+    On start failure due to ZONE_RESOURCE_POOL_EXHAUSTED, switches the instance
+    machine type to e2-small and retries start once.
+    """
+    ok, zone_exhausted = _execute_instance_action_once(
+        action, project, zone, instance_name, compute_module, token_fn
+    )
+    if ok:
+        return True
+
+    if action == "start" and zone_exhausted:
+        logger.warning(
+            f"Instance '{instance_name}' hit {ZONE_RESOURCE_POOL_EXHAUSTED_MARKER}; "
+            f"switching machine type to {PROXYSQL_FALLBACK_MACHINE_TYPE} and retrying start once."
+        )
+        if not _set_instance_machine_type(
+            project,
+            zone,
+            instance_name,
+            PROXYSQL_FALLBACK_MACHINE_TYPE,
+            compute_module,
+            token_fn,
+        ):
+            return False
+        retry_ok, retry_exhausted = _execute_instance_action_once(
+            action, project, zone, instance_name, compute_module, token_fn
+        )
+        if retry_ok:
+            return True
+        if retry_exhausted:
+            logger.error(
+                f"Instance '{instance_name}' also hit {ZONE_RESOURCE_POOL_EXHAUSTED_MARKER} "
+                f"on {PROXYSQL_FALLBACK_MACHINE_TYPE}; giving up without further retries."
+            )
 
     return False
 
