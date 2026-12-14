@@ -161,6 +161,48 @@ def _get_local_proxysql_target() -> tuple[str, int] | None:
     return db_host, db_port
 
 
+def _retry_proxysql_vm_start_with_e2_small(gcloud_bin: str, vm_name: str, vm_zone: str) -> bool:
+    logging.warning(
+        f"[KENBIYA_PROXYSQL_RECOVERY] ZONE_RESOURCE_POOL_EXHAUSTED starting {vm_name}; "
+        "switching machine type to e2-small and retrying once..."
+    )
+    set_res = subprocess.run(
+        [
+            gcloud_bin,
+            "compute",
+            "instances",
+            "set-machine-type",
+            vm_name,
+            f"--zone={vm_zone}",
+            "--machine-type=e2-small",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if set_res.returncode != 0:
+        logging.error(
+            f"[KENBIYA_PROXYSQL_RECOVERY] Failed to set machine type to e2-small for {vm_name}: "
+            f"{(set_res.stderr or set_res.stdout or '').strip()}"
+        )
+        return False
+    retry_res = subprocess.run(
+        [gcloud_bin, "compute", "instances", "start", vm_name, f"--zone={vm_zone}"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    if retry_res.returncode != 0:
+        logging.error(
+            f"[KENBIYA_PROXYSQL_RECOVERY] Failed to start {vm_name} after e2-small fallback: "
+            f"{(retry_res.stderr or retry_res.stdout or '').strip()}"
+        )
+        return False
+    return True
+
+
 def _start_proxysql_vm_if_needed(gcloud_bin: str, vm_name: str, vm_zone: str) -> None:
     desc = subprocess.run(
         [gcloud_bin, "compute", "instances", "describe", vm_name, f"--zone={vm_zone}", "--format=value(status)"],
@@ -182,49 +224,10 @@ def _start_proxysql_vm_if_needed(gcloud_bin: str, vm_name: str, vm_zone: str) ->
     )
     if start_res.returncode != 0:
         err_output = f"{start_res.stderr or ''}\n{start_res.stdout or ''}"
-        if "ZONE_RESOURCE_POOL_EXHAUSTED" in err_output:
-            logging.warning(
-                f"[KENBIYA_PROXYSQL_RECOVERY] ZONE_RESOURCE_POOL_EXHAUSTED starting {vm_name}; "
-                "switching machine type to e2-small and retrying once..."
-            )
-            set_res = subprocess.run(
-                [
-                    gcloud_bin,
-                    "compute",
-                    "instances",
-                    "set-machine-type",
-                    vm_name,
-                    f"--zone={vm_zone}",
-                    "--machine-type=e2-small",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
-            )
-            if set_res.returncode != 0:
-                logging.error(
-                    f"[KENBIYA_PROXYSQL_RECOVERY] Failed to set machine type to e2-small for {vm_name}: "
-                    f"{(set_res.stderr or set_res.stdout or '').strip()}"
-                )
-                return
-            retry_res = subprocess.run(
-                [gcloud_bin, "compute", "instances", "start", vm_name, f"--zone={vm_zone}"],
-                capture_output=True,
-                text=True,
-                timeout=120,
-                check=False,
-            )
-            if retry_res.returncode != 0:
-                logging.error(
-                    f"[KENBIYA_PROXYSQL_RECOVERY] Failed to start {vm_name} after e2-small fallback: "
-                    f"{(retry_res.stderr or retry_res.stdout or '').strip()}"
-                )
-                return
-        else:
-            logging.warning(
-                f"[KENBIYA_PROXYSQL_RECOVERY] Failed to start {vm_name}: {err_output.strip()}"
-            )
+        if "ZONE_RESOURCE_POOL_EXHAUSTED" not in err_output:
+            logging.warning(f"[KENBIYA_PROXYSQL_RECOVERY] Failed to start {vm_name}: {err_output.strip()}")
+            return
+        if not _retry_proxysql_vm_start_with_e2_small(gcloud_bin, vm_name, vm_zone):
             return
     time.sleep(15)
 
