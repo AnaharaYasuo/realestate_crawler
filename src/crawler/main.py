@@ -193,6 +193,25 @@ def _is_public_api_path(path: str) -> bool:
     return path in _PUBLIC_API_EXACT_PATHS or path.startswith(_PUBLIC_API_PREFIXES)
 
 
+def _verify_api_key(is_cloud: bool):
+    api_key = os.getenv("ESTIMATION_API_KEY", "")
+    request_key = request.headers.get("X-API-KEY", "")
+
+    if is_cloud and not api_key:
+        return {
+            "success": False,
+            "message": "Server configuration error: ESTIMATION_API_KEY is not configured"
+        }, 500
+
+    if api_key and not hmac.compare_digest(request_key, api_key):
+        return {
+            "success": False,
+            "message": "Unauthorized: Invalid or missing X-API-KEY header"
+        }, 401
+
+    return None
+
+
 @app.before_request
 def enforce_api_authentication():
     # OPTIONS は CORS プリフライトのため無条件で許可
@@ -219,20 +238,7 @@ def enforce_api_authentication():
 
     # すべての /api/ エンドポイント（および本番環境の Swagger/OpenAPI）に API キー認証を適用
     if request.path.startswith('/api/') or (is_docs_path and is_cloud):
-        api_key = os.getenv("ESTIMATION_API_KEY", "")
-        request_key = request.headers.get("X-API-KEY", "")
-
-        if is_cloud and not api_key:
-            return {
-                "success": False,
-                "message": "Server configuration error: ESTIMATION_API_KEY is not configured"
-            }, 500
-
-        if api_key and not hmac.compare_digest(request_key, api_key):
-            return {
-                "success": False,
-                "message": "Unauthorized: Invalid or missing X-API-KEY header"
-            }, 401
+        return _verify_api_key(is_cloud)
 
     return None
 
