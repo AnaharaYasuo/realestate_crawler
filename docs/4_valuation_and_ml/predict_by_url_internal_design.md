@@ -482,3 +482,23 @@ class PropertyTypeDetector:
   - 構造・戸数: `建物構造` ➔ `木造2階建 総戸数4戸` ➔ 構造: `木造2階建`, 総戸数: `4`
   - 交通: `交通` ➔ 各沿線・駅・徒歩分数を抽出して `station1`, `railway1`, `walkMinutes1` 等に設定
 
+---
+
+## 13. MySQL クエリ最適化設計 (Issue #2200)
+
+本番 `mysql-slow.log` の実測分析に基づき、インデックス追加以前に以下のクエリ自体のボトルネックを解消する。
+
+1. **`UrlMatcher` の 2 段階検索と `LIKE BINARY` 根絶 (`package/utils/url_matcher.py`)**:
+   - **完全一致ファストパス (`build_exact_candidates`)**: `find_match_in_queryset` は最初に `field_name__in=[...]`（正規化 URL・末尾スラッシュ有無・元 URL の重複排除リスト）で完全一致検索を実行し、`UNIQUE KEY (property_url)` 等の B-Tree インデックスで 1 行引きする。
+   - **フォールバック検索の `LIKE BINARY` 廃止**: 完全一致で未ヒットの場合のみ `build_db_filter` を使用する。Django の `__startswith` は MySQL で `LIKE BINARY` を生成し `utf8mb4_unicode_ci` インデックスを無効化するため、`__istartswith`（`LIKE`）へ置換し、`[:50]` の上限を付与する。
+   - **0 件ヒット時の二重クエリ防止**: `_match_in_candidates` で Django `QuerySet` の反復が 0 件だった場合、`.first()` による 2 回目の同一クエリ発行を抑止する。
+2. **Viewer API クエリ最適化 (`routes/viewer_api_routes.py`)**:
+   - `company__iexact` / `property_type__iexact` は DB が既に `utf8mb4_unicode_ci` であるため `=` 比較へ変更。
+   - `_serialize_evaluation` が参照しない長文 `TextField` 10 カラム（`ai_evaluation_summary`〜`ai_negative_points`）を `.defer()` で除外。
+   - 2 段階 ID 取得（Deferred Join）: `values_list("id", flat=True)[:scan_limit]` で ID のみをソート取得した後に `filter(id__in=id_list).defer(...)` で本体を一括取得し、ソートバッファ消費を抑える。
+3. **`PropertyEvaluation.save()` の部分更新化 (`api.py`, `data_validator.py`, `report_generator.py`)**:
+   - 変更したフィールドのみを `update_fields=[...]` として明示し、全 89 カラム（長文 `TEXT` 含む）の不要な書き戻しと行ロック保持時間を削減する。
+4. **地価検索の `LIKE BINARY` 排除 (`package/ml/investment_evaluator.py`)**:
+   - `LandPricePotential.objects.filter` の `__contains` を `__icontains` へ変更する。
+
+
