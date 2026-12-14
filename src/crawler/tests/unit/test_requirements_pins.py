@@ -17,4 +17,4 @@ def test_requirements_txt_resolves_known_conflicts():
     pins = _load_requirements_map()
     assert pins["python-dateutil"] == "2.9.0.post0"
     assert pins["tenacity"] == "9.1.4"
-    assert pins["pydantic-core"] == "2.50.4"
+    assert pins["pydantic-core"] == "2.50.5"
