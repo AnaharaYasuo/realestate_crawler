@@ -337,23 +337,55 @@ class LocalProdInfraContext:
             return
 
         logger.info("[LocalProdInfra] Starting GCE instance %s (%s)...", self.instance_name, self.zone)
-        start_res = _run_headless_cmd(
-            [
-                self.gcloud_bin,
-                "compute",
-                "instances",
-                "start",
-                self.instance_name,
-                f"--zone={self.zone}",
-                f"--project={self.project_id}",
-                "--quiet",
-            ],
-            timeout=120.0,
-        )
+        start_cmd = [
+            self.gcloud_bin,
+            "compute",
+            "instances",
+            "start",
+            self.instance_name,
+            f"--zone={self.zone}",
+            f"--project={self.project_id}",
+            "--quiet",
+        ]
+        start_res = _run_headless_cmd(start_cmd, timeout=120.0)
         if start_res.returncode != 0:
-            raise RuntimeError(
-                f"Failed to start {self.instance_name}: {start_res.stderr.strip() or start_res.stdout.strip()}"
-            )
+            err_output = f"{start_res.stderr or ''}\n{start_res.stdout or ''}"
+            if "ZONE_RESOURCE_POOL_EXHAUSTED" in err_output:
+                logger.warning(
+                    "[LocalProdInfra] ZONE_RESOURCE_POOL_EXHAUSTED starting %s (%s); "
+                    "switching machine type to e2-small and retrying once...",
+                    self.instance_name,
+                    self.zone,
+                )
+                set_res = _run_headless_cmd(
+                    [
+                        self.gcloud_bin,
+                        "compute",
+                        "instances",
+                        "set-machine-type",
+                        self.instance_name,
+                        f"--zone={self.zone}",
+                        f"--project={self.project_id}",
+                        "--machine-type=e2-small",
+                        "--quiet",
+                    ],
+                    timeout=60.0,
+                )
+                if set_res.returncode != 0:
+                    raise RuntimeError(
+                        f"Failed to set machine type to e2-small for {self.instance_name}: "
+                        f"{set_res.stderr.strip() or set_res.stdout.strip()}"
+                    )
+                start_res = _run_headless_cmd(start_cmd, timeout=120.0)
+                if start_res.returncode != 0:
+                    raise RuntimeError(
+                        f"Failed to start {self.instance_name} after e2-small fallback: "
+                        f"{start_res.stderr.strip() or start_res.stdout.strip()}"
+                    )
+            else:
+                raise RuntimeError(
+                    f"Failed to start {self.instance_name}: {start_res.stderr.strip() or start_res.stdout.strip()}"
+                )
         self.started_proxysql = True
 
         for _ in range(24):
