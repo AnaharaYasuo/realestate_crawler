@@ -1613,6 +1613,23 @@ class KenbiyaParserBase(ParserBase):
         r"|(?:徒歩)?(\d+)分?)"
     )
 
+    @staticmethod
+    def _set_if_hasattr(item, attr: str, value) -> None:
+        if hasattr(item, attr):
+            setattr(item, attr, value)
+
+    def _apply_bus_traffic_match(self, item, idx: int, bus_min_str: str, bus_walk_str: str | None, bus_stop: str) -> None:
+        """バス利用の交通マッチ結果をモデルに適用"""
+        self._set_if_hasattr(item, f"busUse{idx}", 1)
+        self._set_if_hasattr(item, f"busWalkMinute{idx}", int(bus_min_str))
+        self._set_if_hasattr(item, f"busWalkMinute{idx}Str", bus_min_str)
+        if bus_stop:
+            self._set_if_hasattr(item, f"busStation{idx}", bus_stop)
+        if bus_walk_str is not None:
+            walk = int(bus_walk_str)
+            setattr(item, f"railwayWalkMinute{idx}", walk)
+            setattr(item, f"walkMinutes{idx}", walk)
+
     def _parse_traffic(self, item, traffic_text: str):
         """健美家の交通情報テキストから沿線・駅・バス乗車時間・徒歩分数を抽出"""
         matches = self._KENBIYA_TRAFFIC_ENTRY_RE.finditer(traffic_text)
@@ -1620,32 +1637,17 @@ class KenbiyaParserBase(ParserBase):
             if idx > 3:
                 break
             railway = m.group(1).strip()
-            station = m.group(2).strip()
-            if station.endswith("駅"):
-                station = station[:-1].strip()
-            bus_min_str = m.group(3)
-            bus_walk_str = m.group(4)
-            bus_stop = (m.group(5) or "").strip()
-            walk_str = m.group(6)
-
+            station = m.group(2).strip().removesuffix("駅").strip()
             setattr(item, f"railway{idx}", railway)
             setattr(item, f"station{idx}", station)
 
+            bus_min_str = m.group(3)
             if bus_min_str is not None:
-                if hasattr(item, f"busUse{idx}"):
-                    setattr(item, f"busUse{idx}", 1)
-                if hasattr(item, f"busWalkMinute{idx}"):
-                    setattr(item, f"busWalkMinute{idx}", int(bus_min_str))
-                if hasattr(item, f"busWalkMinute{idx}Str"):
-                    setattr(item, f"busWalkMinute{idx}Str", bus_min_str)
-                if bus_stop and hasattr(item, f"busStation{idx}"):
-                    setattr(item, f"busStation{idx}", bus_stop)
-                if bus_walk_str is not None:
-                    walk = int(bus_walk_str)
-                    setattr(item, f"railwayWalkMinute{idx}", walk)
-                    setattr(item, f"walkMinutes{idx}", walk)
-            elif walk_str is not None:
-                walk = int(walk_str)
+                self._apply_bus_traffic_match(
+                    item, idx, bus_min_str, m.group(4), (m.group(5) or "").strip()
+                )
+            elif m.group(6) is not None:
+                walk = int(m.group(6))
                 setattr(item, f"railwayWalkMinute{idx}", walk)
                 setattr(item, f"walkMinutes{idx}", walk)
 
