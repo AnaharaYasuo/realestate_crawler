@@ -24,7 +24,7 @@
 
 ### FR-03: Terraform ＆ Secret Manager 管理
 - Secret Manager に `realestate-new-relic-license-key-${var.environment}` を定義すること。Secret 値は前後の空白・改行を含めずに登録すること（`printf '%s'` 等で登録し、`echo` による末尾改行混入を避ける）。
-- Cloud Run API サービス（`realestate-api-${var.environment}`）、クローラーワーカーサービス、および Cloud Run Job（`realestate-crawler-pipeline-${var.environment}`）において、Secret Manager から `NEW_RELIC_LICENSE_KEY` を安全に環境変数として注入すること。
+- Cloud Run API サービス（`realestate-api-${var.environment}`）、クローラーワーカーサービス、および主要 Cloud Run Job（`realestate-crawler-pipeline-${var.environment}`, `realestate-ml-pipeline-${var.environment}`, `realestate-crawler-dispatcher-${var.environment}`, `realestate-recrawl-anomalies-${var.environment}`）において、Secret Manager から `NEW_RELIC_LICENSE_KEY` を安全に環境変数として注入し、APM 直接ログ送信（Logs in Context）環境変数を明示設定すること（Issue #2193）。
 - Cloud Run 実行 SA（`crawler-runner-${var.environment}`）に対し、当該 New Relic ライセンスキー Secret への `roles/secretmanager.secretAccessor` を Terraform（`terraform/iam.tf` の `secret_accessor`）で付与すること。付与漏れにより `SecretsAccessCheckFailed` で新リビジョンが Ready にならない状態を防止する。
 
 ### FR-04: Synthetics 外形監視の自動構成
@@ -35,9 +35,14 @@
 - `newrelic-infra` エージェント構成（`docker-compose.newrelic.yml`）を提供し、ローカル・バッチ実行時および GCE ホスト上の Docker ソケット経由で各コンテナの CPU、メモリ、スロットリング、ネットワーク、I/O メトリクスを常時収集すること。
 - ProxySQL および Cloud SQL (MySQL) 接続プール・スロークエリ監視のインテグレーション定義（`nri-mysql`）を提供すること。
 
-### FR-06: GCP Cloud Logging ➔ New Relic ログ統合 (Log in Context)
-- Cloud Run サービス（`cloud_run_revision`）、Cloud Run Job（`cloud_run_job`）、Cloud SQL、ProxySQL の GCP Cloud Logging ログを Pub/Sub トピック経由で New Relic Log Management へリアルタイム転送する Terraform 定義（`terraform/new_relic_gcp_integration.tf`）を整備すること。
-- APM トレース ID（`trace.id`）との紐付け（Log in Context）により、障害発生時にトレースとログをシームレスに横断分析可能とすること。
+### FR-06: アプリ直接ログ送信 (APM Logs in Context) ＆ GCP インフラログ統合 (Issue #2193)
+- **アプリログの直接リアルタイム送信（APM Application Logging Forwarding）**:
+  - `init_new_relic()` 初期化時にデフォルトで `NEW_RELIC_APPLICATION_LOGGING_ENABLED=true`, `NEW_RELIC_APPLICATION_LOGGING_FORWARDING_ENABLED=true`, `NEW_RELIC_APPLICATION_LOGGING_FORWARDING_CONTEXT_DATA_ENABLED=true`, `NEW_RELIC_APPLICATION_LOGGING_METRICS_ENABLED=true` を有効化し、Python 標準 `logging` の出力を New Relic Logs（Live Tail 対応）へ数秒遅延で直接送信すること（環境変数による明示的な `"false"` オーバーライドを尊重）。
+  - APM トレース ID（`trace.id` / `span.id`）との自動紐付け（Logs in Context）により、障害発生時にトレース・DB クエリ・ログをシームレスに横断分析可能とすること。
+  - バッチジョブ（`run_ml_pipeline.py`, `run_dispatcher.py` 等）でも `init_new_relic()` および終了時 `shutdown_new_relic()` を呼び出し、未送信ログ・イベントを確実にフラッシュすること。
+- **インフラ＆プラットフォームログの補完転送（二重取り込み防止）**:
+  - Cloud SQL（`cloudsql_database`）、ProxySQL VM（`gce_instance`）、および Cloud Run プラットフォームログ（`requests`・`stderr`・`system`）は `terraform/new_relic_gcp_integration.tf` の Pub/Sub Push サブスクリプション経由で New Relic Log Management へリアルタイム転送すること。
+  - `cloud_run_revision` / `cloud_run_job` の `stdout`（APM 直接送信と重複するアプリログ）は Cloud Logging Sink フィルタで除外（`NOT logName:"run.googleapis.com%2Fstdout"`）し、二重取り込みによる無料枠浪費を防止すること。
 - Deploy 用 GitHub Actions SA（`github-actions-crawler@...`、`secrets.GCP_SERVICE_ACCOUNT` と同一）に `roles/logging.configWriter` を付与し、New Relic log 用 Pub/Sub トピックには topic 限定でカスタムロール `projects/${project_id}/roles/pubsubTopicIamManager`（`pubsub.topics.get` / `getIamPolicy` / `setIamPolicy` のみ）を付与すること。これにより `logging.sinks.create` と sink writer の topic IAM 更新が CI Terraform Apply で成功する（`roles/pubsub.admin` はプロジェクト／トピックいずれにも付与しない。Checkov CKV_GCP_42 / Trivy GCP-0007 回避）。
 
 ### FR-07: GenAI / LLM 監視 (New Relic AI Monitoring)
@@ -71,6 +76,11 @@
 ### FR-15: 全方位統合ダッシュボード自動構築 (Comprehensive Dashboard)
 - クローラー運用、HTTP通信、DB性能、パーサー品質、コンテナリソース（CPU/メモリ使用率およびサイズ縮小監視）、LLM利用状況、ML価格推定、エラーログ、外形監視の全メトリクスを一元可視化する NerdGraph ベースのダッシュボード自動構築・再構築スクリプト（`setup_new_relic_dashboard.py`）を提供すること。
 - インスタンスサイズ縮小（Issue #809 / #814）に伴う CPU 利用率、CPU積算秒、メモリ使用率（%）、メモリ使用量 vs 制限値（MB）をコンテナ別（Crawler Pipeline, ML Pipeline 等）に時系列比較およびピーク・平均サマリーとして可視化すること。
+
+### FR-16: API スローリクエスト＆DB接続障害リアルタイム診断ログ (Issue #2193)
+- `realestate-api` において、処理時間が閾値（デフォルト 5,000ms、環境変数 `API_SLOW_REQUEST_THRESHOLD_MS` で変更可能）を超過したレスポンスに対し、`[API SlowRequest]` 警告ログ（エンドポイント、ステータスコード、所要時間、`db_host`, `db_port`）を出力すること。
+- リクエスト処理中に未捕捉例外（MySQL/ProxySQL 接続タイムアウト、`OperationalError` 等）が発生した際、`teardown_request` フックで `[API Exception]` エラーログ（エンドポイント、所要時間、例外型、エラー詳細、`db_host`, `db_port`）を出力し、あわせて New Relic APM へ `notice_error()` で報告すること。
+- これにより「DB 不使用エンドポイントは高速応答するが、Cloud SQL 参照エンドポイントのみタイムアウトする」障害時に、New Relic Live Tail / Logs / APM から (1) Cloud SQL・ProxySQL VM 稼働ログ、(2) API の DB 接続エラー・タイムアウトログ、(3) 同時実行中のクローラー・ML ジョブ負荷を即座に横断特定可能とすること。
 
 ## 4. 非機能要件
 - **NFR-01 (セキュリティ)**: ライセンスキー・API キー等の機密情報はリポジトリへコミットせず、`.env` および GCP Secret Manager にて秘匿管理すること。

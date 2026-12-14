@@ -193,6 +193,22 @@ resource "google_cloud_run_v2_job" "crawler_pipeline_job" {
           value = "true"
         }
         env {
+          name  = "NEW_RELIC_APPLICATION_LOGGING_ENABLED"
+          value = "true"
+        }
+        env {
+          name  = "NEW_RELIC_APPLICATION_LOGGING_FORWARDING_ENABLED"
+          value = "true"
+        }
+        env {
+          name  = "NEW_RELIC_APPLICATION_LOGGING_FORWARDING_CONTEXT_DATA_ENABLED"
+          value = "true"
+        }
+        env {
+          name  = "NEW_RELIC_APPLICATION_LOGGING_METRICS_ENABLED"
+          value = "true"
+        }
+        env {
           name  = "CRAWLER_HANG_THRESHOLD_SEC"
           value = "180"
         }
@@ -496,6 +512,41 @@ resource "google_cloud_run_v2_job" "crawler_dispatcher_job" {
             }
           }
         }
+
+        # New Relic 監視・直接ログ転送設定 (Issue #2193)
+        env {
+          name = "NEW_RELIC_LICENSE_KEY"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.new_relic_license_key.secret_id
+              version = "latest"
+            }
+          }
+        }
+        env {
+          name  = "NEW_RELIC_APP_NAME"
+          value = "realestate-crawler-dispatcher-${var.environment}"
+        }
+        env {
+          name  = "NEW_RELIC_DISTRIBUTED_TRACING_ENABLED"
+          value = "true"
+        }
+        env {
+          name  = "NEW_RELIC_APPLICATION_LOGGING_ENABLED"
+          value = "true"
+        }
+        env {
+          name  = "NEW_RELIC_APPLICATION_LOGGING_FORWARDING_ENABLED"
+          value = "true"
+        }
+        env {
+          name  = "NEW_RELIC_APPLICATION_LOGGING_FORWARDING_CONTEXT_DATA_ENABLED"
+          value = "true"
+        }
+        env {
+          name  = "NEW_RELIC_APPLICATION_LOGGING_METRICS_ENABLED"
+          value = "true"
+        }
       }
     }
   }
@@ -689,6 +740,41 @@ resource "google_cloud_run_v2_job" "ml_pipeline_job" {
           name  = "SLACK_RECOMMEND_INVEST_KODATE"
           value = "C0BJ20EMQ67"
         }
+
+        # New Relic 監視・直接ログ転送設定 (Issue #2193)
+        env {
+          name = "NEW_RELIC_LICENSE_KEY"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.new_relic_license_key.secret_id
+              version = "latest"
+            }
+          }
+        }
+        env {
+          name  = "NEW_RELIC_APP_NAME"
+          value = "realestate-ml-pipeline-${var.environment}"
+        }
+        env {
+          name  = "NEW_RELIC_DISTRIBUTED_TRACING_ENABLED"
+          value = "true"
+        }
+        env {
+          name  = "NEW_RELIC_APPLICATION_LOGGING_ENABLED"
+          value = "true"
+        }
+        env {
+          name  = "NEW_RELIC_APPLICATION_LOGGING_FORWARDING_ENABLED"
+          value = "true"
+        }
+        env {
+          name  = "NEW_RELIC_APPLICATION_LOGGING_FORWARDING_CONTEXT_DATA_ENABLED"
+          value = "true"
+        }
+        env {
+          name  = "NEW_RELIC_APPLICATION_LOGGING_METRICS_ENABLED"
+          value = "true"
+        }
       }
     }
   }
@@ -816,6 +902,41 @@ resource "google_cloud_run_v2_job" "recrawl_anomalies_job" {
         env {
           name  = "SLACK_DEV_CHANNEL"
           value = "C0BKBHWD26T"
+        }
+
+        # New Relic 監視・直接ログ転送設定 (Issue #2193)
+        env {
+          name = "NEW_RELIC_LICENSE_KEY"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.new_relic_license_key.secret_id
+              version = "latest"
+            }
+          }
+        }
+        env {
+          name  = "NEW_RELIC_APP_NAME"
+          value = "realestate-recrawl-anomalies-${var.environment}"
+        }
+        env {
+          name  = "NEW_RELIC_DISTRIBUTED_TRACING_ENABLED"
+          value = "true"
+        }
+        env {
+          name  = "NEW_RELIC_APPLICATION_LOGGING_ENABLED"
+          value = "true"
+        }
+        env {
+          name  = "NEW_RELIC_APPLICATION_LOGGING_FORWARDING_ENABLED"
+          value = "true"
+        }
+        env {
+          name  = "NEW_RELIC_APPLICATION_LOGGING_FORWARDING_CONTEXT_DATA_ENABLED"
+          value = "true"
+        }
+        env {
+          name  = "NEW_RELIC_APPLICATION_LOGGING_METRICS_ENABLED"
+          value = "true"
         }
       }
     }
