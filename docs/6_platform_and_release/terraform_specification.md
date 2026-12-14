@@ -66,6 +66,9 @@ terraform/
   - プライベート IP 有効 (`private_network = google_compute_network.id`)
   - パラメータ: `character_set_server = utf8mb4`, `collation_server = utf8mb4_unicode_ci`, `max_connections = 1000`
   - セキュリティフラグ: `cloudsql_iam_authentication = on`, `local_infile = off`, `skip_show_database = on`
+  - 可観測性フラグ・Query Insights (Issue #2195):
+    - `database_flags`: `slow_query_log = on`, `log_output = FILE`（Cloud Logging `mysql-slow.log` 出力。`TABLE` は SLA 対象外・接続問題の原因となるため禁止）, `long_query_time = 1`（1 秒超のクエリをすべて記録）
+    - `insights_config`: `query_insights_enabled = true`, `query_string_length = 1024`（`db-f1-micro` の 614MB メモリ制約を考慮しデフォルト値を維持）, `query_plans_per_minute = 5`, `record_client_address = true`（Direct VPC Egress の API と ProxySQL 経由クローラーの送信元識別用）, `record_application_tags = false`
   - 認証プラグイン: 非推奨の `default_authentication_plugin = "mysql_native_password"` を撤廃し、MySQL 8.0 標準の `caching_sha2_password` を適用（Issue #572）
   - バックアップ設定: 有効（毎日自動バックアップ、開始 `20:00` UTC = JST 05:00。クローラー最遅終了 18:00 UTC・ML Pipeline Job 最遅終了 19:10 UTC 以降。Issue #550）
 - `google_sql_user.db_user`: アプリケーション接続用 MySQL ユーザー (`var.db_user`, 認証プラグイン: `caching_sha2_password`)
@@ -153,6 +156,8 @@ terraform/
   - `roles/cloudsql.client` (Cloud SQL 接続)
   - `roles/storage.objectAdmin` (画像 GCS バケット)
   - `roles/secretmanager.secretAccessor` (秘密情報取得。対象 Secret は `iam.tf` の `secret_accessor` for_each で限定: `db_password` / `slack_bot` / `slack_app` / `new_relic_license_key`)
+  - `roles/monitoring.viewer` (Cloud Monitoring メトリクス・Query Insights 参照)
+  - `roles/logging.viewer` (Cloud Logging 閲覧: Cloud SQL `mysql-slow.log` および Cloud Run ログの障害・性能調査用。Issue #2195)
   - `roles/run.invoker` (Cloud Scheduler からの Job 起動権限)
 - **New Relic ライセンスキー**: `secrets.tf` の `realestate-new-relic-license-key-${var.environment}` を Cloud Run が参照するため、必ず `secret_accessor` に含める（Issue #484）。欠落時は `SecretsAccessCheckFailed` となる。
 

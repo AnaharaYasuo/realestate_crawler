@@ -82,6 +82,30 @@ resource "google_sql_database_instance" "mysql_instance" {
       name  = "skip_show_database"
       value = "on"
     }
+    # SQL 実行履歴・スロークエリ可観測性 (Issue #2195)
+    # log_output=FILE により Cloud Logging (cloudsql.googleapis.com/mysql-slow.log) へ出力 (TABLE は SLA 対象外のため禁止)
+    database_flags {
+      name  = "slow_query_log"
+      value = "on"
+    }
+    database_flags {
+      name  = "log_output"
+      value = "FILE"
+    }
+    database_flags {
+      name  = "long_query_time"
+      value = "1"
+    }
+
+    # Cloud SQL Query Insights (Issue #2195)
+    # db-f1-micro (614MB RAM) のメモリ保護のため query_string_length はデフォルトの 1024 bytes を維持
+    insights_config {
+      query_insights_enabled  = true
+      query_string_length     = 1024
+      query_plans_per_minute  = 5
+      record_application_tags = false
+      record_client_address   = true
+    }
   }
 
 
