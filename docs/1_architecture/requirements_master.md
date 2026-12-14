@@ -56,6 +56,10 @@
 - **CORS オリジン制限 (`CORS_ALLOWED_ORIGINS`)**: 環境変数 `CORS_ALLOWED_ORIGINS`（カンマ区切り）が設定されている場合、許可オリジンに一致するリクエストにのみ `Access-Control-Allow-Origin` と `Vary: Origin` を付与すること。
 - **Google ID トークン (JWT) 署名検証**: 物件ビューワー API (`viewer_api_routes.py`) において、`Authorization: Bearer <id_token>` が渡された場合は `google.oauth2.id_token.verify_oauth2_token` で署名・`email_verified`・`ALLOWED_GOOGLE_EMAILS` を検証すること。また `REQUIRE_GOOGLE_ID_TOKEN=true` 設定時は平文 `X-Viewer-User-Email` ヘッダーによるフォールバックを拒否し `401` を返却すること。
 
+#### FR-SEC-2184: `realestate-api-*` の Cloud Run IAM 認証必須化（`allUsers` 廃止） (Issue #2184)
+- `terraform/cloud_run_api_service.tf` から `allUsers` に対する `roles/run.invoker` バインディングを完全に削除し、未認証リクエストを Google Cloud Run のエッジで遮断すること。
+- `crawler_runner` サービスアカウントおよび Terraform 変数 `estimation_api_invoker_members` で明示指定された IAM メンバー（サービスアカウント / Google アカウント等）にのみ `roles/run.invoker` を付与すること。
+
 #### FR-EST-004: マクロ経済指標の自動結合
 - 国土交通省不動産価格指数、新発10年物国債利回り、日経平均株価、東証REIT指数、建設物価指数等のマクロ経済時系列データを物件の掲載年月（`inputDate`）に連動して特徴量に結合すること。
 - 年代別の市場相場変動をモデルが説明可能とし、過去データ（2019〜2024）と現在（2026年）の価格水準差を吸収すること。

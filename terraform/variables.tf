@@ -193,4 +193,11 @@ variable "slack_allowed_bot_ids" {
   default     = ""
 }
 
+variable "estimation_api_invoker_members" {
+  type        = list(string)
+  description = "Additional IAM members allowed to invoke realestate-api via Cloud Run IAM auth (e.g. serviceAccount:..., user:...)"
+  default     = []
+}
+
+
 

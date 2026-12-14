@@ -1103,6 +1103,9 @@ stateDiagram-v2
 - **Google ID トークン検証 (`src/crawler/routes/viewer_api_routes.py`: `_verify_google_id_token`)**:
   - `Authorization: Bearer <token>` ヘッダーが存在する場合、`google.oauth2.id_token.verify_oauth2_token(token, google_requests.Request(), audience=os.getenv("GOOGLE_OAUTH_CLIENT_ID") or None)` で署名検証し、`email_verified` が真かつ `email` が `ALLOWED_GOOGLE_EMAILS`（設定時）に含まれることを検証する。
   - `REQUIRE_GOOGLE_ID_TOKEN=true` 設定時は `Authorization: Bearer` が必須となり、平文 `X-Viewer-User-Email` のみのリクエストは `401 Unauthorized` で拒否する。
+- **Cloud Run IAM 認証必須化 (`terraform/cloud_run_api_service.tf`, Issue #2184)**:
+  - `google_cloud_run_v2_service_iam_member.estimation_api_public_access`（`member = "allUsers"`）を削除する。
+  - `google_cloud_run_v2_service_iam_member.estimation_api_invoker` により `crawler_runner` SA に `roles/run.invoker` を付与し、追加の呼び出し元（Next.js サーバー SA / GAS SA 等）は `var.estimation_api_invoker_members`（`set(string)`）経由の `for_each` で個別に許可する。
 
 
 
