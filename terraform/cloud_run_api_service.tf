@@ -131,11 +131,20 @@ resource "google_cloud_run_v2_service" "estimation_api_service" {
   }
 }
 
-# 外部アクセス用のパブリック呼出し権限 (未認証アクセスの許可、認証はAPIキーにて制御)
-resource "google_cloud_run_v2_service_iam_member" "estimation_api_public_access" {
+# Cloud Run IAM 認証必須化 (allUsers を廃止し、認可済みサービスアカウント/メンバーのみ呼出し許可)
+resource "google_cloud_run_v2_service_iam_member" "estimation_api_invoker" {
   project  = var.project_id
   location = var.region
   name     = google_cloud_run_v2_service.estimation_api_service.name
   role     = "roles/run.invoker"
-  member   = "allUsers"
+  member   = "serviceAccount:${google_service_account.crawler_runner.email}"
+}
+
+resource "google_cloud_run_v2_service_iam_member" "estimation_api_additional_invokers" {
+  for_each = toset(var.estimation_api_invoker_members)
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.estimation_api_service.name
+  role     = "roles/run.invoker"
+  member   = each.value
 }
