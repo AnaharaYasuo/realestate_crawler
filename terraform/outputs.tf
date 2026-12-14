@@ -49,3 +49,14 @@ output "proxysql_port" {
   value       = 6033
 }
 
+output "estimation_api_service_url" {
+  description = "Cloud Run Estimation & Viewer API Service URL"
+  value       = google_cloud_run_v2_service.estimation_api_service.uri
+}
+
+output "viewer_invoker_service_account_email" {
+  description = "Dedicated least-privilege Service Account email for Next.js property viewer"
+  value       = google_service_account.viewer_invoker.email
+}
+
+

@@ -60,6 +60,10 @@
 - `terraform/cloud_run_api_service.tf` から `allUsers` に対する `roles/run.invoker` バインディングを完全に削除し、未認証リクエストを Google Cloud Run のエッジで遮断すること。
 - `crawler_runner` サービスアカウントおよび Terraform 変数 `estimation_api_invoker_members` で明示指定された IAM メンバー（サービスアカウント / Google アカウント等）にのみ `roles/run.invoker` を付与すること。
 
+#### FR-SEC-2189: 物件ビューワー専用 SA および OIDC 認証付き API ヘルスチェック監視 (Issue #2189)
+- Next.js 物件ビューワー専用の最小権限サービスアカウント `viewer-api-invoker-${var.environment}` を作成し、`realestate-api-*` の `roles/run.invoker` のみを付与すること。
+- `allUsers` 廃止に伴い未認証の外部外形監視を代替するため、Cloud Scheduler による OIDC 認証付き `/health` 定期チェック（5分間隔）を構成し、`setup_new_relic_synthetics.py --disable` で既存 Simple Monitor を安全に無効化できること。
+
 #### FR-EST-004: マクロ経済指標の自動結合
 - 国土交通省不動産価格指数、新発10年物国債利回り、日経平均株価、東証REIT指数、建設物価指数等のマクロ経済時系列データを物件の掲載年月（`inputDate`）に連動して特徴量に結合すること。
 - 年代別の市場相場変動をモデルが説明可能とし、過去データ（2019〜2024）と現在（2026年）の価格水準差を吸収すること。

@@ -87,3 +87,29 @@ resource "google_cloud_scheduler_job" "crawler_safety_net_trigger" {
     google_cloud_run_v2_job_iam_member.safety_net_run_invoker
   ]
 }
+
+# Cloud Scheduler Job for OIDC-authenticated API Health Check (replaces unauthenticated New Relic Simple Monitor)
+resource "google_cloud_scheduler_job" "estimation_api_healthcheck" {
+  name             = "realestate-api-healthcheck-${var.environment}"
+  description      = "OIDC-authenticated health check for IAM-protected realestate-api every 5 minutes"
+  schedule         = "*/5 * * * *"
+  time_zone        = "Asia/Tokyo"
+  attempt_deadline = "30s"
+
+  http_target {
+    http_method = "GET"
+    uri         = "${google_cloud_run_v2_service.estimation_api_service.uri}/health"
+
+    oidc_token {
+      service_account_email = google_service_account.scheduler_invoker.email
+      audience              = google_cloud_run_v2_service.estimation_api_service.uri
+    }
+  }
+
+  depends_on = [
+    google_project_service.enabled_services,
+    google_cloud_run_v2_service.estimation_api_service,
+    google_cloud_run_v2_service_iam_member.estimation_api_scheduler_invoker
+  ]
+}
+
