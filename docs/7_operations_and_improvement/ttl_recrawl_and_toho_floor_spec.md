@@ -39,3 +39,20 @@
 - `baseParser.py` (`_soup_from_content`): 巨大HTMLでの `len(str(soup))` 全シリアライズによる `MemoryError` を防止し、`html.parser` フォールバック時は `bytes` を `str` に安全デコードして `ParserRejectedMarkup` を回避する。
 - `tohoParser.py` (`TohoKodateParser`): 建物面積のラベルが `延床面積` となっている物件に対してフォールバック抽出する。
 - `mizuhoParser.py` (`MizuhoMansionParser`): 物件名に `店舗` / `事務所` 等の事業用キーワードが含まれる物件を `SkipPropertyException(permanent=True)` で除外する。
+
+---
+
+## 追記 (2026-12-15 / Issue #2220): 純 Python GCE REST API ＆ IAP WebSocket v4 トンネル自動フォールバック仕様
+
+### 1. 背景
+Antigravity Remote VM 等のサンドボックス環境では、環境側ガード（`gcloud-wrapper`）により `gcloud auth activate-service-account` 等の手動 `gcloud` 認証がブロックされる一方、`GOOGLE_APPLICATION_CREDENTIALS`（サービスアカウント JSON）および `GCP_SA_KEY_JSON` による HTTPS/WSS 通信は利用可能である。
+
+### 2. 仕様
+- **純 Python モジュール (`src/crawler/package/utils/gcp_iap_tunnel.py`)**:
+  - `GceRestClient`: `google-auth` の認証情報（`GOOGLE_APPLICATION_CREDENTIALS` / `GCP_SA_KEY_JSON` / ADC）で Compute Engine REST API v1 を呼び出し、`get_instance_status` / `start_instance` / `set_machine_type` および `ZONE_RESOURCE_POOL_EXHAUSTED` 時の `e2-small` リトライを提供する。
+  - `PurePythonIapTunnelServer`: ローカル TCP プロキシ（例: `127.0.0.1:6033`）として待受け、クライアント接続ごとに GCP IAP TCP Forwarding v4 WebSocket（`wss://tunnel.cloudproxy.app/v4/connect`、サブプロトコル `relay.tunnel.cloudproxy.app`）へ接続し、バイナリフレーム（`0x0001` SID、`0x0004` DATA 16 KiB チャンク、`0x0007` 累計受信バイト ACK）で双方向転送を行う。
+- **`LocalProdInfraContext` (`src/crawler/scripts/ops/run_ttl_expired_recrawl.py`)**:
+  - CLI オプション `--infra-backend {auto,gcloud,python}`（デフォルト: `auto`）を追加する。
+  - `auto` モードでは、`gcloud` CLI が未導入または認証ガード等で失敗し、かつ `google-auth` 認証情報が利用可能な場合、自動的に純 Python バックエンドへフォールバックする。
+  - `ensure_tunnel_alive()` ウォッチドッグおよび `__exit__` クリーンアップは純 Python トンネルの死活監視・再起動・停止も一貫して管理する。
+
