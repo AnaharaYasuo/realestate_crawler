@@ -326,6 +326,21 @@ class HeimParser(ParserBase):
         specs = specs or self._get_specs(response)
         return specs.get("物件名", "") or specs.get("名称", "") or super()._parsePropertyName(response, specs)
 
+    @staticmethod
+    def _heim_price_from_table(response: BeautifulSoup) -> str:
+        for tr in response.find_all("tr"):
+            row_txt = tr.get_text(" ", strip=True)
+            if "販売価格" not in row_txt and "価格" not in row_txt:
+                continue
+            m_price = re.search(r"(\d[\d,]*(?:\.\d+)?\s*(?:億\s*\d[\d,]*\s*万円|万円))", row_txt)
+            if not m_price:
+                continue
+            cand = m_price.group(1)
+            p_val = converter.parse_price(cand)
+            if p_val is not None and p_val > 0:
+                return cand
+        return ""
+
     def _parsePriceStr(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
         spec_price = specs.get("価格", "") or specs.get("販売価格", "") or specs.get("物件価格", "")
@@ -339,16 +354,7 @@ class HeimParser(ParserBase):
                 p_val = converter.parse_price(txt)
                 if p_val is not None and p_val > 0:
                     return txt
-        for tr in response.find_all("tr"):
-            row_txt = tr.get_text(" ", strip=True)
-            if "販売価格" in row_txt or "価格" in row_txt:
-                m_price = re.search(r"(\d[\d,]*(?:\.\d+)?\s*(?:億\s*\d[\d,]*\s*万円|万円))", row_txt)
-                if m_price:
-                    cand = m_price.group(1)
-                    p_val = converter.parse_price(cand)
-                    if p_val is not None and p_val > 0:
-                        return cand
-        return ""
+        return self._heim_price_from_table(response)
 
     def _parsePrice(self, response: BeautifulSoup, specs=None):
         price_str = self._parsePriceStr(response, specs)
@@ -699,7 +705,7 @@ class HeimKodateParser(HeimParser, KodateParserBase):
         for tr in response.find_all("tr"):
             row_txt = tr.get_text(" ", strip=True)
             if "土地面積" in row_txt:
-                m_area = re.search(r"土地面積\s*([\d,\.]+\s*(?:m2|m\s*2|㎡))", row_txt, re.I)
+                m_area = re.search(r"土地面積\s*([\d,\.]+\s*(?:m\s*2|㎡))", row_txt, re.I)
                 if m_area:
                     return m_area.group(1).replace(" ", "")
         return ""
@@ -822,7 +828,7 @@ class HeimTochiParser(HeimParser, TochiParserBase):
         for tr in response.find_all("tr"):
             row_txt = tr.get_text(" ", strip=True)
             if "土地面積" in row_txt:
-                m_area = re.search(r"土地面積\s*([\d,\.]+\s*(?:m2|m\s*2|㎡))", row_txt, re.I)
+                m_area = re.search(r"土地面積\s*([\d,\.]+\s*(?:m\s*2|㎡))", row_txt, re.I)
                 if m_area:
                     return m_area.group(1).replace(" ", "")
         return ""
