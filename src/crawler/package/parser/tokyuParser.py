@@ -212,10 +212,10 @@ class TokyuParser(ParserBase):
     def getPropertyListDestUrl(self, link_url):
         resolved = self._resolve_tokyu_url(link_url)
         if not resolved:
-            return None
+            return ""
         host = (urllib.parse.urlparse(resolved).hostname or "").lower()
         if host != "livable.co.jp" and not host.endswith(".livable.co.jp"):
-            return None
+            return ""
         return resolved
 
     def _extract_card_items(self, response) -> list:

@@ -10,9 +10,9 @@ def test_tokyu_get_property_list_dest_url_excludes_external_domains():
 
     assert parser.getPropertyListDestUrl("/kounyu/kodate/C12345678/") == "https://www.livable.co.jp/kounyu/kodate/C12345678/"
     assert parser.getPropertyListDestUrl("https://www.livable.co.jp/kounyu/bunjou/D1226Z001/") == "https://www.livable.co.jp/kounyu/bunjou/D1226Z001/"
-    assert parser.getPropertyListDestUrl("https://geo.8984.jp/house/ichikawayawata5/") is None
-    assert parser.getPropertyListDestUrl("https://list.co.jp/list-r/ahc-mark-hills-shinyokohama/") is None
-    assert parser.getPropertyListDestUrl("https://evil-livable.co.jp/fake") is None
+    assert parser.getPropertyListDestUrl("https://geo.8984.jp/house/ichikawayawata5/") == ""
+    assert parser.getPropertyListDestUrl("https://list.co.jp/list-r/ahc-mark-hills-shinyokohama/") == ""
+    assert parser.getPropertyListDestUrl("https://evil-livable.co.jp/fake") == ""
 
 
 def test_run_ml_pipeline_skips_sync_auto_heal_when_gh_missing():
