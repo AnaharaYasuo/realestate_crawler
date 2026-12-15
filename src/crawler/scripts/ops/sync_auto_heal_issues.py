@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -867,6 +868,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     gh = SubprocessGhClient()
+    if type(gh) is SubprocessGhClient and shutil.which("gh") is None:
+        logger.info("Skipping sync_auto_heal_issues: 'gh' CLI is not installed in this environment.")
+        return 0
 
     if args.list_actionable:
         if not args.no_sync:

@@ -48,16 +48,17 @@ class TestCleanParsedItemGuards:
                 <a href="mailto:info@example.com">Mail Link</a>
                 <a href="tel:0312345678">Tel Link</a>
                 <a href="#top">Anchor Link</a>
-                <a href="https://example.com/inquiry/?id=123">Inquiry Link</a>
-                <a href="https://example.com/contact/form">Contact Link</a>
-                <a href="https://example.com/pro/detail_12345/">Valid Detail Link</a>
+                <a href="https://www.stepon.co.jp/inquiry/?id=123">Inquiry Link</a>
+                <a href="https://www.stepon.co.jp/contact/form">Contact Link</a>
+                <a href="https://example.com/pro/detail_99999/">External Domain Link</a>
+                <a href="https://www.stepon.co.jp/pro/detail_12345/">Valid Detail Link</a>
             </body>
         </html>
         """
         soup = BeautifulSoup(html, "html.parser")
         urls = [url async for url in parser._parsePageCore(soup, parser.getPropertyListXpath, parser.getPropertyListDestUrl)]
         assert len(urls) == 1
-        assert urls[0] == "https://example.com/pro/detail_12345/"
+        assert urls[0] == "https://www.stepon.co.jp/pro/detail_12345/"
 
     @pytest.mark.asyncio
     async def test_sumifu_investment_link_filtering(self):
