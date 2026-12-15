@@ -72,8 +72,8 @@ DEFAULT_HUNG_THRESHOLD_SEC: float = 15000.0
 DEFAULT_TRAFFIC_WINDOW_SEC: float = 600.0
 # トラフィック判定閾値 (1MB = 1,048,576 バイト: ヘルスチェックの数十KBはアイドル判定)
 DEFAULT_TRAFFIC_THRESHOLD_BYTES: int = 1_048_576
-# 最大連続稼働時間 (8時間: ハング時のゾンビ課金保護上限)
-DEFAULT_MAX_UPTIME_SEC: float = 28_800.0
+# 最大連続稼働時間 (20時間: 日次フルクロール --stop-time=21:30 JST 窓をカバーしつつゾンビ課金保護上限を維持, #2216)
+DEFAULT_MAX_UPTIME_SEC: float = 72_000.0
 
 # ジョブ別の実効タイムアウト + 猶予 (crawler: 14400+600, ml: 10800+600, migrate: 600+300)
 JOB_HUNG_THRESHOLD_MAP: dict[str, float] = {
@@ -1165,6 +1165,7 @@ def check_and_stop_proxysql_mig(
     ),
     grace_period_sec: float = DEFAULT_GRACE_PERIOD_SEC,
     timeout_threshold_sec: float = DEFAULT_HUNG_THRESHOLD_SEC,
+    max_uptime_sec: float = DEFAULT_MAX_UPTIME_SEC,
     dry_run: bool = False,
     fallback_to_instance: bool = False,
     skip_traffic_check: bool = False,
@@ -1197,6 +1198,7 @@ def check_and_stop_proxysql_mig(
                 job_prefixes=job_prefixes,
                 grace_period_sec=grace_period_sec,
                 timeout_threshold_sec=timeout_threshold_sec,
+                max_uptime_sec=max_uptime_sec,
                 skip_traffic_check=skip_traffic_check,
                 dry_run=dry_run,
             )
@@ -1566,7 +1568,13 @@ def main() -> int:
         "--timeout-threshold-sec",
         type=float,
         default=DEFAULT_HUNG_THRESHOLD_SEC,
-        help="Timeout threshold in seconds for active jobs before forced cancel (default: 7800s / 130m)",
+        help="Timeout threshold in seconds for active jobs before forced cancel (default: 15000s / 250m)",
+    )
+    parser.add_argument(
+        "--max-uptime-sec",
+        type=float,
+        default=float(os.environ.get("PROXYSQL_MAX_UPTIME_SEC", DEFAULT_MAX_UPTIME_SEC)),
+        help="Hard max continuous uptime in seconds before forced stop when no Cloud Run jobs are active (default: 72000s / 20h, env: PROXYSQL_MAX_UPTIME_SEC)",
     )
     parser.add_argument(
         "--instance-name",
@@ -1602,6 +1610,7 @@ def main() -> int:
             job_prefixes=prefixes,
             grace_period_sec=args.grace_period_sec,
             timeout_threshold_sec=args.timeout_threshold_sec,
+            max_uptime_sec=args.max_uptime_sec,
             skip_traffic_check=args.skip_traffic_check,
             dry_run=args.dry_run,
         )
@@ -1613,6 +1622,7 @@ def main() -> int:
             job_prefixes=prefixes,
             grace_period_sec=args.grace_period_sec,
             timeout_threshold_sec=args.timeout_threshold_sec,
+            max_uptime_sec=args.max_uptime_sec,
             dry_run=args.dry_run,
             fallback_to_instance=True,
             skip_traffic_check=args.skip_traffic_check,
