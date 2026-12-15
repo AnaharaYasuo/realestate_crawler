@@ -61,6 +61,7 @@ class ModelRegistry:
         self._location_encoders: dict[str, Any] | None = None
         self._p10_conformal: dict[str, Any] | None = None
         self._residual_bias_corrections: dict[str, Any] | None = None
+        self._incompatible_model_paths: set[str] = set()
 
     def _normalize_stage(self, stage: str) -> str:
         s = stage.lower()
@@ -70,30 +71,50 @@ class ModelRegistry:
             return "second_stage"
         return s
 
+    def _configure_single_thread(self, model: Any) -> None:
+        if hasattr(model, "set_params") and hasattr(model, "n_jobs"):
+            try:
+                model.set_params(n_jobs=1)
+            except Exception:
+                pass
+
+    def _load_legacy_lgb_model(self, ptype: str, stage_key: str) -> Any:
+        legacy_path = os.path.join(self.model_dir, f"{ptype}_{stage_key}_model.joblib")
+        if not os.path.exists(legacy_path):
+            return None
+        try:
+            model = joblib.load(legacy_path)
+            logger.info("ML: Loaded %s %s legacy model as lgb.", ptype, stage_key)
+            return model
+        except Exception:
+            return None
+
     def _load_single_model(self, ptype: str, stage_key: str, algo: str) -> Any:
         path = os.path.join(self.model_dir, f"{ptype}_{stage_key}_{algo}.joblib")
+        if path in self._incompatible_model_paths:
+            return None
         if os.path.exists(path):
             try:
                 model = joblib.load(path)
-                if hasattr(model, "set_params") and hasattr(model, "n_jobs"):
-                    try:
-                        model.set_params(n_jobs=1)
-                    except Exception:
-                        pass
+                self._configure_single_thread(model)
                 logger.info("ML: Loaded %s %s %s model.", ptype, stage_key, algo)
                 return model
+            except (TypeError, ValueError, AttributeError, ModuleNotFoundError) as exc:
+                self._incompatible_model_paths.add(path)
+                logger.warning(
+                    "ML: Skipping incompatible %s %s %s model (%s: %s); awaiting next retrain.",
+                    ptype,
+                    stage_key,
+                    algo,
+                    type(exc).__name__,
+                    exc,
+                )
+                return None
             except Exception:
                 logger.exception("ML: Failed to load %s %s %s model", ptype, stage_key, algo)
 
         if algo == "lgb":
-            legacy_path = os.path.join(self.model_dir, f"{ptype}_{stage_key}_model.joblib")
-            if os.path.exists(legacy_path):
-                try:
-                    model = joblib.load(legacy_path)
-                    logger.info("ML: Loaded %s %s legacy model as lgb.", ptype, stage_key)
-                    return model
-                except Exception:
-                    pass
+            return self._load_legacy_lgb_model(ptype, stage_key)
         return None
 
     def models(self, ptype: str, stage: str) -> dict[str, Any]:
