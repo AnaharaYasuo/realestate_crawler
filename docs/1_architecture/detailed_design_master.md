@@ -1110,6 +1110,9 @@ stateDiagram-v2
   - `terraform/cloud_run_api_service.tf` に `google_service_account.viewer_invoker`（`viewer-api-invoker-${var.environment}`）を定義し、`estimation_api_viewer_invoker` および `estimation_api_scheduler_invoker` に `roles/run.invoker` を付与する。
   - `terraform/scheduler.tf` に `google_cloud_scheduler_job.estimation_api_healthcheck`（5分間隔・`GET /health`・`oidc_token` 認証）を追加し、`src/crawler/scripts/setup_new_relic_synthetics.py` に `--disable` オプションを追加する。
 
-
-
-
+### Safety-Net ProxySQL 連続稼働上限 20時間化・CLI/環境変数設定対応 (Issue #2216)
+- **背景**: 日次本番クローラー（ローカル/リモート実行含む）は朝〜`--stop-time=21:30` JST まで最大約 15.5〜19 時間稼働するため、`ensure_resources_stopped.py` の旧 `DEFAULT_MAX_UPTIME_SEC = 28_800.0` (8時間) が稼働中に誤発火し `proxysql-instance-prod` を強制停止する事象が発生した。
+- **設計変更 (`src/crawler/scripts/ensure_resources_stopped.py`)**:
+  - `DEFAULT_MAX_UPTIME_SEC` を `72_000.0`（20時間）へ引き上げ、日次フルクロール窓および ML パイプライン実行中の誤停止を防止する。
+  - `--max-uptime-sec` CLI 引数（デフォルト: 環境変数 `PROXYSQL_MAX_UPTIME_SEC` または `DEFAULT_MAX_UPTIME_SEC`）を追加し、`check_and_stop_proxysql_instance` および `check_and_stop_proxysql_mig` フォールバック経路へ伝播する。
+  - 20時間未満かつ Cloud Run Job 0件時は従来通り直近10分間ネットワーク受信量（閾値 1 MB）でアイドル判定し即時停止するため、アイドル課金は増加しない。
