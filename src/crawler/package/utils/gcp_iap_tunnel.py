@@ -307,7 +307,7 @@ class PurePythonIapTunnelServer:
         self._stop_event = asyncio.Event()
         try:
             loop.run_until_complete(self._serve())
-        except BaseException as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             self._start_error = exc
             self._ready_event.set()
         finally:
@@ -341,10 +341,11 @@ class PurePythonIapTunnelServer:
             await self._stop_event.wait()
             server.close()
             await server.wait_closed()
-            for task in list(self._active_tasks):
+            active_snapshot = self._active_tasks.copy()
+            for task in active_snapshot:
                 task.cancel()
-            if self._active_tasks:
-                await asyncio.gather(*self._active_tasks, return_exceptions=True)
+            if active_snapshot:
+                await asyncio.gather(*active_snapshot, return_exceptions=True)
 
     def _schedule_client(
         self,
