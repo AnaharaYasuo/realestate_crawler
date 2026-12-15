@@ -69,6 +69,12 @@ from package.parser.baseParser import SkipPropertyException  # noqa: E402
 from package.site_registry import SiteRegistry  # noqa: E402
 from package.utils.crawler_diagnostics import record_thread_activity  # noqa: E402
 from package.utils.data_validator import PropertyDataValidator, apply_integrity_transition  # noqa: E402
+from package.utils.gcp_iap_tunnel import (  # noqa: E402
+    GceRestClient,
+    PurePythonIapTunnelServer,
+    ZoneResourcePoolExhaustedError,
+    has_python_gcp_credentials,
+)
 from package.utils.git_version import get_current_git_sha  # noqa: E402
 from package.utils.http_client import DEFAULT_HEADERS as DEFAULT_HTTP_HEADERS  # noqa: E402
 from package.utils.property_type_detector import PropertyTypeDetector  # noqa: E402
@@ -271,6 +277,21 @@ def _is_transient_db_disconnect(exc: BaseException) -> bool:
     return first_arg in (2002, 2003, 2006, 2013)
 
 
+_GCLOUD_AUTH_OR_UNAVAILABLE_TOKENS: tuple[str, ...] = (
+    "verified antigravity google cloud credentials",
+    "manual gcloud login",
+    "do not currently have an active account",
+    "gcloud auth login",
+    "reauthentication",
+    "not logged in",
+)
+
+
+def _is_gcloud_auth_or_unavailable_error(err_msg: str) -> bool:
+    lowered = (err_msg or "").lower()
+    return any(token in lowered for token in _GCLOUD_AUTH_OR_UNAVAILABLE_TOKENS)
+
+
 class LocalProdInfraContext:
     """Enforces AGENTS.md Principle 1.1 & Principle 1 for local production execution."""
 
@@ -285,6 +306,7 @@ class LocalProdInfraContext:
         stop_if_idle_on_exit: bool = True,
         force_stop_proxysql_on_exit: bool = False,
         enable_tunnel_watchdog: bool = True,
+        infra_backend: str = "auto",
     ) -> None:
         self.gcloud_bin: str = _resolve_gcloud_binary(gcloud_bin)
         self.project_id: str = project_id or os.getenv("GCP_PROJECT") or os.getenv("GOOGLE_CLOUD_PROJECT") or "sumifu"
@@ -297,6 +319,10 @@ class LocalProdInfraContext:
         self.stop_if_idle_on_exit = stop_if_idle_on_exit
         self.force_stop_proxysql_on_exit = force_stop_proxysql_on_exit
         self.enable_tunnel_watchdog = enable_tunnel_watchdog
+        self.infra_backend: str = (infra_backend or "auto").strip().lower()
+        self._use_python_backend: bool = self.infra_backend == "python"
+        self._gce_rest_client: GceRestClient | None = None
+        self._py_tunnel: PurePythonIapTunnelServer | None = None
         self.started_proxysql = False
         self.started_tunnel = False
         self._tunnel_proc: subprocess.Popen[str] | None = None
@@ -306,29 +332,83 @@ class LocalProdInfraContext:
         self._stop_watchdog = threading.Event()
         self._watchdog_thread: threading.Thread | None = None
 
+    def _get_gce_rest_client(self) -> GceRestClient:
+        if self._gce_rest_client is None:
+            self._gce_rest_client = GceRestClient()
+        return self._gce_rest_client
+
+    def _can_fallback_to_python_backend(self, err_msg: str) -> bool:
+        if self.infra_backend != "auto":
+            return False
+        if not _is_gcloud_auth_or_unavailable_error(err_msg):
+            return False
+        return has_python_gcp_credentials()
+
     def _apply_local_prod_storage_defaults(self) -> None:
         os.environ.setdefault("STORAGE_BACKEND", "gcs")
         os.environ.setdefault("GCS_BUCKET_NAME", DEFAULT_PROD_GCS_BUCKET)
 
     def _get_proxysql_status(self) -> str:
-        res = _run_headless_cmd(
-            [
-                self.gcloud_bin,
-                "compute",
-                "instances",
-                "describe",
+        if self._use_python_backend:
+            return self._get_gce_rest_client().get_instance_status(
+                self.project_id,
+                self.zone,
                 self.instance_name,
-                f"--zone={self.zone}",
-                f"--project={self.project_id}",
-                "--format=value(status)",
-            ],
-            timeout=30.0,
-        )
-        if res.returncode != 0:
-            raise RuntimeError(
-                f"Failed to query GCE instance {self.instance_name}: {res.stderr.strip() or res.stdout.strip()}"
             )
+        try:
+            res = _run_headless_cmd(
+                [
+                    self.gcloud_bin,
+                    "compute",
+                    "instances",
+                    "describe",
+                    self.instance_name,
+                    f"--zone={self.zone}",
+                    f"--project={self.project_id}",
+                    "--format=value(status)",
+                ],
+                timeout=30.0,
+            )
+        except FileNotFoundError as exc:
+            if self.infra_backend == "auto" and has_python_gcp_credentials():
+                logger.info(
+                    "[LocalProdInfra] gcloud binary not found (%s); switching to pure-Python GCE/IAP backend.",
+                    exc,
+                )
+                self._use_python_backend = True
+                return self._get_proxysql_status()
+            raise
+        if res.returncode != 0:
+            err_msg = res.stderr.strip() or res.stdout.strip()
+            if self._can_fallback_to_python_backend(err_msg):
+                logger.info(
+                    "[LocalProdInfra] gcloud auth unavailable (%s); switching to pure-Python GCE/IAP backend.",
+                    err_msg[:160],
+                )
+                self._use_python_backend = True
+                return self._get_proxysql_status()
+            raise RuntimeError(f"Failed to query GCE instance {self.instance_name}: {err_msg}")
         return res.stdout.strip().upper()
+
+    def _start_proxysql_python(self) -> None:
+        client = self._get_gce_rest_client()
+        try:
+            client.start_instance(self.project_id, self.zone, self.instance_name, timeout_sec=120.0)
+        except ZoneResourcePoolExhaustedError:
+            logger.warning(
+                "[LocalProdInfra] ZONE_RESOURCE_POOL_EXHAUSTED starting %s (%s) via REST API; "
+                "switching machine type to e2-small and retrying once...",
+                self.instance_name,
+                self.zone,
+            )
+            client.set_machine_type(
+                self.project_id,
+                self.zone,
+                self.instance_name,
+                machine_type="e2-small",
+                timeout_sec=60.0,
+            )
+            client.start_instance(self.project_id, self.zone, self.instance_name, timeout_sec=120.0)
 
     def _ensure_proxysql_running(self) -> None:
         status = self._get_proxysql_status()
@@ -337,55 +417,58 @@ class LocalProdInfraContext:
             return
 
         logger.info("[LocalProdInfra] Starting GCE instance %s (%s)...", self.instance_name, self.zone)
-        start_cmd = [
-            self.gcloud_bin,
-            "compute",
-            "instances",
-            "start",
-            self.instance_name,
-            f"--zone={self.zone}",
-            f"--project={self.project_id}",
-            "--quiet",
-        ]
-        start_res = _run_headless_cmd(start_cmd, timeout=120.0)
-        if start_res.returncode != 0:
-            err_output = f"{start_res.stderr or ''}\n{start_res.stdout or ''}"
-            if "ZONE_RESOURCE_POOL_EXHAUSTED" in err_output:
-                logger.warning(
-                    "[LocalProdInfra] ZONE_RESOURCE_POOL_EXHAUSTED starting %s (%s); "
-                    "switching machine type to e2-small and retrying once...",
-                    self.instance_name,
-                    self.zone,
-                )
-                set_res = _run_headless_cmd(
-                    [
-                        self.gcloud_bin,
-                        "compute",
-                        "instances",
-                        "set-machine-type",
+        if self._use_python_backend:
+            self._start_proxysql_python()
+        else:
+            start_cmd = [
+                self.gcloud_bin,
+                "compute",
+                "instances",
+                "start",
+                self.instance_name,
+                f"--zone={self.zone}",
+                f"--project={self.project_id}",
+                "--quiet",
+            ]
+            start_res = _run_headless_cmd(start_cmd, timeout=120.0)
+            if start_res.returncode != 0:
+                err_output = f"{start_res.stderr or ''}\n{start_res.stdout or ''}"
+                if "ZONE_RESOURCE_POOL_EXHAUSTED" in err_output:
+                    logger.warning(
+                        "[LocalProdInfra] ZONE_RESOURCE_POOL_EXHAUSTED starting %s (%s); "
+                        "switching machine type to e2-small and retrying once...",
                         self.instance_name,
-                        f"--zone={self.zone}",
-                        f"--project={self.project_id}",
-                        "--machine-type=e2-small",
-                        "--quiet",
-                    ],
-                    timeout=60.0,
-                )
-                if set_res.returncode != 0:
-                    raise RuntimeError(
-                        f"Failed to set machine type to e2-small for {self.instance_name}: "
-                        f"{set_res.stderr.strip() or set_res.stdout.strip()}"
+                        self.zone,
                     )
-                start_res = _run_headless_cmd(start_cmd, timeout=120.0)
-                if start_res.returncode != 0:
-                    raise RuntimeError(
-                        f"Failed to start {self.instance_name} after e2-small fallback: "
-                        f"{start_res.stderr.strip() or start_res.stdout.strip()}"
+                    set_res = _run_headless_cmd(
+                        [
+                            self.gcloud_bin,
+                            "compute",
+                            "instances",
+                            "set-machine-type",
+                            self.instance_name,
+                            f"--zone={self.zone}",
+                            f"--project={self.project_id}",
+                            "--machine-type=e2-small",
+                            "--quiet",
+                        ],
+                        timeout=60.0,
                     )
-            else:
-                raise RuntimeError(
-                    f"Failed to start {self.instance_name}: {start_res.stderr.strip() or start_res.stdout.strip()}"
-                )
+                    if set_res.returncode != 0:
+                        raise RuntimeError(
+                            f"Failed to set machine type to e2-small for {self.instance_name}: "
+                            f"{set_res.stderr.strip() or set_res.stdout.strip()}"
+                        )
+                    start_res = _run_headless_cmd(start_cmd, timeout=120.0)
+                    if start_res.returncode != 0:
+                        raise RuntimeError(
+                            f"Failed to start {self.instance_name} after e2-small fallback: "
+                            f"{start_res.stderr.strip() or start_res.stdout.strip()}"
+                        )
+                else:
+                    raise RuntimeError(
+                        f"Failed to start {self.instance_name}: {start_res.stderr.strip() or start_res.stdout.strip()}"
+                    )
         self.started_proxysql = True
 
         for _ in range(24):
@@ -439,7 +522,35 @@ class LocalProdInfraContext:
                 logger.debug("Ignored error unlinking IAP tunnel stderr tempfile.")
             self._tunnel_err_path = None
 
+    def _spawn_python_iap_tunnel(self) -> None:
+        logger.info(
+            "[LocalProdInfra] Starting pure-Python IAP WebSocket tunnel on %s:%d -> %s:%d...",
+            self.local_host,
+            self.local_port,
+            self.instance_name,
+            self.local_port,
+        )
+        tunnel = PurePythonIapTunnelServer(
+            project_id=self.project_id,
+            zone=self.zone,
+            instance_name=self.instance_name,
+            remote_port=self.local_port,
+            local_host=self.local_host,
+            local_port=self.local_port,
+        )
+        tunnel.start()
+        self._py_tunnel = tunnel
+        self.started_tunnel = True
+        logger.info(
+            "[LocalProdInfra] Pure-Python IAP tunnel listening on %s:%d",
+            self.local_host,
+            self.local_port,
+        )
+
     def _spawn_and_wait_tunnel(self, max_tunnel_attempts: int) -> None:
+        if self._use_python_backend:
+            self._spawn_python_iap_tunnel()
+            return
         last_err_msg = ""
         for attempt in range(max_tunnel_attempts):
             logger.info(
@@ -467,6 +578,13 @@ class LocalProdInfraContext:
             err_out = self._read_tunnel_stderr_tail() if rc is not None else ""
             last_err_msg = f"rc={rc}: {err_out}" if rc is not None else "timed out waiting for local port"
             self._terminate_tunnel_unlocked()
+            if rc is not None and self._can_fallback_to_python_backend(err_out):
+                logger.info(
+                    "[LocalProdInfra] gcloud IAP tunnel auth unavailable; falling back to pure-Python IAP tunnel."
+                )
+                self._use_python_backend = True
+                self._spawn_python_iap_tunnel()
+                return
             if attempt < max_tunnel_attempts - 1:
                 logger.info("[LocalProdInfra] Waiting for ProxySQL port 6033 warmup (%s)...", last_err_msg[:120])
                 time.sleep(8)
@@ -486,6 +604,19 @@ class LocalProdInfraContext:
         with self._tunnel_lock:
             if not self.started_tunnel or self._stop_watchdog.is_set():
                 return False
+            if self._use_python_backend:
+                if self._py_tunnel is not None and self._py_tunnel.is_alive():
+                    return False
+                logger.warning(
+                    "[LocalProdInfra] Detected stopped pure-Python IAP tunnel; respawning on %s:%d...",
+                    self.local_host,
+                    self.local_port,
+                )
+                self._terminate_tunnel_unlocked()
+                if _is_tcp_port_open(self.local_host, self.local_port):
+                    return False
+                self._spawn_python_iap_tunnel()
+                return True
             if self._tunnel_proc is not None and self._tunnel_proc.poll() is None:
                 return False
             rc = self._tunnel_proc.returncode if self._tunnel_proc is not None else None
@@ -548,6 +679,13 @@ class LocalProdInfraContext:
         raise RuntimeError("DB SELECT 1 returned unexpected result.")
 
     def _terminate_tunnel_unlocked(self) -> None:
+        if self._py_tunnel is not None:
+            try:
+                self._py_tunnel.stop()
+            except Exception:  # noqa: BLE001
+                logger.debug("Ignored error stopping pure-Python IAP tunnel.")
+            finally:
+                self._py_tunnel = None
         if self._tunnel_proc is not None:
             try:
                 if self._tunnel_proc.poll() is None:
@@ -2450,6 +2588,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Do not invoke ensure_resources_stopped.py on exit even if ProxySQL was started by this script.",
     )
+    parser.add_argument(
+        "--infra-backend",
+        choices=("auto", "gcloud", "python"),
+        default="auto",
+        help="Infra control backend for GCE/IAP tunnel (auto falls back to pure-Python when gcloud auth is unavailable).",
+    )
     return parser
 
 
@@ -2542,6 +2686,7 @@ def main(argv: list[str] | None = None) -> int:
         with LocalProdInfraContext(
             stop_if_idle_on_exit=not args.no_stop_proxysql_on_exit,
             force_stop_proxysql_on_exit=bool(args.stop_proxysql_on_exit and not args.no_stop_proxysql_on_exit),
+            infra_backend=args.infra_backend,
         ):
             summary = _run_job_body(args)
     else:
