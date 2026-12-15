@@ -431,6 +431,8 @@ class IetanMansionParser(IetanBaseParser, MansionParserBase):
             from package.parser.baseParser import SkipPropertyException
             raise SkipPropertyException(f"IetanMansion: Non-mansion URL skipped: {page_url}", permanent=True)
 
+    _NON_MANSION_TITLE_KEYWORDS = ("店舗・事務所", "住宅付店舗", "店舗付住宅", "売店舗", "売事務所")
+
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         page_url = str(getattr(item, "pageUrl", "") or "")
         if "/kodate/" in page_url or "/land/" in page_url:
@@ -440,8 +442,18 @@ class IetanMansionParser(IetanBaseParser, MansionParserBase):
         check_ietan_listing_ended(response, page_url)
 
         specs = self._get_specs(response)
+        title_text = response.title.get_text() if response.title else ""
+        prop_name = self._parsePropertyName(response, specs)
+        prop_type_spec = specs.get("物件種別", "") or specs.get("種別", "")
+        combined_kind = f"{title_text} {prop_name} {prop_type_spec}"
+        if any(kw in combined_kind for kw in self._NON_MANSION_TITLE_KEYWORDS):
+            from package.parser.baseParser import SkipPropertyException
+            raise SkipPropertyException(
+                f"IetanMansion: Non-mansion property type skipped ({prop_name or title_text[:40]}): {page_url}",
+                permanent=True,
+            )
 
-        item.propertyName = self._parsePropertyName(response, specs)
+        item.propertyName = prop_name
 
         item.priceStr = self._parsePriceStr(response, specs)
 
