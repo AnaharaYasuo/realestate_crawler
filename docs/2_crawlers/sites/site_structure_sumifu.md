@@ -57,3 +57,7 @@
 ## 注意点
 - 文字コードは **Shift_JIS** (CP932) の可能性が高い。Python等でスクレイピングする際はデコード（`encoding='cp932'`）が必要。
 - テーブル構造はシンプル (`tr > th, td`)。
+
+
+## 変更履歴（Auto-Heal バッチ修復 #2225）
+- `SumifuTochiParser._parsePropertyDetailPage`: `okuyuki = round(tochiMenseki / maguchi, 2)` 算出時に `DecimalField(max_digits=6, decimal_places=2)` の上限 `Decimal("9999.99")` を超過する場合は値を設定しない安全ガードを追加（`DataError 1264` 防止）。

@@ -830,8 +830,10 @@ class MisawaKodateParser(MisawaParser, KodateParserBase):
         self._misawa_apply_setsudou_details(item)
             
         if item.tochiMenseki and getattr(item, 'maguchi', None) and item.maguchi > 0:
-            item.okuyuki = round(item.tochiMenseki / item.maguchi, 2)
-            item.okuyukiStr = f"{item.okuyuki}m"
+            calc_okuyuki = round(item.tochiMenseki / item.maguchi, 2)
+            if Decimal(0) < calc_okuyuki <= Decimal("9999.99"):
+                item.okuyuki = calc_okuyuki
+                item.okuyukiStr = f"{item.okuyuki}m"
 
         if getattr(item, "traffic", None):
             from package.parser.baseParser import SkipPropertyException
@@ -926,8 +928,10 @@ class MisawaTochiParser(MisawaParser, TochiParserBase):
         self._misawa_apply_setsudou_details(item)
             
         if item.tochiMenseki and item.maguchi and item.maguchi > 0:
-            item.okuyuki = round(item.tochiMenseki / item.maguchi, 2)
-            item.okuyukiStr = f"{item.okuyuki}m"
+            calc_okuyuki = round(item.tochiMenseki / item.maguchi, 2)
+            if Decimal(0) < calc_okuyuki <= Decimal("9999.99"):
+                item.okuyuki = calc_okuyuki
+                item.okuyukiStr = f"{item.okuyuki}m"
 
         return item
 
@@ -937,7 +941,8 @@ class MisawaTochiParser(MisawaParser, TochiParserBase):
 
     def _parseTochiMenseki(self, response, specs=None):
         target_specs = specs if specs is not None else self._get_specs(response)
-        return converter.parse_menseki(target_specs.get(self.selectors.get('tochi_menseki_key', '土地面積'), ''))
+        val = converter.parse_menseki(target_specs.get(self.selectors.get('tochi_menseki_key', '土地面積'), ''))
+        return val if val is not None else Decimal(0)
 
     def _parseChimoku(self, response, specs=None):
         target_specs = specs if specs is not None else self._get_specs(response)
@@ -1035,8 +1040,10 @@ class MisawaInvestmentParser(MisawaParser, InvestmentParserBase):
         self._misawa_apply_invest_setsudou_details(item)
 
         if item.tochiMenseki and getattr(item, 'maguchi', None) and item.maguchi > 0:
-            item.okuyuki = round(item.tochiMenseki / item.maguchi, 2)
-            item.okuyukiStr = f"{item.okuyuki}m"
+            calc_okuyuki = round(item.tochiMenseki / item.maguchi, 2)
+            if Decimal(0) < calc_okuyuki <= Decimal("9999.99"):
+                item.okuyuki = calc_okuyuki
+                item.okuyukiStr = f"{item.okuyuki}m"
 
         return item
 

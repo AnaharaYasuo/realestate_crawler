@@ -1489,7 +1489,15 @@ class SumifuTochiParser(SumifuParser, TochiParserBase):
         return item
 
     @staticmethod
-    def _apply_sumifu_tochi_road_eval(item) -> None:
+    def _assign_safe_okuyuki(item) -> None:
+        if item.tochiMenseki and item.maguchi and item.maguchi > 0:
+            calc_okuyuki = round(item.tochiMenseki / item.maguchi, 2)
+            if Decimal(0) < calc_okuyuki <= Decimal("9999.99"):
+                item.okuyuki = calc_okuyuki
+                item.okuyukiStr = f"{item.okuyuki}m"
+
+    @classmethod
+    def _apply_sumifu_tochi_road_eval(cls, item) -> None:
         if item.setsumen is not None:
             item.maguchiStr = str(item.setsumen)
             m = re.search(r"(\d+(?:\.\d+)?)", item.maguchiStr)
@@ -1509,9 +1517,7 @@ class SumifuTochiParser(SumifuParser, TochiParserBase):
             item.roadStructure = structure_match.group(1) if structure_match else "中間地"
         else:
             item.roadStructure = "中間地"
-        if item.tochiMenseki and item.maguchi and item.maguchi > 0:
-            item.okuyuki = round(item.tochiMenseki / item.maguchi, 2)
-            item.okuyukiStr = f"{item.okuyuki}m"
+        cls._assign_safe_okuyuki(item)
 
 
     def _parseTochiMensekiStr(self, response, specs=None):
