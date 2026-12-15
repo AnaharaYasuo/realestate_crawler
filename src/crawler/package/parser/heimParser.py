@@ -339,6 +339,15 @@ class HeimParser(ParserBase):
                 p_val = converter.parse_price(txt)
                 if p_val is not None and p_val > 0:
                     return txt
+        for tr in response.find_all("tr"):
+            row_txt = tr.get_text(" ", strip=True)
+            if "販売価格" in row_txt or "価格" in row_txt:
+                m_price = re.search(r"(\d[\d,]*(?:\.\d+)?\s*(?:億\s*\d[\d,]*\s*万円|万円))", row_txt)
+                if m_price:
+                    cand = m_price.group(1)
+                    p_val = converter.parse_price(cand)
+                    if p_val is not None and p_val > 0:
+                        return cand
         return ""
 
     def _parsePrice(self, response: BeautifulSoup, specs=None):
@@ -365,7 +374,7 @@ class HeimParser(ParserBase):
     def _heim_address_from_page_text(self, response: BeautifulSoup) -> str:
         full_text = response.get_text()
         match = re.search(
-            r'(東京都[^\s\d]+?[市区町村][^\s\d<>\)]+)',
+            r'((?:東京都|北海道|(?:京都|大阪)府|[^\s\d<>\(\)（）]{2,3}県)[^\s\d<>\(\)（）]+?[市区町村][^\s\d<>\(\)（）]*)',
             full_text,
         )
         return match.group(1).strip() if match else ""
@@ -684,7 +693,16 @@ class HeimKodateParser(HeimParser, KodateParserBase):
 
     def _parseTochiMensekiStr(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
-        return specs.get("土地面積", "")
+        val = specs.get("土地面積", "")
+        if val:
+            return val
+        for tr in response.find_all("tr"):
+            row_txt = tr.get_text(" ", strip=True)
+            if "土地面積" in row_txt:
+                m_area = re.search(r"土地面積\s*([\d,\.]+\s*(?:m2|m\s*2|㎡))", row_txt, re.I)
+                if m_area:
+                    return m_area.group(1).replace(" ", "")
+        return ""
 
     def _parseTochiMenseki(self, response: BeautifulSoup, specs=None):
         val_str = self._parseTochiMensekiStr(response, specs)
@@ -798,7 +816,16 @@ class HeimTochiParser(HeimParser, TochiParserBase):
 
     def _parseTochiMensekiStr(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
-        return specs.get("土地面積", "")
+        val = specs.get("土地面積", "")
+        if val:
+            return val
+        for tr in response.find_all("tr"):
+            row_txt = tr.get_text(" ", strip=True)
+            if "土地面積" in row_txt:
+                m_area = re.search(r"土地面積\s*([\d,\.]+\s*(?:m2|m\s*2|㎡))", row_txt, re.I)
+                if m_area:
+                    return m_area.group(1).replace(" ", "")
+        return ""
 
     def _parseTochiMenseki(self, response: BeautifulSoup, specs=None):
         val_str = self._parseTochiMensekiStr(response, specs)

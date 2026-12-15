@@ -40,6 +40,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Playwrightとその依存関係（Chromium用OSライブラリ）のインストール
 # ※ ソースコード変更で再実行されないよう、COPY config/src より前に実行してレイヤーキャッシュを保護
+# ※ 実行ユーザー・環境変数に依存せず確実にバイナリを解決できるよう /opt/ms-playwright に固定
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN playwright install --with-deps chromium
 
 # 設定ファイルおよびソースコードのコピー

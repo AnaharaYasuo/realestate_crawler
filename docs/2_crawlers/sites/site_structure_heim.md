@@ -10,3 +10,8 @@
 - `HeimParser.parsePropertyDetailPage` は、分譲地ハブページのパース後に `kenpei`・`youseki`・`traffic`・`railwayWalkMinute1` のいずれかが未抽出の場合、`outline/` URL を追加取得してスペック表（`th`/`td`, `dl`/`dt`/`dd`, JSON-LD `PropertyValue`）を抽出し、欠損項目（建ぺい率・容積率・交通・徒歩分数・所在地）を補完する。
 - 徒歩分数の抽出では、`徒歩24~25分` や `徒歩19～20分` などの範囲表記にも対応し、下限値（最短徒歩分数）を `railwayWalkMinute1` として抽出する。
 - `outline/` 取得が失敗（ネットワークエラー・404等）した場合でも本体パース結果は破棄せず、警告ログのみ出力して継続する。
+
+
+## 変更履歴（Auto-Heal バッチ修復 #2223）
+- `_heim_address_from_page_text`: 対象都道府県を `東京都` 限定から全国都道府県（北海道・東京都・京都府・大阪府・各県）へ拡張。
+- `_parsePriceStr` / `_parseTochiMensekiStr`: 分譲地トップページ等の区画テーブル行（`<td>` 内の `販売価格` / `土地面積` テキスト）からのフォールバック抽出を追加。

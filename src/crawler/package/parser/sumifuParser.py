@@ -1510,8 +1510,10 @@ class SumifuTochiParser(SumifuParser, TochiParserBase):
         else:
             item.roadStructure = "中間地"
         if item.tochiMenseki and item.maguchi and item.maguchi > 0:
-            item.okuyuki = round(item.tochiMenseki / item.maguchi, 2)
-            item.okuyukiStr = f"{item.okuyuki}m"
+            calc_okuyuki = round(item.tochiMenseki / item.maguchi, 2)
+            if Decimal(0) < calc_okuyuki <= Decimal("9999.99"):
+                item.okuyuki = calc_okuyuki
+                item.okuyukiStr = f"{item.okuyuki}m"
 
 
     def _parseTochiMensekiStr(self, response, specs=None):
