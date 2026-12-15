@@ -12,7 +12,6 @@ Cloud Run ML Pipeline Job (クローラージョブ終了後に Cloud Scheduler 
 """
 
 import os
-import shutil
 import sys
 import json
 import time
@@ -334,14 +333,11 @@ def send_aggregated_crawl_report(
                             check=False,
                         )
                     if os.path.exists(sync_issues_script) and os.path.exists(inst_path):
-                        if shutil.which("gh") is None:
-                            logger.info("Skipping sync_auto_heal_issues.py: 'gh' CLI is not installed in this environment.")
-                        else:
-                            logger.info("Synchronizing auto_heal issues to GitHub via sync_auto_heal_issues.py...")
-                            subprocess.run(
-                                [sys.executable, sync_issues_script, "--instruction-file", inst_path],
-                                check=False,
-                            )
+                        logger.info("Synchronizing auto_heal issues to GitHub via sync_auto_heal_issues.py...")
+                        subprocess.run(
+                            [sys.executable, sync_issues_script, "--instruction-file", inst_path],
+                            check=False,
+                        )
             except Exception as ahe:  # noqa: BLE001
                 logger.warning(f"Failed to execute automated issue sync from aggregated crawl report: {ahe}")
 
@@ -575,26 +571,23 @@ def _run_self_healing_recrawl_and_validation(
             os.path.join(ops_dir, "sync_auto_heal_issues.py"),
             "--pull-from-gcs",
         ]
-        if shutil.which("gh") is None:
-            logger.info("Skipping Step 1.6/5 (sync_auto_heal_issues.py): 'gh' CLI is not installed in this environment.")
-        else:
+        try:
             try:
-                try:
-                    run_command(
-                        sync_cmd,
-                        "Step 1.6/5: Early Sync Auto-Heal Issues to GitHub",
-                        timeout_sec=300,
-                    )
-                except TypeError:
-                    run_command(
-                        sync_cmd,
-                        "Step 1.6/5: Early Sync Auto-Heal Issues to GitHub",
-                    )
-            except Exception as sync_err:  # noqa: BLE001
-                logger.warning(
-                    "⚠️ Early sync_auto_heal_issues.py skipped/failed (will retry at pipeline end): %s",
-                    sync_err,
+                run_command(
+                    sync_cmd,
+                    "Step 1.6/5: Early Sync Auto-Heal Issues to GitHub",
+                    timeout_sec=300,
                 )
+            except TypeError:
+                run_command(
+                    sync_cmd,
+                    "Step 1.6/5: Early Sync Auto-Heal Issues to GitHub",
+                )
+        except Exception as sync_err:  # noqa: BLE001
+            logger.warning(
+                "⚠️ Early sync_auto_heal_issues.py skipped/failed (will retry at pipeline end): %s",
+                sync_err,
+            )
     except RuntimeError as heal_err:
         logger.warning(
             "⚠️ Step 1.5/5 Auto-heal instruction generation failed/timed out (continuing to ML & recommendations): %s",
@@ -852,15 +845,10 @@ def main(argv=None):
                 post_heal_cmd,
                 "Post-Recommendation Anomaly Inspection & Instruction Generation",
             )
-            if shutil.which("gh") is None:
-                logger.info(
-                    "Skipping Post-Recommendation sync_auto_heal_issues.py: 'gh' CLI is not installed in this environment."
-                )
-            else:
-                run_command(
-                    [sys.executable, os.path.join(ops_dir, "sync_auto_heal_issues.py"), "--pull-from-gcs"],
-                    "Post-Recommendation Auto-Heal Issue Deduplicated Sync",
-                )
+            run_command(
+                [sys.executable, os.path.join(ops_dir, "sync_auto_heal_issues.py"), "--pull-from-gcs"],
+                "Post-Recommendation Auto-Heal Issue Deduplicated Sync",
+            )
         except Exception as heal_sync_err:
             logger.warning(
                 f"⚠️ [Post-Recommendation Warning] Auto-heal inspection/sync encountered an error: {heal_sync_err}"

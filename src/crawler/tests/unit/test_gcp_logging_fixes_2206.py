@@ -1,7 +1,7 @@
 from unittest.mock import patch
 
 from package.parser.tokyuParser import TokyuKodateParser
-from scripts.ops import run_ml_pipeline
+from scripts.ops import sync_auto_heal_issues
 
 
 def test_tokyu_get_property_list_dest_url_excludes_external_domains():
@@ -15,25 +15,9 @@ def test_tokyu_get_property_list_dest_url_excludes_external_domains():
     assert parser.getPropertyListDestUrl("https://evil-livable.co.jp/fake") == ""
 
 
-def test_run_ml_pipeline_skips_sync_auto_heal_when_gh_missing():
-    """Cloud Run コンテナ等 gh CLI 不在環境では sync_auto_heal_issues.py を呼ばずエラー抑止すること (Issue #2206)"""
-    called_descs: list[str] = []
+def test_sync_auto_heal_issues_returns_zero_when_gh_cli_missing():
+    """Cloud Run コンテナ等 gh CLI 不在環境では FileNotFoundError にせず終了コード 0 で安全スキップすること (Issue #2206)"""
+    with patch.object(sync_auto_heal_issues.shutil, "which", return_value=None):
+        rc = sync_auto_heal_issues.main(["--pull-from-gcs"])
 
-    def fake_run_command(cmd, desc, **kwargs):
-        called_descs.append(desc)
-        if "Step 1/5" in desc:
-            raise RuntimeError("validation failed")
-
-    with patch.object(run_ml_pipeline, "run_command", side_effect=fake_run_command), \
-         patch.object(run_ml_pipeline.shutil, "which", return_value=None):
-        try:
-            run_ml_pipeline._run_self_healing_recrawl_and_validation(
-                maintenance_dir="dummy",
-                debug_tools_dir="dummy",
-                skip_recrawl=True,
-                skip_url_check=True,
-            )
-        except RuntimeError:
-            pass
-
-    assert not any("Early Sync Auto-Heal Issues" in d for d in called_descs)
+    assert rc == 0
