@@ -1856,7 +1856,8 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
             check_site_maintenance(response, site_name=self.__class__.__name__)
             parser_func = self._getParserFunc()
             async for detail_url in parser_func(response):
-                detail_url_list.append(detail_url)
+                if self._is_allowed_detail_url(detail_url):
+                    detail_url_list.append(detail_url)
             if not detail_url_list:
                 await self._handle_zero_middle_page_items(response, self.url)
         except SkipPropertyException:
@@ -1951,6 +1952,8 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
             total_streamed_items = 0
             if parser_func:
                 async for detail_url in parser_func(response):
+                    if not self._is_allowed_detail_url(detail_url):
+                        continue
                     chunk_buffer.append(detail_url)
                     total_streamed_items += 1
                     if len(chunk_buffer) >= 200:
@@ -2143,7 +2146,8 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
         try:
             parser_func = self._getParserFunc()
             async for detail_url in parser_func(response):
-                detail_url_list.append(detail_url)
+                if self._is_allowed_detail_url(detail_url):
+                    detail_url_list.append(detail_url)
         except Exception as e:
             logger.error(LOG_FAILED_TO_PARSE_MIDDLE_PAGE, self.url)
             raw_html_content = str(response) if response is not None else None
@@ -2260,6 +2264,20 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
         if _is_retryable_dispatch_result(result):
             _release_detail_dispatch(keys, api_url, detail_url)
         return result
+
+    def _is_allowed_detail_url(self, detail_url: Any) -> bool:
+        """全サイト共通: パーサーの許可ドメイン外の外部URLをクロール対象から除外する (Issue #2206)"""
+        parser = getattr(self, "parser", None)
+        validator = getattr(parser, "is_allowed_property_url", None)
+        if not callable(validator):
+            return True
+        url_str = getattr(detail_url, "url", detail_url)
+        if not isinstance(url_str, str) or not url_str.startswith(("http://", "https://")):
+            return True
+        if not validator(url_str):
+            logger.debug("[%s] Skipping external-domain URL: %s", self.__class__.__name__, url_str)
+            return False
+        return True
 
     @abstractmethod
     def _getParserFunc(self) -> Any:
