@@ -25,6 +25,7 @@ class HeimParser(ParserBase):
         return specs.get("権利", "") or specs.get("土地権利", "")
 
     BASE_URL = 'https://www.sumu-heim.jp'
+    ALLOWED_DOMAINS = ('tokyo816.jp', 'sekisuiheim.com', '816.jp', 'kinki-heim.jp', 'chubu-heim.jp')
     property_type = ""
 
     def __init__(self, params=None):

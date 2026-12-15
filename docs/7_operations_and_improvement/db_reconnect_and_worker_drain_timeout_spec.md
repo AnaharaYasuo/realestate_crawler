@@ -101,3 +101,13 @@ Cloud Run の定期メンテナンス（pause / resume）直後や並列クロ�
   2. `_save_eval_with_retry` の既定リトライ回数を `max_retries=5` とし、MySQL ロック競合（`1205` / `1213` / `lock wait timeout` / `deadlock`）時は指数バックオフ（`min(1.0 * (2 ** attempt), 16.0)` 秒）、その他の一時エラーは `0.5 * (attempt + 1)` 秒で再試行する。
   3. `validate_data()` の結果保存ループにおいて、リトライ上限を超えた単一レコードの保存失敗（`OperationalError`）では即座にパイプライン全体を停止せず、エラーログを出力して残りのレコード保存および後続ステップ（ML推論・割安物件通知配信）を継続する。
   4. DB 全体障害を黙殺しないよう、連続保存失敗数が閾値（`MAX_CONSECUTIVE_SAVE_ERRORS = 10`）に達した場合は `OperationalError` を再送出して停止する。
+
+
+---
+
+## `run_ml_pipeline.py` の `gh` CLI 不在環境における `sync_auto_heal_issues.py` 安全スキップ仕様 (Issue #2206)
+
+Cloud Run コンテナ実行環境には GitHub CLI (`gh`) が導入されていないため、`run_ml_pipeline.py` から `sync_auto_heal_issues.py` を無条件に実行すると毎回 `FileNotFoundError: [Errno 2] No such file or directory: 'gh'`（`Exit Code: 1`）が Cloud Logging に `ERROR` として出力される。
+
+- **対象箇所**: `src/crawler/scripts/ops/run_ml_pipeline.py` (`_can_sync_github_issues`)
+- **動作**: `shutil.which("gh")` が `None` の場合は `sync_auto_heal_issues.py` の実行を `INFO` ログ出力の上でスキップし、不要な `ERROR` ログおよび `Exit Code: 1` を抑止する（GitHub Issue 同期は `gh` CLI が存在するローカル／CI 側の Daily Auto-Heal Issue Solver が GCS 最新テレメトリから実行する）。

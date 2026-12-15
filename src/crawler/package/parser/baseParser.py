@@ -13,6 +13,7 @@ import asyncio
 import datetime
 import hashlib
 from pathlib import Path
+from urllib.parse import urlparse
 from django.db import models
 from package.utils import converter
 from package.utils import logging_config  # noqa: F401
@@ -1378,6 +1379,45 @@ class ParserBase(metaclass=ABCMeta):
             return str(raw_href[0])
         return ""
 
+    ALLOWED_DOMAINS: tuple[str, ...] = ()
+    _MULTI_PART_TLDS = frozenset({
+        "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp", "ed.jp", "gr.jp", "ad.jp", "lg.jp",
+    })
+
+    @classmethod
+    def _extract_registrable_domain(cls, hostname: str) -> str:
+        host = (hostname or "").strip().lower().rstrip(".")
+        parts = [p for p in host.split(".") if p]
+        if len(parts) <= 2:
+            return host
+        last_two = ".".join(parts[-2:])
+        if last_two in cls._MULTI_PART_TLDS and len(parts) >= 3:
+            return ".".join(parts[-3:])
+        return last_two
+
+    def is_allowed_property_url(self, url: str) -> bool:
+        """パーサーの BASE_URL / ALLOWED_DOMAINS に属するドメインの URL のみを許可する (Issue #2206)"""
+        if not url or not isinstance(url, str):
+            return False
+        base_url = getattr(self, "BASE_URL", None)
+        allowed_bases: list[str] = []
+        if base_url and isinstance(base_url, str):
+            base_host = urlparse(base_url).hostname or ""
+            if base_host:
+                allowed_bases.append(self._extract_registrable_domain(base_host))
+        for dom in getattr(self, "ALLOWED_DOMAINS", ()) or ():
+            if dom:
+                allowed_bases.append(str(dom).strip().lower().lstrip("."))
+        if not allowed_bases:
+            return True
+        target_host = (urlparse(url).hostname or "").strip().lower().rstrip(".")
+        if not target_host:
+            return False
+        return any(
+            target_host == dom or target_host.endswith(f".{dom}")
+            for dom in allowed_bases
+        )
+
     async def _parsePageCore(
         self, response: BeautifulSoup, xpath_fn=None, dest_url_fn=None
     ):
@@ -1397,7 +1437,7 @@ class ParserBase(metaclass=ABCMeta):
             ):
                 continue
             dest_url = self._resolve_http_dest_url(href, dest_url_fn)
-            if dest_url:
+            if dest_url and self.is_allowed_property_url(dest_url):
                 price = self._extract_card_price(link, cache=price_cache)
                 yield ListItem(url=dest_url, price=price)
 
