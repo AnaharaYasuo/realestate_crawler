@@ -53,3 +53,4 @@
 
 ## Auto-Heal 仕様追記 (2026-12-13 #1465)
 - **誤登録レコードの恒久非公開化 (`permanent=True`)**: `IetanMansionParser._reject_non_property_url` および `_parsePropertyDetailPage` で `/kodate/` や `/land/` 等の非マンションURLを検知した際は、HTTP取得・種別スイッチングより前に `SkipPropertyException(..., permanent=True)` を送出し、過去に誤登録された既存DBレコードを再クロール時に確実に自動非公開化（Delisting）するとともにサーキットブレーカーの誤発火を防止する。
+- **非居住用マンション種別（店舗・事務所／住宅付店舗等）の除外ガード (#2228)**: タイトル・物件名・物件種別スペックに「店舗・事務所」「住宅付店舗」「店舗付住宅」等の非マンション種別が含まれる場合も `SkipPropertyException(..., permanent=True)` を送出し、必須項目欠損（専有面積未抽出）やML推論へのノイズ混入を防止する。
