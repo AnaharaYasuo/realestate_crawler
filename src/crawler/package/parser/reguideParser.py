@@ -8,7 +8,7 @@ from package.api.differential import ListItem
 from package.models.reguide import ReguideInvestment
 from package.parser.baseParser import AccessBlockedException, ListingEndedException, SkipPropertyException
 from package.parser.investmentParser import InvestmentParser
-from package.utils.http_client import DEFAULT_HEADERS, is_allowed_content_type
+from package.utils.http_client import DEFAULT_HEADERS
 from package.utils import converter
 from package.utils.selector_loader import SelectorLoader
 
@@ -26,9 +26,59 @@ class ReguideInvestmentParser(InvestmentParser):
     REQUEST_TIMEOUT_SEC = 25
 
     @staticmethod
-    async def _handle_response_data(resp, url: str, attempt: int, max_attempts: int) -> bytes | None:
+    def _is_aws_waf_challenge(data: bytes) -> bool:
+        if not data:
+            return False
+        lower = data[:4096].lower()
+        return (
+            b"awswafintegration" in lower
+            or b"awswafcookiedomainlist" in lower
+            or b"token.awswaf.com" in lower
+        )
+
+    @staticmethod
+    async def _reguide_fetch_with_playwright(url: str) -> bytes:
+        from playwright.async_api import async_playwright
+
+        logger.info("Playwright: fetching RE-Guide URL (AWS WAF bypass): %s", url)
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(
+                headless=True,
+                args=[
+                    "--disable-blink-features=AutomationControlled",
+                    "--no-sandbox",
+                    "--disable-setuid-sandbox",
+                    "--disable-dev-shm-usage",
+                ],
+            )
+            try:
+                context = await browser.new_context(
+                    user_agent=DEFAULT_HEADERS["User-Agent"],
+                    locale="ja-JP",
+                )
+                page = await context.new_page()
+                await page.goto(url, wait_until="networkidle", timeout=35000)
+                content_str = await page.content()
+                if "awswaf" in content_str.lower() or "challenge-container" in content_str.lower():
+                    await page.wait_for_timeout(4000)
+                    content_str = await page.content()
+            finally:
+                await browser.close()
+        return content_str.encode("utf-8")
+
+    @classmethod
+    async def _handle_response_data(cls, resp, url: str, attempt: int, max_attempts: int) -> bytes | None:
         if resp.status in (200, 202):
             data = await resp.read()
+            if resp.status == 202 or cls._is_aws_waf_challenge(data):
+                logger.warning(
+                    "RE-Guide AWS WAF challenge detected (status=%d, %d bytes) for %s on attempt %d",
+                    resp.status,
+                    len(data),
+                    url,
+                    attempt + 1,
+                )
+                return None
             if len(data) >= 200:
                 return data
             logger.warning(
@@ -55,7 +105,7 @@ class ReguideInvestmentParser(InvestmentParser):
 
     async def _getContent(self, session, url: str) -> bytes:
         headers = dict(DEFAULT_HEADERS)
-        max_attempts = 3
+        max_attempts = 2
         import asyncio
         import aiohttp
         for attempt in range(max_attempts):
@@ -65,12 +115,20 @@ class ReguideInvestmentParser(InvestmentParser):
                     data = await self._handle_response_data(resp, url, attempt, max_attempts)
                     if data is not None:
                         return data
-            except (ListingEndedException, AccessBlockedException):
+            except ListingEndedException:
                 raise
+            except AccessBlockedException:
+                break
             except Exception as e:
                 logger.warning("RE-Guide fetch attempt %d failed for %s: %s", attempt + 1, url, e)
             if attempt < max_attempts - 1:
-                await asyncio.sleep(2.0 * (attempt + 1))
+                await asyncio.sleep(1.5 * (attempt + 1))
+        try:
+            pw_data = await self._reguide_fetch_with_playwright(url)
+            if pw_data and not self._is_aws_waf_challenge(pw_data):
+                return pw_data
+        except Exception as pw_exc:
+            logger.warning("RE-Guide Playwright fallback failed for %s: %s", url, pw_exc)
         return await super()._getContent(session, url)
 
     def __init__(self, params=None):

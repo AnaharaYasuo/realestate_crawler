@@ -3,12 +3,12 @@ from decimal import Decimal
 # -*- coding: utf-8 -*-
 from bs4 import BeautifulSoup
 from package.parser.baseParser import (
+    IncompatiblePropertyTypeException,
     InvestmentParserBase,
     KodateParserBase,
     ListItem,
     MansionParserBase,
     ParserBase,
-    SkipPropertyException,
     TochiParserBase,
 )
 from package.models.sumirin import SumirinMansion, SumirinKodate, SumirinTochi, SumirinInvestment
@@ -736,8 +736,8 @@ class SumirinInvestmentParser(SumirinParser, InvestmentParserBase):
         item.propertyType = PropertyTypeDetector.detect_investment_type(item.propertyName or "")
 
         if not item.grossYield or not getattr(item, "annualRent", None):
-            raise SkipPropertyException(
-                f"Sumirin investment listing missing yield/rent: {(item.propertyName or '')[:60]}"
+            raise IncompatiblePropertyTypeException(
+                f"Sumirin business/non-yield listing skipped (missing yield/rent): {(item.propertyName or '')[:60]}"
             )
 
         return item
