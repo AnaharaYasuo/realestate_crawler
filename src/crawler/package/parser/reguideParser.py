@@ -33,7 +33,7 @@ class ReguideInvestmentParser(InvestmentParser):
         return (
             b"awswafintegration" in lower
             or b"awswafcookiedomainlist" in lower
-            or b"token.awswaf.com" in lower
+            or b"window.gokuprops" in lower
         )
 
     @staticmethod
