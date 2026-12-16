@@ -119,3 +119,14 @@ Slack の `#dev-agent` チャンネルに投稿されるすべての問題点レ
 ### 7.2 ノイズ・無限ループ除外ルール
 - エージェント自身の応答・進捗メッセージ（`Antigravity Agent 本体を起動中` 等）および `[AUTO_HEAL_REQ]` 自己発報メッセージは無限ループ防止のため除外する。
 - 問題キーワードを含まない純粋な正常完了・定常通知は対象外とする。
+
+
+## Batch Auto-Heal Guardrails (2026-12-17)
+
+- **RE-Guide AWS WAF Challenge Detection (#1526)**: Treat HTTP 202 and AWS WAF challenge payloads (`AwsWafIntegration` / `awsWafCookieDomainList` / `token.awswaf.com`) as blocked responses rather than valid HTML, and fall back to headless Playwright stealth fetch.
+- **Traceback Site Classification (#2042, #2075)**: Exclude generic base parser/crawler filenames (`baseParser.py`, etc.) when inferring the target site from Python tracebacks, and fall back to URL/domain hints (`smtrc`, etc.) to prevent false `base:unknown` issues.
+- **Rearie Repros API Retry & Empty-List Stop (#2131, #2239, #2240)**: Retry empty or transient-error responses from `phfudousan.repros.jp` with backoff and terminate pagination immediately when `list` is empty.
+- **Misawa Tochi Area Aliases & Permanent Skip (#2238)**: Support `敷地面積` / `土地面積（公簿）` / `土地面積（実測）` aliases and permanently skip `MisawaTochi` records with non-positive `tochiMenseki` (`permanent=True`) without tripping the host circuit breaker.
+- **Heim Hub `/outline/` Fallback & Cross-Type Isolation (#2241)**: Retry `/bunjou/property/<id>/index.html` hub pages against `/outline/` on `SkipPropertyException`, supplement price/area from `/outline/`, and raise `IncompatiblePropertyTypeException` for cross-type/incomplete lots.
+- **Nomura Investment URL Allowlist (#2242)**: Restrict `NomuraParser._normalize_property_list_href` to `www.nomu.com` property detail paths (`/pro/bukken_local_id/`, `/pro/detail/`, `/id/`) and reject `/pro/contents/` and external domains.
+- **Sumirin Business Listing Isolation (#2243)**: Raise `IncompatiblePropertyTypeException` when business/non-yield listings omit yield or annual rent so the circuit breaker does not abort remaining valid investment listings.
