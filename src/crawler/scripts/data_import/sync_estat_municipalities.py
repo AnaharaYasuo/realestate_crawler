@@ -11,12 +11,12 @@ import logging
 import os
 import re
 import sys
-import xml.etree.ElementTree as ET
 import zipfile
 from decimal import Decimal
 from typing import Any
 
 import requests
+from lxml import etree as lxml_etree
 
 try:
     import openpyxl
@@ -76,7 +76,7 @@ def _col_letters_to_index(col_letters: str) -> int:
     return idx
 
 
-def _parse_xlsx_cell_value(cell_elem: ET.Element, shared_strings: list[str]) -> Any:
+def _parse_xlsx_cell_value(cell_elem: Any, shared_strings: list[str]) -> Any:
     cell_type = cell_elem.attrib.get("t", "")
     if cell_type == "inlineStr":
         return "".join(t.text or "" for t in cell_elem.iter(f"{_XLSX_NS}t"))
@@ -96,12 +96,17 @@ def _parse_xlsx_cell_value(cell_elem: ET.Element, shared_strings: list[str]) -> 
         return raw
 
 
+def _parse_xml_safe(xml_bytes: bytes) -> Any:
+    parser = lxml_etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
+    return lxml_etree.fromstring(xml_bytes, parser=parser)
+
+
 def _load_workbook_stdlib(content: bytes) -> _StdlibWorkbook:
-    """openpyxl 未導入環境向けの標準ライブラリ (.xlsx) フォールバックローダー。"""
+    """openpyxl 未導入環境向けの lxml + zipfile (.xlsx) フォールバックローダー。"""
     with zipfile.ZipFile(io.BytesIO(content)) as zf:
         shared_strings: list[str] = []
         if "xl/sharedStrings.xml" in zf.namelist():
-            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            ss_root = _parse_xml_safe(zf.read("xl/sharedStrings.xml"))
             for si in ss_root.findall(f"{_XLSX_NS}si"):
                 shared_strings.append("".join(t.text or "" for t in si.iter(f"{_XLSX_NS}t")))
 
@@ -114,7 +119,7 @@ def _load_workbook_stdlib(content: bytes) -> _StdlibWorkbook:
                 raise ValueError("No worksheet XML found in xlsx archive")
             sheet_name = candidates[0]
 
-        sheet_root = ET.fromstring(zf.read(sheet_name))
+        sheet_root = _parse_xml_safe(zf.read(sheet_name))
         cells: dict[tuple[int, int], Any] = {}
         max_row = 0
         for row_elem in sheet_root.iter(f"{_XLSX_NS}row"):
