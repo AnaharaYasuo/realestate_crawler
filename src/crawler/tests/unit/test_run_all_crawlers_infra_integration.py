@@ -16,6 +16,22 @@ from scripts.ops import run_all_crawlers as runner
 
 
 class TestEnsureGcpCredentialsEnv:
+    @pytest.fixture(autouse=True)
+    def _isolate_gcp_env(self):
+        orig_gac = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
+        orig_sa = os.environ.get("GCP_SA_KEY_JSON")
+        try:
+            yield
+        finally:
+            if orig_gac is None:
+                os.environ.pop("GOOGLE_APPLICATION_CREDENTIALS", None)
+            else:
+                os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = orig_gac
+            if orig_sa is None:
+                os.environ.pop("GCP_SA_KEY_JSON", None)
+            else:
+                os.environ["GCP_SA_KEY_JSON"] = orig_sa
+
     def test_preserves_existing_valid_credentials_file(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         existing = tmp_path / "existing_sa.json"
         existing.write_text('{"type": "service_account"}', encoding="utf-8")
