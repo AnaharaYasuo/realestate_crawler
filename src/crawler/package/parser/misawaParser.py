@@ -13,6 +13,14 @@ from decimal import Decimal, ROUND_HALF_UP
 
 logger = logging.getLogger(__name__)
 _DETAIL_LINK_SELECTOR = 'a[href*="detail_"]'
+_TOCHI_MENSEKI_SPEC_KEYS = (
+    '土地面積',
+    '敷地面積',
+    '土地面積（公簿）',
+    '土地面積(公簿)',
+    '土地面積（実測）',
+    '面積',
+)
 
 _MISAWA_MAGUCHI_RE = (
     r'(?:間口|接面|接す|接道)\s*[：:]?\s*(?:約\s*)?(\d{1,5}(?:\.\d{1,3})?)\s*[m米]?'
@@ -849,7 +857,7 @@ class MisawaKodateParser(MisawaParser, KodateParserBase):
     def _parseTochiMensekiStr(self, response, specs=None):
         target_specs = specs if specs is not None else self._get_specs(response)
         primary_key = self.selectors.get('tochi_menseki_key', '土地面積')
-        for key in (primary_key, '土地面積', '敷地面積', '土地面積（公簿）', '土地面積(公簿)', '土地面積（実測）', '面積'):
+        for key in (primary_key, *_TOCHI_MENSEKI_SPEC_KEYS):
             val = target_specs.get(key, '')
             if val:
                 return val
@@ -948,7 +956,7 @@ class MisawaTochiParser(MisawaParser, TochiParserBase):
     def _parseTochiMensekiStr(self, response, specs=None):
         target_specs = specs if specs is not None else self._get_specs(response)
         primary_key = self.selectors.get('tochi_menseki_key', '土地面積')
-        for key in (primary_key, '土地面積', '敷地面積', '土地面積（公簿）', '土地面積(公簿)', '土地面積（実測）', '面積'):
+        for key in (primary_key, *_TOCHI_MENSEKI_SPEC_KEYS):
             val = target_specs.get(key, '')
             if val:
                 return val
@@ -1136,7 +1144,7 @@ class MisawaInvestmentParser(MisawaParser, InvestmentParserBase):
     def _parseTochiMensekiStr(self, response, specs=None):
         target_specs = specs if specs is not None else self._get_specs(response)
         primary_key = self.selectors.get('tochi_menseki_key', '土地面積')
-        for key in (primary_key, '土地面積', '敷地面積', '土地面積（公簿）', '土地面積(公簿)', '土地面積（実測）', '面積'):
+        for key in (primary_key, *_TOCHI_MENSEKI_SPEC_KEYS):
             val = target_specs.get(key, '')
             if val:
                 return val

@@ -117,26 +117,38 @@ class HeimParser(ParserBase):
             if hasattr(item, attr) and not str(getattr(item, attr, "") or "").strip() and specs.get(key):
                 setattr(item, attr, specs[key])
 
+    @staticmethod
+    def _supplement_price_field(item, specs: dict) -> None:
+        if not hasattr(item, "price") or getattr(item, "price", None):
+            return
+        price_str = specs.get("価格", "") or specs.get("販売価格", "")
+        if not price_str:
+            return
+        parsed_price = converter.parse_price(price_str)
+        if parsed_price and parsed_price > 0:
+            item.price = parsed_price
+            if hasattr(item, "priceStr") and not getattr(item, "priceStr", ""):
+                item.priceStr = price_str
+
+    @staticmethod
+    def _supplement_tochi_menseki_field(item, specs: dict) -> None:
+        if not hasattr(item, "tochiMenseki") or getattr(item, "tochiMenseki", None):
+            return
+        area_str = specs.get("土地面積", "") or specs.get("敷地面積", "")
+        if not area_str:
+            return
+        parsed_area = converter.parse_menseki(area_str)
+        if parsed_area and parsed_area > 0:
+            item.tochiMenseki = parsed_area
+            if hasattr(item, "tochiMensekiStr") and not getattr(item, "tochiMensekiStr", ""):
+                item.tochiMensekiStr = area_str
+
     def _apply_outline_specs(self, item, outline_soup: BeautifulSoup) -> None:
         specs = self._get_specs(outline_soup)
         if not specs:
             return
-        if hasattr(item, "price") and not getattr(item, "price", None):
-            price_str = specs.get("価格", "") or specs.get("販売価格", "")
-            if price_str:
-                parsed_price = converter.parse_price(price_str)
-                if parsed_price and parsed_price > 0:
-                    item.price = parsed_price
-                    if hasattr(item, "priceStr") and not getattr(item, "priceStr", ""):
-                        item.priceStr = price_str
-        if hasattr(item, "tochiMenseki") and not getattr(item, "tochiMenseki", None):
-            area_str = specs.get("土地面積", "") or specs.get("敷地面積", "")
-            if area_str:
-                parsed_area = converter.parse_menseki(area_str)
-                if parsed_area and parsed_area > 0:
-                    item.tochiMenseki = parsed_area
-                    if hasattr(item, "tochiMensekiStr") and not getattr(item, "tochiMensekiStr", ""):
-                        item.tochiMensekiStr = area_str
+        self._supplement_price_field(item, specs)
+        self._supplement_tochi_menseki_field(item, specs)
         self._supplement_ratio_field(item, specs, "kenpei", "kenpeiStr", ("建ぺい率", "建蔽率"))
         self._supplement_ratio_field(item, specs, "youseki", "yousekiStr", ("容積率",))
         self._supplement_traffic_field(item, specs)
