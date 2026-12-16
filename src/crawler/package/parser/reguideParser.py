@@ -103,10 +103,18 @@ class ReguideInvestmentParser(InvestmentParser):
         )
         return None
 
+    async def _try_playwright_waf_fallback(self, url: str) -> bytes | None:
+        try:
+            pw_data = await self._reguide_fetch_with_playwright(url)
+            if pw_data and not self._is_aws_waf_challenge(pw_data):
+                return pw_data
+        except Exception as pw_exc:
+            logger.warning("RE-Guide Playwright fallback failed for %s: %s", url, pw_exc)
+        return None
+
     async def _getContent(self, session, url: str) -> bytes:
         headers = dict(DEFAULT_HEADERS)
         max_attempts = 3
-        waf_detected = False
         import asyncio
         import aiohttp
         for attempt in range(max_attempts):
@@ -114,7 +122,10 @@ class ReguideInvestmentParser(InvestmentParser):
                 timeout = aiohttp.ClientTimeout(total=self.REQUEST_TIMEOUT_SEC, connect=10, sock_read=20)
                 async with session.get(url, headers=headers, timeout=timeout) as resp:
                     if resp.status == 202:
-                        waf_detected = True
+                        pw_data = await self._try_playwright_waf_fallback(url)
+                        if pw_data is not None:
+                            return pw_data
+                        break
                     data = await self._handle_response_data(resp, url, attempt, max_attempts)
                     if data is not None:
                         return data
@@ -122,17 +133,8 @@ class ReguideInvestmentParser(InvestmentParser):
                 raise
             except Exception as e:
                 logger.warning("RE-Guide fetch attempt %d failed for %s: %s", attempt + 1, url, e)
-            if waf_detected:
-                break
             if attempt < max_attempts - 1:
                 await asyncio.sleep(2.0 * (attempt + 1))
-        if waf_detected:
-            try:
-                pw_data = await self._reguide_fetch_with_playwright(url)
-                if pw_data and not self._is_aws_waf_challenge(pw_data):
-                    return pw_data
-            except Exception as pw_exc:
-                logger.warning("RE-Guide Playwright fallback failed for %s: %s", url, pw_exc)
         return await super()._getContent(session, url)
 
     def __init__(self, params=None):
