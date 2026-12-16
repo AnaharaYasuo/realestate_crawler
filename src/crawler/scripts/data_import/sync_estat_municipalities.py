@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 総務省「市町村税課税状況等の調」全国1,741自治体全量同期モジュール
 (scripts/data_import/sync_estat_municipalities.py)
@@ -10,10 +9,15 @@
 import io
 import logging
 import os
+import re
 import sys
+import zipfile
 from decimal import Decimal
 from typing import Any
+
 import requests
+from lxml import etree as lxml_etree
+
 try:
     import openpyxl
 except ImportError:
@@ -24,18 +28,114 @@ if _crawler_root not in sys.path:
     sys.path.insert(0, _crawler_root)
 
 import setup_env
+
 setup_env.init_environment()
 
 import realestateSettings
+
 realestateSettings.configure()
 
-from package.models.evaluation import MunicipalPotential
 from package.ml.features.constants import PREFECTURE_BASE_POP_DENSITY
+from package.models.evaluation import MunicipalPotential
 
 logger = logging.getLogger(__name__)
 
 # 総務省自治税務局 市町村税課税状況等の調 公式データURL
 SOUMU_TAX_EXCEL_URL = "https://www.soumu.go.jp/main_sosiki/jichi_zeisei/czaisei/czaisei_seido/xls/J51-23-b.xlsx"
+
+
+_XLSX_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_CELL_REF_RE = re.compile(r"^([A-Z]+)(\d+)$")
+
+
+class _StdlibCell:
+    __slots__ = ("value",)
+
+    def __init__(self, value: Any = None) -> None:
+        self.value = value
+
+
+class _StdlibWorksheet:
+    def __init__(self, cells: dict[tuple[int, int], Any], max_row: int) -> None:
+        self._cells = cells
+        self.max_row = max_row
+
+    def cell(self, row: int, column: int) -> _StdlibCell:
+        return _StdlibCell(self._cells.get((row, column)))
+
+
+class _StdlibWorkbook:
+    def __init__(self, sheet: _StdlibWorksheet) -> None:
+        self.active = sheet
+
+
+def _col_letters_to_index(col_letters: str) -> int:
+    idx = 0
+    for ch in col_letters:
+        idx = idx * 26 + (ord(ch) - ord("A") + 1)
+    return idx
+
+
+def _parse_xlsx_cell_value(cell_elem: Any, shared_strings: list[str]) -> Any:
+    cell_type = cell_elem.attrib.get("t", "")
+    if cell_type == "inlineStr":
+        return "".join(t.text or "" for t in cell_elem.iter(f"{_XLSX_NS}t"))
+    v_elem = cell_elem.find(f"{_XLSX_NS}v")
+    if v_elem is None or v_elem.text is None:
+        return None
+    raw = v_elem.text
+    if cell_type == "s":
+        idx = int(raw)
+        return shared_strings[idx] if 0 <= idx < len(shared_strings) else None
+    if cell_type in ("str", "b", "e"):
+        return raw
+    try:
+        num = float(raw)
+        return int(num) if num.is_integer() else num
+    except ValueError:
+        return raw
+
+
+def _parse_xml_safe(xml_bytes: bytes) -> Any:
+    parser = lxml_etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
+    return lxml_etree.fromstring(xml_bytes, parser=parser)
+
+
+def _load_workbook_stdlib(content: bytes) -> _StdlibWorkbook:
+    """openpyxl 未導入環境向けの lxml + zipfile (.xlsx) フォールバックローダー。"""
+    with zipfile.ZipFile(io.BytesIO(content)) as zf:
+        shared_strings: list[str] = []
+        if "xl/sharedStrings.xml" in zf.namelist():
+            ss_root = _parse_xml_safe(zf.read("xl/sharedStrings.xml"))
+            for si in ss_root.findall(f"{_XLSX_NS}si"):
+                shared_strings.append("".join(t.text or "" for t in si.iter(f"{_XLSX_NS}t")))
+
+        sheet_name = "xl/worksheets/sheet1.xml"
+        if sheet_name not in zf.namelist():
+            candidates = sorted(
+                n for n in zf.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")
+            )
+            if not candidates:
+                raise ValueError("No worksheet XML found in xlsx archive")
+            sheet_name = candidates[0]
+
+        sheet_root = _parse_xml_safe(zf.read(sheet_name))
+        cells: dict[tuple[int, int], Any] = {}
+        max_row = 0
+        for row_elem in sheet_root.iter(f"{_XLSX_NS}row"):
+            row_idx = int(row_elem.attrib.get("r", "0") or 0)
+            max_row = max(max_row, row_idx)
+            for c_elem in row_elem.findall(f"{_XLSX_NS}c"):
+                ref = c_elem.attrib.get("r", "")
+                m = _CELL_REF_RE.match(ref)
+                if not m:
+                    continue
+                col_idx = _col_letters_to_index(m.group(1))
+                r_idx = int(m.group(2))
+                max_row = max(max_row, r_idx)
+                cells[(r_idx, col_idx)] = _parse_xlsx_cell_value(c_elem, shared_strings)
+
+    return _StdlibWorkbook(_StdlibWorksheet(cells, max_row))
 
 
 def download_soumu_tax_workbook(url: str = SOUMU_TAX_EXCEL_URL, timeout: int = 60) -> Any:
@@ -47,7 +147,10 @@ def download_soumu_tax_workbook(url: str = SOUMU_TAX_EXCEL_URL, timeout: int = 6
     resp = requests.get(url, headers=headers, timeout=timeout)
     resp.raise_for_status()
     logger.info("Downloaded %d bytes. Parsing workbook...", len(resp.content))
-    return openpyxl.load_workbook(io.BytesIO(resp.content), data_only=True)
+    if openpyxl is not None:
+        return openpyxl.load_workbook(io.BytesIO(resp.content), data_only=True)
+    logger.info("openpyxl is not installed; using stdlib xlsx parser fallback.")
+    return _load_workbook_stdlib(resp.content)
 
 
 def parse_soumu_tax_data(wb: Any) -> list[dict]:
