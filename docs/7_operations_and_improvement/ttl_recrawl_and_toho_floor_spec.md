@@ -73,4 +73,16 @@ Antigravity Remote VM 等のサンドボックス環境では、環境側ガー�
   - `--ensure-local-prod-infra` 指定時、DB クエリ実行前（`--dry-run` 判定後）に `LocalProdInfraContext` を開始し、ProxySQL VM 起動確認・IAP トンネル開設（`auto` 時は `gcloud` 不可なら純 Python バックエンドへ自動フォールバック）・`SELECT 1` 検証を行い、終了時にトンネル停止およびアイドル時 ProxySQL 安全停止を一貫実行する。
   - `DbLivenessMonitor` にオプショナル引数 `infra_context` を追加し、設定時は `_try_local_proxysql_recovery()` で `infra_context.ensure_tunnel_alive()` を優先呼び出しして純 Python トンネルの自動復旧を行う。
 
+---
 
+## 追記 (2026-12-16 / Issue #2235): 東急リバブル `/kounyu/bunjou/` 非対象分類 ＆ GCE フォールバック拡張
+
+### 1. 背景
+- 東急リバブルの新築分譲プロジェクトページ（`https://www.livable.co.jp/kounyu/bunjou/D.../`）は `TokyuKodateParser._reject_non_property_url` で非対象として意図的に除外されており、`UrlRouter` でもルーティング対象外である。しかし、`run_ttl_expired_recrawl.py` の未解決URL判定では `("/jigyo/", "/buyers/business/")` のみが `business_excluded` 扱いだったため、DB上の既存分譲URLが毎回 `unresolved_url` として計上されていた。
+- `asia-northeast1-a` で `t2d-standard-1` と `e2-small` が同時に `ZONE_RESOURCE_POOL_EXHAUSTED` となった際、`_start_proxysql_python()` が `e2-small` 1回のみのフォールバックで失敗した。
+
+### 2. 仕様
+- **非対象URLセグメントの共通化 (`_EXCLUDED_NON_PROPERTY_URL_SEGMENTS`)**:
+  - `("/jigyo/", "/buyers/business/", "/kounyu/bunjou/")` を共通定数として定義し、`_fetch_and_enqueue_batch_target` および `crawl_single_ttl_target` の双方で `parser is None` 時に `business_excluded` を返す。
+- **GCE マシンタイプ・フォールバックチェーン (`_PROXYSQL_FALLBACK_MACHINE_TYPES`)**:
+  - `_start_proxysql_python()` で `ZoneResourcePoolExhaustedError` 発生時、`("e2-small", "e2-medium", "n2-standard-2", "n2d-standard-2")` を順次試行し、起動成功した時点で処理を継続する。全候補枯渇時のみ例外を再送出する。
