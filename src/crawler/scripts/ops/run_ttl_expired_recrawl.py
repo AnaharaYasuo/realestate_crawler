@@ -106,6 +106,17 @@ STRONG_STATIC_COMPANIES: frozenset[str] = frozenset(
 SINGLE_CONCURRENCY_COMPANIES: frozenset[str] = frozenset(
     {"ietan"}
 )
+_EXCLUDED_NON_PROPERTY_URL_SEGMENTS: tuple[str, ...] = (
+    "/jigyo/",
+    "/buyers/business/",
+    "/kounyu/bunjou/",
+)
+_PROXYSQL_FALLBACK_MACHINE_TYPES: tuple[str, ...] = (
+    "e2-small",
+    "e2-medium",
+    "n2-standard-2",
+    "n2d-standard-2",
+)
 
 
 def resolve_company_domain_concurrency(
@@ -398,21 +409,31 @@ class LocalProdInfraContext:
         client = self._get_gce_rest_client()
         try:
             client.start_instance(self.project_id, self.zone, self.instance_name, timeout_sec=120.0)
-        except ZoneResourcePoolExhaustedError:
+            return
+        except ZoneResourcePoolExhaustedError as initial_exc:
+            last_exc: ZoneResourcePoolExhaustedError = initial_exc
+
+        for machine_type in _PROXYSQL_FALLBACK_MACHINE_TYPES:
             logger.warning(
                 "[LocalProdInfra] ZONE_RESOURCE_POOL_EXHAUSTED starting %s (%s) via REST API; "
-                "switching machine type to e2-small and retrying once...",
+                "switching machine type to %s and retrying...",
                 self.instance_name,
                 self.zone,
+                machine_type,
             )
             client.set_machine_type(
                 self.project_id,
                 self.zone,
                 self.instance_name,
-                machine_type="e2-small",
+                machine_type=machine_type,
                 timeout_sec=60.0,
             )
-            client.start_instance(self.project_id, self.zone, self.instance_name, timeout_sec=120.0)
+            try:
+                client.start_instance(self.project_id, self.zone, self.instance_name, timeout_sec=120.0)
+                return
+            except ZoneResourcePoolExhaustedError as exc:
+                last_exc = exc
+        raise last_exc
 
     def _ensure_proxysql_running(self) -> None:
         status = self._get_proxysql_status()
@@ -1975,7 +1996,7 @@ async def _fetch_and_enqueue_batch_target(
         property_type=target.property_type if target.property_type != "unknown" else None,
     )
     if parser is None:
-        if any(seg in target.property_url for seg in ("/jigyo/", "/buyers/business/")):
+        if any(seg in target.property_url for seg in _EXCLUDED_NON_PROPERTY_URL_SEGMENTS):
             return "business_excluded"
         logger.warning("[TTLRecrawl] No parser resolved for URL: %s", target.property_url)
         return "unresolved_url"
@@ -2024,7 +2045,7 @@ async def crawl_single_ttl_target(
         property_type=target.property_type if target.property_type != "unknown" else None,
     )
     if parser is None:
-        if any(seg in target.property_url for seg in ("/jigyo/", "/buyers/business/")):
+        if any(seg in target.property_url for seg in _EXCLUDED_NON_PROPERTY_URL_SEGMENTS):
             return "business_excluded"
         logger.warning("[TTLRecrawl] No parser resolved for URL: %s", target.property_url)
         return "unresolved_url"
