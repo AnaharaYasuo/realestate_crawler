@@ -119,7 +119,7 @@ class RearieParser(ParserBase):
 
     async def parseNextPageJson(self, json_data: dict) -> str:
         await asyncio.sleep(0)
-        if not json_data.get("list"):
+        if "list" in json_data and not json_data["list"]:
             return ""
         page = json_data.get("page", 1)
         max_page = json_data.get("maxPage", 1)

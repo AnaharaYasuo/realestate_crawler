@@ -105,30 +105,34 @@ class ReguideInvestmentParser(InvestmentParser):
 
     async def _getContent(self, session, url: str) -> bytes:
         headers = dict(DEFAULT_HEADERS)
-        max_attempts = 2
+        max_attempts = 3
+        waf_detected = False
         import asyncio
         import aiohttp
         for attempt in range(max_attempts):
             try:
                 timeout = aiohttp.ClientTimeout(total=self.REQUEST_TIMEOUT_SEC, connect=10, sock_read=20)
                 async with session.get(url, headers=headers, timeout=timeout) as resp:
+                    if resp.status == 202:
+                        waf_detected = True
                     data = await self._handle_response_data(resp, url, attempt, max_attempts)
                     if data is not None:
                         return data
-            except ListingEndedException:
+            except (ListingEndedException, AccessBlockedException):
                 raise
-            except AccessBlockedException:
-                break
             except Exception as e:
                 logger.warning("RE-Guide fetch attempt %d failed for %s: %s", attempt + 1, url, e)
+            if waf_detected:
+                break
             if attempt < max_attempts - 1:
-                await asyncio.sleep(1.5 * (attempt + 1))
-        try:
-            pw_data = await self._reguide_fetch_with_playwright(url)
-            if pw_data and not self._is_aws_waf_challenge(pw_data):
-                return pw_data
-        except Exception as pw_exc:
-            logger.warning("RE-Guide Playwright fallback failed for %s: %s", url, pw_exc)
+                await asyncio.sleep(2.0 * (attempt + 1))
+        if waf_detected:
+            try:
+                pw_data = await self._reguide_fetch_with_playwright(url)
+                if pw_data and not self._is_aws_waf_challenge(pw_data):
+                    return pw_data
+            except Exception as pw_exc:
+                logger.warning("RE-Guide Playwright fallback failed for %s: %s", url, pw_exc)
         return await super()._getContent(session, url)
 
     def __init__(self, params=None):
