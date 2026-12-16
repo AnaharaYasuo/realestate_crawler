@@ -10,6 +10,7 @@ import json
 import signal
 import atexit
 import asyncio
+import contextlib
 import socket
 import threading
 import tempfile
@@ -80,9 +81,23 @@ from package.utils.stop_time import (
     is_stop_time_reached,
     parse_stop_time,
 )
+from package.utils.gcp_iap_tunnel import ensure_gcp_credentials_env
 
 DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 _RUN_MANAGES_ROUTER_PPPOE = False
+
+
+def create_local_prod_infra_context(
+    infra_backend: str = "auto",
+    stop_if_idle_on_exit: bool = True,
+):
+    """Create LocalProdInfraContext backed by gcloud or pure-Python GCE/IAP tunnel (Issue #2232)."""
+    from scripts.ops.run_ttl_expired_recrawl import LocalProdInfraContext
+
+    return LocalProdInfraContext(
+        infra_backend=infra_backend,
+        stop_if_idle_on_exit=stop_if_idle_on_exit,
+    )
 
 
 def should_manage_router_pppoe(target_jobs: list[tuple[str, str]]) -> bool:
@@ -125,6 +140,24 @@ def parse_args():
         type=str,
         default=os.getenv("CRAWLER_STOP_TIME", DEFAULT_DAILY_STOP_TIME),
         help="Daily cutoff time in HH:MM (JST). Use 'none' to disable. Default: 11:30.",
+    )
+    parser.add_argument(
+        "--ensure-local-prod-infra",
+        action="store_true",
+        default=False,
+        help="Ensure GCE proxysql-instance-prod is RUNNING, establish IAP tunnel (auto/python/gcloud), verify SELECT 1, and clean up on exit.",
+    )
+    parser.add_argument(
+        "--infra-backend",
+        choices=("auto", "gcloud", "python"),
+        default="auto",
+        help="Backend for --ensure-local-prod-infra: 'auto' (default, falls back to pure-Python GCE/IAP when gcloud auth is unavailable), 'gcloud', or 'python'.",
+    )
+    parser.add_argument(
+        "--no-stop-proxysql-on-exit",
+        action="store_true",
+        default=False,
+        help="Skip idle ProxySQL safe stop check on exit when --ensure-local-prod-infra is enabled.",
     )
     return parser.parse_args()
 
@@ -208,6 +241,7 @@ class DbLivenessMonitor:
         timeout_sec=DB_HEALTH_SOCKET_TIMEOUT_SEC,
         connector=socket.create_connection,
         clock=time.monotonic,
+        infra_context=None,
     ):
         self.host = host
         self.target_ips = _resolve_host_ips_with_timeout(host, timeout_sec=2.0)
@@ -217,6 +251,7 @@ class DbLivenessMonitor:
         self.timeout_sec = timeout_sec
         self._connector = connector
         self._clock = clock
+        self._infra_context = infra_context
         self._last_checked_at = None
         self.consecutive_failures = 0
         self.last_error = ""
@@ -234,6 +269,19 @@ class DbLivenessMonitor:
         """Attempt ProxySQL VM/IAP tunnel auto-recovery for local 127.0.0.1:6033 before Fast-Fail."""
         if self.host not in ("127.0.0.1", "localhost") or self.port != 6033:
             return
+        if self._infra_context is not None:
+            try:
+                logger.warning(
+                    "DB/ProxySQL (%s:%s) 疎通喪失のため LocalProdInfraContext (ensure_tunnel_alive) で復旧を試行します...",
+                    self.host,
+                    self.port,
+                )
+                self._infra_context.ensure_tunnel_alive()
+                self._probe()
+                if self.consecutive_failures == 0:
+                    return
+            except Exception as ctx_err:
+                logger.warning("LocalProdInfraContext によるトンネル復旧に失敗しました: %s", ctx_err)
         try:
             from package.api.kenbiya import _ensure_proxysql_tunnel_ready
 
@@ -645,6 +693,20 @@ def main():
         logging.info("Dry run finished.")
         return
 
+    ensure_gcp_credentials_env()
+    with contextlib.ExitStack() as infra_stack:
+        infra_context = None
+        if getattr(args, "ensure_local_prod_infra", False):
+            infra_context = infra_stack.enter_context(
+                create_local_prod_infra_context(
+                    infra_backend=getattr(args, "infra_backend", "auto"),
+                    stop_if_idle_on_exit=not getattr(args, "no_stop_proxysql_on_exit", False),
+                )
+            )
+        _run_main_body(args, infra_context=infra_context)
+
+
+def _run_main_body(args, infra_context=None):
     # 起動時にゾンビプロセスを自動一掃
     clean_zombies()
     bound_db_connect_timeout()
@@ -749,7 +811,14 @@ def main():
 
     batch_start_dt = datetime.datetime.now(datetime.timezone.utc)
     db_endpoint = resolve_db_endpoint()
-    db_monitor = DbLivenessMonitor(*db_endpoint) if db_endpoint else None
+    if db_endpoint:
+        db_monitor = (
+            DbLivenessMonitor(*db_endpoint, infra_context=infra_context)
+            if infra_context is not None
+            else DbLivenessMonitor(*db_endpoint)
+        )
+    else:
+        db_monitor = None
     stop_time_obj = parse_stop_time(getattr(args, "stop_time", None))
     stop_deadline = compute_stop_deadline(stop_time_obj) if stop_time_obj is not None else None
     if stop_deadline is not None:

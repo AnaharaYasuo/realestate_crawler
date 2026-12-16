@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import struct
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -93,6 +94,39 @@ def _load_service_account_info_from_env() -> dict[str, Any] | None:
         raw = base64.b64decode(raw).decode("utf-8")
     parsed = json.loads(raw, strict=False)
     return parsed if isinstance(parsed, dict) else None
+
+
+def ensure_gcp_credentials_env(target_path: str | None = None) -> str | None:
+    """Ensure ``GOOGLE_APPLICATION_CREDENTIALS`` points to a valid SA JSON file.
+
+    If ``GOOGLE_APPLICATION_CREDENTIALS`` already references an existing file,
+    returns it unchanged. Otherwise, when ``GCP_SA_KEY_JSON`` is set (raw JSON
+    or Base64-encoded JSON), writes it to a restricted (0600) file and exports
+    ``GOOGLE_APPLICATION_CREDENTIALS`` so child processes (GCS uploads,
+    ``ensure_resources_stopped.py``, etc.) authenticate without ``gcloud`` CLI.
+    """
+    existing = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+    if existing and Path(existing).is_file():
+        return existing
+
+    sa_info = _load_service_account_info_from_env()
+    if sa_info is None:
+        return None
+
+    dest = Path(target_path) if target_path else (Path(tempfile.gettempdir()) / f"gcp_sa_{os.getpid()}.json")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    serialized = json.dumps(sa_info)
+    if os.name != "nt":
+        fd = os.open(str(dest), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fp:
+            fp.write(serialized)
+        os.chmod(str(dest), 0o600)
+    else:
+        dest.write_text(serialized, encoding="utf-8")
+
+    resolved = str(dest)
+    os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = resolved
+    return resolved
 
 
 def load_gcp_credentials(credentials_file: str | None = None) -> Any:
