@@ -329,7 +329,17 @@ class NomuraParser(InvestmentParser):
         if not href or href.startswith(("#", JAVASCRIPT_PREFIX)) or "/library/" in href or "/area/" in href:
             return ""
         cleaned = href.split("?")[0]
-        return (NOMU_BASE_URL + cleaned) if cleaned.startswith("/") else cleaned
+        full_url = (NOMU_BASE_URL + cleaned) if cleaned.startswith("/") else cleaned
+        parsed = urllib.parse.urlparse(full_url)
+        netloc = (parsed.netloc or "").lower()
+        path = parsed.path or ""
+        if netloc and netloc != "www.nomu.com" and not netloc.endswith(".nomu.com"):
+            return ""
+        if "/pro/contents/" in path or path.rstrip("/") == "/pro/contents":
+            return ""
+        if not any(tok in path for tok in ("/pro/bukken_local_id/", "/pro/detail/", "/id/")):
+            return ""
+        return full_url
 
     async def parsePropertyListPage(self, response: BeautifulSoup):
         elements = self._select_list_link_elements(response)

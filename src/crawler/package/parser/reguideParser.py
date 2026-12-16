@@ -8,7 +8,7 @@ from package.api.differential import ListItem
 from package.models.reguide import ReguideInvestment
 from package.parser.baseParser import AccessBlockedException, ListingEndedException, SkipPropertyException
 from package.parser.investmentParser import InvestmentParser
-from package.utils.http_client import DEFAULT_HEADERS, is_allowed_content_type
+from package.utils.http_client import DEFAULT_HEADERS
 from package.utils import converter
 from package.utils.selector_loader import SelectorLoader
 
@@ -26,9 +26,59 @@ class ReguideInvestmentParser(InvestmentParser):
     REQUEST_TIMEOUT_SEC = 25
 
     @staticmethod
-    async def _handle_response_data(resp, url: str, attempt: int, max_attempts: int) -> bytes | None:
+    def _is_aws_waf_challenge(data: bytes) -> bool:
+        if not data:
+            return False
+        lower = data[:4096].lower()
+        return (
+            b"awswafintegration" in lower
+            or b"awswafcookiedomainlist" in lower
+            or b"window.gokuprops" in lower
+        )
+
+    @staticmethod
+    async def _reguide_fetch_with_playwright(url: str) -> bytes:
+        from playwright.async_api import async_playwright
+
+        logger.info("Playwright: fetching RE-Guide URL (AWS WAF bypass): %s", url)
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(
+                headless=True,
+                args=[
+                    "--disable-blink-features=AutomationControlled",
+                    "--no-sandbox",
+                    "--disable-setuid-sandbox",
+                    "--disable-dev-shm-usage",
+                ],
+            )
+            try:
+                context = await browser.new_context(
+                    user_agent=DEFAULT_HEADERS["User-Agent"],
+                    locale="ja-JP",
+                )
+                page = await context.new_page()
+                await page.goto(url, wait_until="networkidle", timeout=35000)
+                content_str = await page.content()
+                if "awswaf" in content_str.lower() or "challenge-container" in content_str.lower():
+                    await page.wait_for_timeout(4000)
+                    content_str = await page.content()
+            finally:
+                await browser.close()
+        return content_str.encode("utf-8")
+
+    @classmethod
+    async def _handle_response_data(cls, resp, url: str, attempt: int, max_attempts: int) -> bytes | None:
         if resp.status in (200, 202):
             data = await resp.read()
+            if resp.status == 202 or cls._is_aws_waf_challenge(data):
+                logger.warning(
+                    "RE-Guide AWS WAF challenge detected (status=%d, %d bytes) for %s on attempt %d",
+                    resp.status,
+                    len(data),
+                    url,
+                    attempt + 1,
+                )
+                return None
             if len(data) >= 200:
                 return data
             logger.warning(
@@ -53,6 +103,15 @@ class ReguideInvestmentParser(InvestmentParser):
         )
         return None
 
+    async def _try_playwright_waf_fallback(self, url: str) -> bytes | None:
+        try:
+            pw_data = await self._reguide_fetch_with_playwright(url)
+            if pw_data and not self._is_aws_waf_challenge(pw_data):
+                return pw_data
+        except Exception as pw_exc:
+            logger.warning("RE-Guide Playwright fallback failed for %s: %s", url, pw_exc)
+        return None
+
     async def _getContent(self, session, url: str) -> bytes:
         headers = dict(DEFAULT_HEADERS)
         max_attempts = 3
@@ -62,6 +121,11 @@ class ReguideInvestmentParser(InvestmentParser):
             try:
                 timeout = aiohttp.ClientTimeout(total=self.REQUEST_TIMEOUT_SEC, connect=10, sock_read=20)
                 async with session.get(url, headers=headers, timeout=timeout) as resp:
+                    if resp.status == 202:
+                        pw_data = await self._try_playwright_waf_fallback(url)
+                        if pw_data is not None:
+                            return pw_data
+                        break
                     data = await self._handle_response_data(resp, url, attempt, max_attempts)
                     if data is not None:
                         return data
