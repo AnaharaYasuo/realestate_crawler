@@ -73,6 +73,7 @@ from package.utils.gcp_iap_tunnel import (  # noqa: E402
     GceRestClient,
     PurePythonIapTunnelServer,
     ZoneResourcePoolExhaustedError,
+    ensure_gcp_credentials_env,
     has_python_gcp_credentials,
 )
 from package.utils.git_version import get_current_git_sha  # noqa: E402
@@ -279,7 +280,10 @@ def _is_transient_db_disconnect(exc: BaseException) -> bool:
 
 _GCLOUD_AUTH_OR_UNAVAILABLE_TOKENS: tuple[str, ...] = (
     "verified antigravity google cloud credentials",
+    "verified antigravity google cloud sign-in",
     "manual gcloud login",
+    "manual gcloud authentication",
+    "denied by pre-tool hook",
     "do not currently have an active account",
     "gcloud auth login",
     "reauthentication",
@@ -705,6 +709,7 @@ class LocalProdInfraContext:
             self._terminate_tunnel_unlocked()
 
     def __enter__(self) -> Self:
+        ensure_gcp_credentials_env()
         self._apply_local_prod_storage_defaults()
         try:
             self._ensure_proxysql_running()

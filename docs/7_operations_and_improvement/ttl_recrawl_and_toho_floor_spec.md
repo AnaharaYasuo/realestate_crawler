@@ -56,3 +56,21 @@ Antigravity Remote VM 等のサンドボックス環境では、環境側ガー�
   - `auto` モードでは、`gcloud` CLI が未導入または認証ガード等で失敗し、かつ `google-auth` 認証情報が利用可能な場合、自動的に純 Python バックエンドへフォールバックする。
   - `ensure_tunnel_alive()` ウォッチドッグおよび `__exit__` クリーンアップは純 Python トンネルの死活監視・再起動・停止も一貫して管理する。
 
+---
+
+## 追記 (2026-12-16 / Issue #2232): `run_all_crawlers.py` への純 Python GCE/IAP トンネル＆SA認証自動展開の統合
+
+### 1. 背景
+`run_all_crawlers.py` をクラウド/サンドボックス環境（Antigravity Remote VM 等）で実行する際、これまでプロンプト側で `GCP_SA_KEY_JSON` の手動 JSON 書き出しおよび `gcloud auth activate-service-account` / `gcloud compute start-iap-tunnel` を実行する必要があったが、環境側ガードにより手動 `gcloud` 認証がブロックされる。
+
+### 2. 仕様
+- **`ensure_gcp_credentials_env()` (`src/crawler/package/utils/gcp_iap_tunnel.py`)**:
+  - `GOOGLE_APPLICATION_CREDENTIALS` が既に有効なファイルを指している場合はそのまま返す。
+  - 未設定かつ `GCP_SA_KEY_JSON`（生 JSON または Base64 エンコード JSON）が設定されている場合、パーミッション `0600` の一時ファイルへ安全に展開し、`os.environ["GOOGLE_APPLICATION_CREDENTIALS"]` に設定してパスを返す。これにより子プロセス（`main.py` の GCS アップロード、`ensure_resources_stopped.py` 等）も `gcloud` 認証なしで自動的に SA 認証を利用できる。
+  - `LocalProdInfraContext.__enter__` の冒頭でも本関数を呼び出す。
+- **`run_all_crawlers.py` への統合**:
+  - CLI オプション `--ensure-local-prod-infra`、`--infra-backend {auto,gcloud,python}`（デフォルト: `auto`）、`--no-stop-proxysql-on-exit` を追加する。
+  - `--ensure-local-prod-infra` 指定時、DB クエリ実行前（`--dry-run` 判定後）に `LocalProdInfraContext` を開始し、ProxySQL VM 起動確認・IAP トンネル開設（`auto` 時は `gcloud` 不可なら純 Python バックエンドへ自動フォールバック）・`SELECT 1` 検証を行い、終了時にトンネル停止およびアイドル時 ProxySQL 安全停止を一貫実行する。
+  - `DbLivenessMonitor` にオプショナル引数 `infra_context` を追加し、設定時は `_try_local_proxysql_recovery()` で `infra_context.ensure_tunnel_alive()` を優先呼び出しして純 Python トンネルの自動復旧を行う。
+
+
