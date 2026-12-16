@@ -5,6 +5,7 @@ from bs4 import BeautifulSoup
 
 from package.models.heim import HeimMansion, HeimKodate, HeimTochi
 from package.parser.baseParser import (
+    IncompatiblePropertyTypeException,
     KodateParserBase,
     MansionParserBase,
     ParserBase,
@@ -116,10 +117,38 @@ class HeimParser(ParserBase):
             if hasattr(item, attr) and not str(getattr(item, attr, "") or "").strip() and specs.get(key):
                 setattr(item, attr, specs[key])
 
+    @staticmethod
+    def _supplement_price_field(item, specs: dict) -> None:
+        if not hasattr(item, "price") or getattr(item, "price", None):
+            return
+        price_str = specs.get("価格", "") or specs.get("販売価格", "")
+        if not price_str:
+            return
+        parsed_price = converter.parse_price(price_str)
+        if parsed_price and parsed_price > 0:
+            item.price = parsed_price
+            if hasattr(item, "priceStr") and not getattr(item, "priceStr", ""):
+                item.priceStr = price_str
+
+    @staticmethod
+    def _supplement_tochi_menseki_field(item, specs: dict) -> None:
+        if not hasattr(item, "tochiMenseki") or getattr(item, "tochiMenseki", None):
+            return
+        area_str = specs.get("土地面積", "") or specs.get("敷地面積", "")
+        if not area_str:
+            return
+        parsed_area = converter.parse_menseki(area_str)
+        if parsed_area and parsed_area > 0:
+            item.tochiMenseki = parsed_area
+            if hasattr(item, "tochiMensekiStr") and not getattr(item, "tochiMensekiStr", ""):
+                item.tochiMensekiStr = area_str
+
     def _apply_outline_specs(self, item, outline_soup: BeautifulSoup) -> None:
         specs = self._get_specs(outline_soup)
         if not specs:
             return
+        self._supplement_price_field(item, specs)
+        self._supplement_tochi_menseki_field(item, specs)
         self._supplement_ratio_field(item, specs, "kenpei", "kenpeiStr", ("建ぺい率", "建蔽率"))
         self._supplement_ratio_field(item, specs, "youseki", "yousekiStr", ("容積率",))
         self._supplement_traffic_field(item, specs)
@@ -127,8 +156,18 @@ class HeimParser(ParserBase):
         self._supplement_text_fields(item, specs)
 
     async def parsePropertyDetailPage(self, session, url):
-        item = await super().parsePropertyDetailPage(session, url)
         outline_url = self._build_outline_url(url)
+        try:
+            item = await super().parsePropertyDetailPage(session, url)
+        except SkipPropertyException:
+            if not outline_url:
+                raise
+            # Property hub index page (/bunjou/property/<id>/index.html) often omits price/area;
+            # retry parsing directly against the /outline/ page before giving up.
+            item = await super().parsePropertyDetailPage(session, outline_url)
+            if item is not None:
+                item.pageUrl = url
+            return item
         if outline_url and self._needs_outline_supplement(item):
             try:
                 content = await self._getContent(session, outline_url)
@@ -770,7 +809,7 @@ class HeimKodateParser(HeimParser, KodateParserBase):
         specs = self._get_specs(response)
         shubetsu = str(specs.get("種別", "") or "")
         if shubetsu and "土地" in shubetsu and "建売" not in shubetsu:
-            raise SkipPropertyException(f"Non-kodate Heim land lot skipped: {shubetsu}")
+            raise IncompatiblePropertyTypeException(f"Non-kodate Heim land lot skipped: {shubetsu}")
         item = super()._parsePropertyDetailPage(item, response)
         specs = self._get_specs(response)
 
@@ -797,7 +836,7 @@ class HeimKodateParser(HeimParser, KodateParserBase):
         if not getattr(item, "tatemonoMenseki", None) or not str(
             getattr(item, "madori", "") or ""
         ).strip():
-            raise SkipPropertyException(
+            raise IncompatiblePropertyTypeException(
                 "Heim kodate plan missing tatemonoMenseki/madori"
             )
 
@@ -880,7 +919,7 @@ class HeimTochiParser(HeimParser, TochiParserBase):
             and "土地" not in shubetsu
             and not (specs.get("土地面積") or specs.get("敷地面積"))
         ):
-            raise SkipPropertyException(f"Non-tochi Heim house lot skipped: {shubetsu}")
+            raise IncompatiblePropertyTypeException(f"Non-tochi Heim house lot skipped: {shubetsu}")
         item = super()._parsePropertyDetailPage(item, response)
         specs = self._get_specs(response)
 

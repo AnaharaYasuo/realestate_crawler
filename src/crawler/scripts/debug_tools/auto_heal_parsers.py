@@ -800,9 +800,31 @@ def _infer_site_and_type_from_traceback(frames_text: str, exc_line: str) -> tupl
 
     combined = f"{frames_text}\n{exc_line}".lower()
     site = "pipeline"
-    m_site = re.search(r"([a-z0-9_]+?)(?:parser|crawler)\.py", combined)
-    if m_site:
-        site = m_site.group(1)
+    generic_names = {"base", "investment", "mansion", "kodate", "tochi", "asyncbase", "abstract"}
+    matches = re.findall(r"([a-z0-9_]+?)(?:parser|crawler)\.py", combined)
+    concrete = [m for m in matches if m not in generic_names]
+    if concrete:
+        site = concrete[-1]
+    else:
+        domain_hints = (
+            ("smtrc", "smtrc"),
+            ("rehouse", "mitsui"),
+            ("stepon", "sumifu"),
+            ("nomu.com", "nomura"),
+            ("livable", "tokyu"),
+            ("tokyo816", "heim"),
+            ("suminavi", "sumirin"),
+            ("misawa", "misawa"),
+            ("re-guide", "reguide"),
+            ("repros", "rearie"),
+        )
+        for token, mapped in domain_hints:
+            if token in combined:
+                site = mapped
+                break
+        else:
+            if matches:
+                site = matches[-1]
 
     ptype = "unknown"
     for cand in ("mansion", "kodate", "tochi", "apartment", "investment"):

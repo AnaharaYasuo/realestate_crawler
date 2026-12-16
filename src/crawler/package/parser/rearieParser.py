@@ -93,10 +93,25 @@ class RearieParser(ParserBase):
         }
         return type_map.get(self.property_type, ('kubunList', 'kubunDetail', 'mansion'))
 
+    async def _fetch_repros_json(self, session, url: str) -> dict:
+        last_exc = None
+        for attempt in range(3):
+            try:
+                body = await async_fetch_html_or_data(session, url, headers=self.REPROS_HEADERS)
+                parsed = json.loads(body.decode("utf-8")) if body else None
+                if isinstance(parsed, dict) and parsed:
+                    return parsed
+            except Exception as exc:
+                last_exc = exc
+            if attempt < 2:
+                await asyncio.sleep(1.5 * (attempt + 1))
+        if last_exc is not None:
+            logging.warning("[Rearie] Repros API fetch failed after retries for %s: %s", url, last_exc)
+        return {}
+
     async def getResponseBs(self, session, url, charset=None) -> BeautifulSoup:
         if "phfudousan.repros.jp" in url:
-            body = await async_fetch_html_or_data(session, url, headers=self.REPROS_HEADERS)
-            data = json.loads(body.decode("utf-8")) if body else {}
+            data = await self._fetch_repros_json(session, url)
             soup = BeautifulSoup("<html><body></body></html>", "html.parser")
             soup._json_data = data.get("data", data)
             return soup
@@ -104,6 +119,8 @@ class RearieParser(ParserBase):
 
     async def parseNextPageJson(self, json_data: dict) -> str:
         await asyncio.sleep(0)
+        if "list" in json_data and not json_data["list"]:
+            return ""
         page = json_data.get("page", 1)
         max_page = json_data.get("maxPage", 1)
         if page < max_page:
