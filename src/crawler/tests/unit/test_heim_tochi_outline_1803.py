@@ -102,3 +102,33 @@ def test_heim_tochi_tolerates_outline_fetch_failure():
 
     assert item is not None
     assert item.price == 64800000
+
+
+def test_heim_tochi_meta_refresh_to_bunjou_raises_listing_ended():
+    """Issue #2277: HTTP 200 empty-body meta-refresh to /bunjou/ must raise ListingEndedException."""
+    import pytest
+    from package.parser.baseParser import ListingEndedException
+
+    meta_refresh_html = (
+        '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">\n'
+        '<html lang="ja">\n'
+        '<head>\n'
+        '<meta http-equiv="Pragma" content="no-cache">\n'
+        '<meta http-equiv="Expires" content="-1">\n'
+        '<meta http-equiv="refresh" content="0;URL=/bunjou/">\n'
+        '</head>\n'
+        '<body>\n'
+        '</body>\n'
+        '</html>\n'
+    )
+
+    parser = HeimTochiParser()
+    hub_url = "https://www.tokyo816.jp/bunjou/property/240037611/index.html"
+
+    async def fake_get_content(session, target_url, **kwargs):
+        return meta_refresh_html.encode("utf-8")
+
+    parser._getContent = fake_get_content
+    with pytest.raises(ListingEndedException):
+        asyncio.run(parser.parsePropertyDetailPage(None, hub_url))
+
