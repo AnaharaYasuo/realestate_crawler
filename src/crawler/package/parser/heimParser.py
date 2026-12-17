@@ -962,4 +962,9 @@ class HeimTochiParser(HeimParser, TochiParserBase):
         item.youtoChiiki = self._parseYoutoChiiki(response, specs)
         item.setsudou = self._parseSetsudou(response, specs)
 
+        if (not item.price or item.tochiMenseki is None) and "予告広告" in response.get_text(" ", strip=True):
+            raise SkipPropertyException(
+                "Heim pre-announcement (予告広告) property without price/land area skipped"
+            )
+
         return item
