@@ -24,6 +24,24 @@ class ReguideInvestmentParser(InvestmentParser):
     BASE_URL = "https://www.re-guide.jp"
     MAX_CONSECUTIVE_TIMEOUTS = 5
     REQUEST_TIMEOUT_SEC = 25
+    _shared_waf_cookies: dict[str, str] = {}
+
+    @classmethod
+    def clear_waf_cookies(cls) -> None:
+        cls._shared_waf_cookies.clear()
+
+    @classmethod
+    def _store_waf_cookies(cls, cookies: list[dict]) -> None:
+        for cookie in cookies:
+            domain = str(cookie.get("domain", "")).lower().lstrip(".")
+            name = cookie.get("name")
+            value = cookie.get("value")
+            if name and value is not None and (domain == ALLOWED_DOMAIN or domain.endswith(ALLOWED_SUBDOMAIN)):
+                cls._shared_waf_cookies[str(name)] = str(value)
+
+    @classmethod
+    def _get_waf_cookies(cls) -> dict[str, str] | None:
+        return dict(cls._shared_waf_cookies) if cls._shared_waf_cookies else None
 
     @staticmethod
     def _is_aws_waf_challenge(data: bytes) -> bool:
@@ -62,6 +80,7 @@ class ReguideInvestmentParser(InvestmentParser):
                 if "awswaf" in content_str.lower() or "challenge-container" in content_str.lower():
                     await page.wait_for_timeout(4000)
                     content_str = await page.content()
+                ReguideInvestmentParser._store_waf_cookies(await context.cookies())
             finally:
                 await browser.close()
         return content_str.encode("utf-8")
@@ -112,6 +131,13 @@ class ReguideInvestmentParser(InvestmentParser):
             logger.warning("RE-Guide Playwright fallback failed for %s: %s", url, pw_exc)
         return None
 
+    def _build_request_kwargs(self, headers: dict, timeout) -> dict:
+        req_kwargs = {"headers": headers, "timeout": timeout}
+        waf_cookies = self._get_waf_cookies()
+        if waf_cookies:
+            req_kwargs["cookies"] = waf_cookies
+        return req_kwargs
+
     async def _getContent(self, session, url: str) -> bytes:
         headers = dict(DEFAULT_HEADERS)
         max_attempts = 3
@@ -120,7 +146,7 @@ class ReguideInvestmentParser(InvestmentParser):
         for attempt in range(max_attempts):
             try:
                 timeout = aiohttp.ClientTimeout(total=self.REQUEST_TIMEOUT_SEC, connect=10, sock_read=20)
-                async with session.get(url, headers=headers, timeout=timeout) as resp:
+                async with session.get(url, **self._build_request_kwargs(headers, timeout)) as resp:
                     if resp.status == 202:
                         pw_data = await self._try_playwright_waf_fallback(url)
                         if pw_data is not None:
