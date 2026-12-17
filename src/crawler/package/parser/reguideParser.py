@@ -57,17 +57,21 @@ class ReguideInvestmentParser(InvestmentParser):
     @staticmethod
     async def _reguide_fetch_with_playwright(url: str) -> bytes:
         from playwright.async_api import async_playwright
+        from package.utils.playwright_utils import build_chromium_launch_kwargs
 
         logger.info("Playwright: fetching RE-Guide URL (AWS WAF bypass): %s", url)
         async with async_playwright() as p:
             browser = await p.chromium.launch(
-                headless=True,
-                args=[
-                    "--disable-blink-features=AutomationControlled",
-                    "--no-sandbox",
-                    "--disable-setuid-sandbox",
-                    "--disable-dev-shm-usage",
-                ],
+                **build_chromium_launch_kwargs(
+                    p.chromium,
+                    headless=True,
+                    args=[
+                        "--disable-blink-features=AutomationControlled",
+                        "--no-sandbox",
+                        "--disable-setuid-sandbox",
+                        "--disable-dev-shm-usage",
+                    ],
+                )
             )
             try:
                 context = await browser.new_context(

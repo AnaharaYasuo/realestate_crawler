@@ -196,12 +196,16 @@ class SmtrcParser(ParserBase):
 
     async def _smtrc_fetch_with_playwright(self, url: str) -> bytes:
         from playwright.async_api import async_playwright
+        from package.utils.playwright_utils import build_chromium_launch_kwargs
 
         logger.info("Playwright: fetching smtrc URL with stealth: %s...", url)
         async with async_playwright() as p:
             browser = await p.chromium.launch(
-                headless=True,
-                args=_SMTRC_PLAYWRIGHT_ARGS,
+                **build_chromium_launch_kwargs(
+                    p.chromium,
+                    headless=True,
+                    args=_SMTRC_PLAYWRIGHT_ARGS,
+                )
             )
             try:
                 context = await browser.new_context(
