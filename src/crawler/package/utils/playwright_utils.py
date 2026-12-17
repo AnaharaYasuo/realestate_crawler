@@ -71,30 +71,58 @@ def _iter_ms_playwright_roots(default_exe: Path | None) -> list[Path]:
     return unique
 
 
+def _find_chromium_binary_in_dir(entry: Path) -> Path | None:
+    for rel in _CHROMIUM_BIN_REL_PATHS:
+        cand = entry / rel
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _collect_root_chromium_candidates(root: Path) -> list[tuple[int, Path]]:
+    if not root.is_dir():
+        return []
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return []
+    found: list[tuple[int, Path]] = []
+    for entry in entries:
+        m = _REV_DIR_RE.match(entry.name)
+        if not m or not entry.is_dir():
+            continue
+        binary = _find_chromium_binary_in_dir(entry)
+        if binary is not None:
+            found.append((int(m.group(1)), binary))
+    return found
+
+
 def _find_installed_ms_playwright_chromium(roots: list[Path]) -> str | None:
     """Find the newest installed chromium-<rev> executable across ms-playwright roots."""
     candidates: list[tuple[int, Path]] = []
     for root in roots:
-        if not root.is_dir():
-            continue
-        try:
-            entries = list(root.iterdir())
-        except OSError:
-            continue
-        for entry in entries:
-            m = _REV_DIR_RE.match(entry.name)
-            if not m or not entry.is_dir():
-                continue
-            rev = int(m.group(1))
-            for rel in _CHROMIUM_BIN_REL_PATHS:
-                cand = entry / rel
-                if cand.is_file():
-                    candidates.append((rev, cand))
-                    break
+        candidates.extend(_collect_root_chromium_candidates(root))
     if not candidates:
         return None
     candidates.sort(key=lambda item: item[0], reverse=True)
     return str(candidates[0][1])
+
+
+def _extract_default_exe(browser_type: Any) -> Path | None:
+    if browser_type is None:
+        return None
+    raw_exe = getattr(browser_type, "executable_path", None)
+    if isinstance(raw_exe, str) and raw_exe.strip():
+        return Path(raw_exe.strip())
+    return None
+
+
+def _find_system_chrome() -> str | None:
+    for bin_name in _SYSTEM_CHROME_CANDIDATES:
+        found = shutil.which(bin_name)
+        if found and Path(found).is_file():
+            return found
+    return None
 
 
 def resolve_chromium_executable_path(
@@ -110,28 +138,17 @@ def resolve_chromium_executable_path(
     if env_override and Path(env_override).is_file():
         return env_override
 
-    default_exe: Path | None = None
-    if browser_type is not None:
-        raw_exe = getattr(browser_type, "executable_path", None)
-        if isinstance(raw_exe, str) and raw_exe.strip():
-            default_exe = Path(raw_exe.strip())
-            if default_exe.is_file():
-                if not headless or _has_matching_headless_shell(default_exe):
-                    return None
-                # Full chrome exists, but headless shell is missing -> launch full chrome explicitly.
-                return str(default_exe)
+    default_exe = _extract_default_exe(browser_type)
+    if default_exe is not None and default_exe.is_file():
+        if not headless or _has_matching_headless_shell(default_exe):
+            return None
+        return str(default_exe)
 
-    roots = _iter_ms_playwright_roots(default_exe)
-    ms_chrome = _find_installed_ms_playwright_chromium(roots)
+    ms_chrome = _find_installed_ms_playwright_chromium(_iter_ms_playwright_roots(default_exe))
     if ms_chrome:
         return ms_chrome
 
-    for bin_name in _SYSTEM_CHROME_CANDIDATES:
-        found = shutil.which(bin_name)
-        if found and Path(found).is_file():
-            return found
-
-    return None
+    return _find_system_chrome()
 
 
 def build_chromium_launch_kwargs(
