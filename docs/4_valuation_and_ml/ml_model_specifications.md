@@ -981,14 +981,37 @@ Cloud Run ジョブ（2 vCPU / 2 GiB RAM）において全種別 ML 再学習（
 
 ---
 
-## 割安物件ピックアップ不適格物件の除外仕様 (Issue #1941, #2064)
+## 割安物件ピックアップ不適格物件の除外仕様 (Issue #1941, #2064, #2279)
 
-割安物件ピックアップ（`send_recommendations.py` および `report_generator.py`）において、以下の5類型の不適格・対象外物件を**プログラムでの一次スクリーニング**および**AIでの二次スクリーニング・定性評価**の双方で確実に除外する。
+割安物件ピックアップ（`send_recommendations.py` および `report_generator.py`）において、以下の7類型の不適格・対象外物件を**プログラムでの一次スクリーニング**および**AIでの二次スクリーニング・定性評価**の双方で確実に除外する。
 
 1. **借地権物件**: 土地権利・備考・Web本文に借地権・賃借権・地上権・定期借地・旧法借地・底地等が含まれる物件（`is_leasehold_property`）
 2. **再建築不可物件**: 接道・備考・Web本文に再建築不可・建築不可・建替不可・無道路地・未接道・43条但し書き等が含まれる物件（`is_non_rebuildable_property`）
 3. **駅距離が遠い物件**: 最寄り駅徒歩15分以上、全経路バス利用、または車移動前提（車○分等）の物件（`is_excessive_walk_minutes` / `is_bus_access_property`）
 4. **田舎・過疎エリアの物件**: 最寄り駅乗降客数1万人未満（または非公開・データなし）、および郡部・村エリアの物件（`is_depopulated_station_area` / `is_rural_area_property`）
 5. **関西エリアの物件 (Issue #2064)**: 所在地（`prefecture`, `city`, `address`, `shozaichi` 等）が関西2府4県（大阪府・京都府・兵庫県・奈良県・滋賀県・和歌山県）に該当する物件（`is_kansai_area_property`）
+6. **接道記載がない物件 (Issue #2279)**: 区分マンション（`mansion`）を除く土地を伴う物件（戸建・土地・投資アパート・投資戸建等）において、接道情報（`setsudou`, `roadStructure`, `roadDirection`, `roadWidthStr`, `roadWidth`, `roadType`）がいずれも未記載またはプレースホルダ（`-`, `なし`, `不明`, `未記載`, `確認中` 等）の物件（`is_missing_road_frontage`）。再建築不可リスクが高いため除外する。
+7. **擁壁がある物件 (Issue #2279)**: `PropertyEvaluation.retaining_wall_risk` が `none` 以外の有効値、または物件概要（地勢・備考・接道・法令等）・Web本文に擁壁（擁壁・よう壁・間知ブロック・間知石・玉石積・大谷石擁壁・二段擁壁・空積み・がけ条例等）の記載がある物件（`is_retaining_wall_property` / `detect_unsuitable_text_reason`）。ただし「擁壁なし」「擁壁不要」等の明確な否定表現は除外しない。
 
 AI定性評価（`report_generator.py`）ではプロンプトに上記除外ルールおよび `exclude_from_pickup` / `exclude_reason` JSON 出力を強制し、Web本文（`site_text`）や所在地のプログラム補完判定と合わせて `send_recommendations.py` Stage 2 配信でスキップする。詳細仕様は `docs/specs/issue_1941_exclude_unsuitable_pickup_properties.md` を参照。
+
+---
+
+## 割安物件通知の種別別配信枠仕様 (Issue #2279)
+
+日次の割安物件Slack通知（`src/crawler/scripts/ops/send_recommendations.py`）において、投資用アパートおよびインベストメント戸建に注力した配信を行うため、二次スクリーニング（Stage 2）の配信枠（`STAGE2_CATEGORY_QUOTAS`）を以下の通り種別・サブ種別ごとに個別定義する。
+
+| カテゴリ / サブ種別 | 通知先 Slack チャンネル | 日次配信上限（件） | 備考 |
+| :--- | :--- | :---: | :--- |
+| 一棟アパート (`invest_apartment`) | `goodproperty-invest-apartment` | **5件** | 注力種別。独立枠で上位5件を選抜 |
+| インベストメント戸建 (`invest_kodate`) | `goodproperty-invest-kodate` | **5件** | 注力種別。独立枠で上位5件を選抜 |
+| 中古マンション (`mansion`) | `goodproperty-mansion` | **1件** | 実需枠。最上位1件のみ配信 |
+| 中古戸建 (`kodate`) | `goodproperty-kodate` | **1件** | 実需枠。最上位1件のみ配信 |
+| 土地 (`tochi`) | `goodproperty-tochi` | **1件** | 実需枠。最上位1件のみ配信 |
+
+### 選抜不変条件
+1. **投資サブ種別の独立枠制御**: `invest_apartment` と `invest_kodate` は互いに枠を食い合わず、それぞれ独立して最大5件までキャピタルゲイン優先スコア（`_rank_by_capital_gain_score`）降順で選抜する。一方の候補が5件未満であっても、もう一方の上限（5件）を超えて補充しない。
+2. **その他種別の1件制限**: `mansion` / `kodate` / `tochi` はそれぞれキャピタルゲイン優先スコア最上位の1件のみを選抜する。
+3. **合計最大配信数**: 全5チャンネル合計で日次最大 **13件**（5 + 5 + 1 + 1 + 1）とする。
+4. **後方互換性**: `_select_two_stage_recommendations()` に対して明示的に `quota_per_category: int` が指定された場合は従来のカテゴリ一律枠動作を維持し、デフォルト（`quota_per_category=None`）または `category_quotas` 指定時は `STAGE2_CATEGORY_QUOTAS` に従う。
+

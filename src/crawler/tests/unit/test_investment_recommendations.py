@@ -6,10 +6,11 @@ from scripts.ops.send_recommendations import (
 )
 
 class MockProperty:
-    def __init__(self, pageUrl, price, propertyName="テスト物件"):
+    def __init__(self, pageUrl, price, propertyName="テスト物件", setsudou="南 4.5m 公道"):
         self.pageUrl = pageUrl
         self.price = price
         self.propertyName = propertyName
+        self.setsudou = setsudou
 
 class MockEvaluation:
     def __init__(self, property_type, investment_score=None, total_investment_score=None, first_stage_predicted_price=None, second_stage_predicted_price=None, property_url="https://example.com/test", id=1):
