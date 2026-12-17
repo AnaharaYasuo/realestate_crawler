@@ -1249,10 +1249,14 @@ def _format_dcf_slack_lines(eval_rec, asking_price_man: int, prop=None) -> str:
 
     try:
         if gross_y is not None and net_y is not None and float(gross_y) > 0:
-            rent_str = ""
-            if ann_rent is not None and type(ann_rent).__name__ not in ("MagicMock", "AsyncMock", "Mock") and int(ann_rent) > 0:
-                rent_str = f" / 想定賃料: {int(ann_rent) / 10000.0:.1f}万円/年"
-            lines += f"・期待利回り(表面/実質): {float(gross_y):.2f}% / {float(net_y):.2f}%{rent_str}\n"
+            lines += f"・市場期待利回り(表面/実質): {float(gross_y):.2f}% / {float(net_y):.2f}%\n"
+        if ann_rent is not None and type(ann_rent).__name__ not in ("MagicMock", "AsyncMock", "Mock") and int(ann_rent) > 0:
+            ann_rent_man = int(ann_rent) / 10000.0
+            asking_yield_str = ""
+            if asking_price_man > 0:
+                asking_gross = (ann_rent_man / float(asking_price_man)) * 100.0
+                asking_yield_str = f" (売出比表面利回り: {asking_gross:.2f}%)"
+            lines += f"・想定年間賃料: {ann_rent_man:.1f}万円/年{asking_yield_str}\n"
     except (ValueError, TypeError):
         pass
 
