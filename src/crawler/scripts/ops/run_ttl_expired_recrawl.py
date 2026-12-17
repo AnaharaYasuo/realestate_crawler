@@ -111,11 +111,13 @@ _EXCLUDED_NON_PROPERTY_URL_SEGMENTS: tuple[str, ...] = (
     "/buyers/business/",
     "/kounyu/bunjou/",
 )
-_PROXYSQL_FALLBACK_MACHINE_TYPES: tuple[str, ...] = (
-    "e2-small",
-    "e2-medium",
-    "n2-standard-2",
-    "n2d-standard-2",
+from package.utils.gcp_resources import (
+    PROXYSQL_VM_FALLBACK_MACHINE_TYPES as _SHARED_PROXYSQL_VM_FALLBACK_MACHINE_TYPES,
+    retry_start_with_fallback_machine_types_gcloud,
+)
+
+_PROXYSQL_FALLBACK_MACHINE_TYPES: tuple[str, ...] = tuple(
+    mt for mt in _SHARED_PROXYSQL_VM_FALLBACK_MACHINE_TYPES if mt != "e2-micro"
 )
 
 
@@ -459,36 +461,18 @@ class LocalProdInfraContext:
             if start_res.returncode != 0:
                 err_output = f"{start_res.stderr or ''}\n{start_res.stdout or ''}"
                 if "ZONE_RESOURCE_POOL_EXHAUSTED" in err_output:
-                    logger.warning(
-                        "[LocalProdInfra] ZONE_RESOURCE_POOL_EXHAUSTED starting %s (%s); "
-                        "switching machine type to e2-small and retrying once...",
+                    ok, fallback_info = retry_start_with_fallback_machine_types_gcloud(
+                        self.gcloud_bin,
                         self.instance_name,
                         self.zone,
+                        project_id=self.project_id,
+                        run_cmd=lambda cmd, **kw: _run_headless_cmd(cmd, timeout=float(kw.get("timeout", 120.0))),
+                        log_prefix="[LocalProdInfra]",
+                        candidates=_PROXYSQL_FALLBACK_MACHINE_TYPES,
                     )
-                    set_res = _run_headless_cmd(
-                        [
-                            self.gcloud_bin,
-                            "compute",
-                            "instances",
-                            "set-machine-type",
-                            self.instance_name,
-                            f"--zone={self.zone}",
-                            f"--project={self.project_id}",
-                            "--machine-type=e2-small",
-                            "--quiet",
-                        ],
-                        timeout=60.0,
-                    )
-                    if set_res.returncode != 0:
+                    if not ok:
                         raise RuntimeError(
-                            f"Failed to set machine type to e2-small for {self.instance_name}: "
-                            f"{set_res.stderr.strip() or set_res.stdout.strip()}"
-                        )
-                    start_res = _run_headless_cmd(start_cmd, timeout=120.0)
-                    if start_res.returncode != 0:
-                        raise RuntimeError(
-                            f"Failed to start {self.instance_name} after e2-small fallback: "
-                            f"{start_res.stderr.strip() or start_res.stdout.strip()}"
+                            f"Failed to start {self.instance_name} after machine type fallback: {fallback_info}"
                         )
                 else:
                     raise RuntimeError(

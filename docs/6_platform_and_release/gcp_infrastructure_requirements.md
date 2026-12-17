@@ -128,6 +128,7 @@
 - **単一インスタンス構成 & 垂直スケールアップ対応 (Single Instance & Scale-Up Strategy)**:
   - ILB による水平分散オートスケールを廃止し、常時課金のない単一 Compute Engine インスタンスとして運用すること。
   - 接続リクエストやトラフィックが現在のインスタンスサイズで見合わなくなった場合は、インスタンスタイプ変更（`e2-micro` ➔ `e2-small` ➔ `e2-medium`）による垂直スケールアップで対処すること。
+  - VM 起動時に `ZONE_RESOURCE_POOL_EXHAUSTED` が発生した場合の段階的マシンタイプフォールバック処理は `src/crawler/package/utils/gcp_resources.py`（`PROXYSQL_VM_FALLBACK_MACHINE_TYPES` および `retry_start_with_fallback_machine_types_gcloud`）に一元集約し、`kenbiya.py`・`run_ttl_expired_recrawl.py`（`LocalProdInfraContext`）・`gcp_resources.py` の全起動経路で共通利用すること（Issue #2257）。
   - バックエンド Cloud SQL への接続数は、上限（50等）に設定し、Cloud SQL の耐用上限を安全に保護すること。
 - **起動スクリプトの APT ロック競合耐性 (Startup Script Lock-Contention Resilience)**:
   - ProxySQL インスタンスの起動スクリプトは、OS 起動直後の自動更新（unattended-upgrades 等）による DPKG/APT ロック競合で `set -euo pipefail` により即死しないよう、`apt-get` 実行前に DPKG/APT ロック解放を待機すること。
