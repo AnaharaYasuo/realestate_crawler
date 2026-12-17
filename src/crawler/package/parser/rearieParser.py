@@ -79,6 +79,7 @@ class RearieParser(ParserBase):
     BASE_API_URL = "https://phfudousan.repros.jp"
     REPROS_KEY = "32df8d8a-58fb-5d59-ab6a-6e6c09239add"
     REPROS_HEADERS = {
+        'Accept': 'application/json, text/javascript, */*; q=0.01',
         'Origin': 'https://homes.panasonic.com',
         'Referer': 'https://homes.panasonic.com/',
         'x-Requested-With': 'XMLHttpRequest',

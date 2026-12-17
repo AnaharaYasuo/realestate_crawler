@@ -2027,10 +2027,11 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
         try:
             return await self._fetch_middle_page_response(session, current_url)
         except (TimeoutError, LoadPropertyPageException) as fetch_err:
-            if current_url != start_url and all_results:
+            if current_url != start_url:
                 logger.warning(
-                    "Failed to fetch middle page %s after retries; stopping pagination gracefully: %s",
+                    "Failed to fetch middle page %s after retries; stopping pagination gracefully (collected=%d): %s",
                     current_url,
+                    len(all_results),
                     fetch_err,
                 )
                 return None

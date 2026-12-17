@@ -327,6 +327,10 @@ class ReguideInvestmentParser(InvestmentParser):
         item.annualRent = self._parseAnnualRent(response, specs)
         item.monthlyRent = self._parseMonthlyRent(response, specs)
         self._derive_annual_rent_from_yield(item)
+        if item.grossYield is None and item.annualRent is None and item.monthlyRent is None:
+            raise SkipPropertyException(
+                "RE-Guide investment property missing both yield and rent, skipping"
+            )
         item.chikunengetsu = self._parseChikunengetsu(response, specs)
         item.chikunengetsuStr = specs.get("築年月", "")
         item.kouzou = self._parseKouzou(response, specs)
