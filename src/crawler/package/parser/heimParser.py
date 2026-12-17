@@ -7,6 +7,7 @@ from package.models.heim import HeimMansion, HeimKodate, HeimTochi
 from package.parser.baseParser import (
     IncompatiblePropertyTypeException,
     KodateParserBase,
+    ListingEndedException,
     MansionParserBase,
     ParserBase,
     SkipPropertyException,
@@ -159,6 +160,8 @@ class HeimParser(ParserBase):
         outline_url = self._build_outline_url(url)
         try:
             item = await super().parsePropertyDetailPage(session, url)
+        except ListingEndedException:
+            raise
         except SkipPropertyException:
             if not outline_url:
                 raise
@@ -500,7 +503,29 @@ class HeimParser(ParserBase):
         specs = specs or self._get_specs(response)
         return specs.get("引渡時期", "") or specs.get("引渡時期/現況", "")
 
+    @staticmethod
+    def _raise_if_listing_ended(response: BeautifulSoup, page_url: str) -> None:
+        if not response:
+            return
+        meta_refresh = response.find("meta", attrs={"http-equiv": re.compile(r"^refresh$", re.IGNORECASE)})
+        if not meta_refresh:
+            return
+        content = str(meta_refresh.get("content") or "")
+        match = re.search(r"url\s*=\s*['\"]?([^'\"\s;]+)", content, re.IGNORECASE)
+        if not match:
+            return
+        target = match.group(1).strip().lower()
+        body_text = response.body.get_text(" ", strip=True) if response.body else response.get_text(" ", strip=True)
+        if not body_text and (
+            target in ("/", "/bunjou/", "/bunjou", "/index.html")
+            or target.endswith(("/bunjou/", "/bunjou"))
+        ):
+            raise ListingEndedException(
+                f"Heim listing ended (meta-refresh to {target}): {page_url}"
+            )
+
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
+        self._raise_if_listing_ended(response, getattr(item, "pageUrl", ""))
         item = super()._parsePropertyDetailPage(item, response)
         specs = self._get_specs(response)
         

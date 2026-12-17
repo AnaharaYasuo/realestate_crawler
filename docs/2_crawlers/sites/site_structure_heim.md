@@ -15,3 +15,8 @@
 ## 変更履歴（Auto-Heal バッチ修復 #2223）
 - `_heim_address_from_page_text`: 対象都道府県を `東京都` 限定から全国都道府県（北海道・東京都・京都府・大阪府・各県）へ拡張。
 - `_parsePriceStr` / `_parseTochiMensekiStr`: 分譲地トップページ等の区画テーブル行（`<td>` 内の `販売価格` / `土地面積` テキスト）からのフォールバック抽出を追加。
+
+## 掲載終了検知仕様 (#2277)
+- `tokyo816.jp` の掲載終了物件ページ（`/bunjou/property/<id>/index.html` および `/outline/`）は HTTP 200 で空ボディ（259バイト前後）かつ `<meta http-equiv="refresh" content="0;URL=/bunjou/">` による一覧ページへのリダイレクト HTML を返す。
+- `HeimParser._raise_if_listing_ended` は、`<meta http-equiv="refresh">` のリダイレクト先が一覧・トップページ（`/bunjou/` や `/` 等）かつ本文テキストが空の場合に `ListingEndedException` を送出し、`PARSER_EXTRACTION_ERROR` / `StrictExtractionFailed` による誤スキップを防止する。
+
