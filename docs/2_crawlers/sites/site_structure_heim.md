@@ -20,3 +20,7 @@
 - `tokyo816.jp` の掲載終了物件ページ（`/bunjou/property/<id>/index.html` および `/outline/`）は HTTP 200 で空ボディ（259バイト前後）かつ `<meta http-equiv="refresh" content="0;URL=/bunjou/">` による一覧ページへのリダイレクト HTML を返す。
 - `HeimParser._raise_if_listing_ended` は、`<meta http-equiv="refresh">` のリダイレクト先が一覧・トップページ（`/bunjou/` や `/` 等）かつ本文テキストが空の場合に `ListingEndedException` を送出し、`PARSER_EXTRACTION_ERROR` / `StrictExtractionFailed` による誤スキップを防止する。
 
+
+
+## 予告広告（価格・土地面積未定）ページのスキップ仕様 (2026-12-18)
+- `HeimTochiParser._parsePropertyDetailPage` において、本文に「予告広告」が含まれかつ価格または土地面積が未設定のページは `SkipPropertyException` を送出して正常スキップする。
