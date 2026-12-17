@@ -24,7 +24,8 @@
 - `.env` の設定（`EXECUTION_ENV=host` および `PYTHON_PATH`）に従い、ホスト上の Python 環境での直接実行および Docker コンテナ内実行の双方をサポートする（`AGENTS.md` 原則 1.1 準拠）。Docker コンテナ起動に無駄に固執してはならない。
 - パス指定において `/app/` などの特定の絶対パスをハードコードしてはならない。常に `__file__` から動的に相対解決すること。
 
-### 2.5. Antigravity リモート VM 運用原則（Turbo モード常時有効 ＆ 純 Python GCE/IAP 利用）
-- **Turbo モードは常時有効**: 本プロジェクトの Antigravity リモート VM 環境では **Turbo モード（外部インターネットアクセス）はすでに有効**である。起動直後の一時的な DNS 解決失敗（`Temporary failure resolving ...`）等をもって「Turbo モードが無効」と誤認して作業を停止・ユーザーに再設定を求めてはならない。数秒待機してリトライすること。
-- **`gcloud` 手動認証禁止への対応**: リモート VM では `gcloud auth activate-service-account` 等の手動 `gcloud` 認証がフックで遮断されるため、ターミナルで直接実行せず、コード内蔵の純 Python GCE/IAP バックエンド（`run_all_crawlers.py --ensure-local-prod-infra --infra-backend=python`、`run_ttl_expired_recrawl.py --ensure-local-prod-infra`、`ensure_gcp_credentials_env()`）を使用すること。
+### 2.5. クラウド実行環境における Turbo mode 有効前提とリトライ継続原則 (Turbo Mode Enabled & Retry Continuity)
+- リモート VM 環境では **Turbo mode は既に有効化されている**。
+- VM 起動直後等に `apt-get` / `pip` / DNS 解決（`Temporary failure resolving`、`5(REFUSED)` 等）が一時的に失敗しても、「Turbo mode が無効」と判断して処理を停止したり、ユーザーへ設定変更を依頼したりしてはならない。必ず 15〜30 秒待機してリトライし、疎通回復後にタスクを完遂すること。
+- また、ターミナルの `gcloud` CLI（`gcloud auth activate-service-account` 等）が pre-tool hook でブロックされた場合も処理を止めず、`GCP_SA_KEY_JSON` / `GOOGLE_APPLICATION_CREDENTIALS` 経由の Pure-Python GCE/IAP バックエンド（`run_all_crawlers.py --ensure-local-prod-infra --infra-backend=python`、`run_ttl_expired_recrawl.py --ensure-local-prod-infra`、`GceRestClient` / `PurePythonIapTunnelServer`）で続行すること。
 

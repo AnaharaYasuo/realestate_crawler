@@ -60,7 +60,7 @@ def test_start_proxysql_python_iterates_fallback_machine_types():
         call.kwargs["machine_type"]
         for call in mock_client.set_machine_type.call_args_list
     ]
-    assert tried_types == ["e2-small", "e2-medium", "n2-standard-2"]
+    assert tried_types == list(recrawl._PROXYSQL_FALLBACK_MACHINE_TYPES[:3])
     assert mock_client.start_instance.call_count == 4
 
 
