@@ -63,7 +63,9 @@ def _check_tokyu_nextjs_ended(response, page_url: str) -> None:
 
 def _check_tokyu_catalog_page_ended(response, title_text: str, page_url: str) -> None:
     if (
-        "購入・売却・賃貸 物件情報" in title_text
+        "/property-list/" in page_url
+        or "の売り出し中物件" in title_text
+        or "購入・売却・賃貸 物件情報" in title_text
         or "収益物件（建物）一覧" in title_text
         or "投資用不動産 | 収益物件" in title_text
         or (
