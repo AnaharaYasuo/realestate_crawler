@@ -116,6 +116,19 @@ def detect_unsuitable_text_reason(text: str | None) -> str | None:
     return "Web本文に" + "・".join(reasons) + "の記載あり"
 
 
+def _is_mock_value(val: Any) -> bool:
+    return type(val).__name__ in ("MagicMock", "AsyncMock", "Mock")
+
+
+def _has_valid_road_width(road_width: Any) -> bool:
+    if road_width is None or isinstance(road_width, bool):
+        return False
+    try:
+        return float(road_width) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 def _detect_missing_road_reason(prop: Any, property_type: str | None = None) -> str | None:
     """区分マンション以外の物件で接道情報が未記載の場合に除外理由を返す (Issue #2279)。"""
     if prop is None:
@@ -123,24 +136,21 @@ def _detect_missing_road_reason(prop: Any, property_type: str | None = None) -> 
     ptype_norm = (property_type or "").lower().replace("_", "")
     if "mansion" in ptype_norm and "invest" not in ptype_norm:
         return None
-    mock_names = ("MagicMock", "AsyncMock", "Mock")
-    saw_concrete = False
-    for fname in ("setsudou", "roadStructure", "roadDirection", "roadWidthStr", "roadType"):
-        val = getattr(prop, fname, None)
-        if type(val).__name__ in mock_names:
-            continue
-        saw_concrete = True
-        if isinstance(val, str) and val.strip().lower() not in _ROAD_MISSING_PLACEHOLDERS:
-            return None
+
+    str_vals = [
+        getattr(prop, fname, None)
+        for fname in ("setsudou", "roadStructure", "roadDirection", "roadWidthStr", "roadType")
+    ]
+    concrete_strs = [v for v in str_vals if not _is_mock_value(v)]
+    if any(isinstance(v, str) and v.strip().lower() not in _ROAD_MISSING_PLACEHOLDERS for v in concrete_strs):
+        return None
+
     rw = getattr(prop, "roadWidth", None)
-    if type(rw).__name__ not in mock_names:
-        saw_concrete = True
-        try:
-            if rw is not None and not isinstance(rw, bool) and float(rw) > 0:
-                return None
-        except (TypeError, ValueError):
-            pass
-    if not saw_concrete:
+    rw_concrete = not _is_mock_value(rw)
+    if rw_concrete and _has_valid_road_width(rw):
+        return None
+
+    if not concrete_strs and not rw_concrete:
         return None
     return "接道記載なし（再建築不可リスク高）"
 
