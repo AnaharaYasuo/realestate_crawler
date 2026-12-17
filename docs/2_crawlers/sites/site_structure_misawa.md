@@ -110,6 +110,6 @@
 - **非区分マンション混入ガード (Issue #1447)**: `MisawaMansionParser` において、物件種別または物件名が非マンション（`中古戸建`, `新築戸建`, `売地`, `土地`, `アパート`, `店舗`, `事務所`, `倉庫`, `工場`, `事業用`, `収益`）または一棟マンション（物件名・種別に `一棟` を含む、または専有面積が未記載・1㎡以下かつ土地面積・建物面積が記載されている物件）の場合は、`SkipPropertyException(..., permanent=True)` を送出して異常データの登録を防止する。
 
 
-## 変更履歴（Auto-Heal バッチ修復 #2224 / #2225）
-- `MisawaTochiParser._parseTochiMenseki`: 土地面積が未記載またはパース不能（`None`）の場合、`NOT NULL` 制約違反（`IntegrityError 1048`）を防ぐため `Decimal(0)` を返すよう `SumifuTochiParser` と仕様統一。
+## 変更履歴（Auto-Heal バッチ修復 #2224 / #2225 / #2238）
+- `MisawaTochiParser._parseTochiMenseki`: 土地面積が未記載またはパース不能（`None`）の場合、`NOT NULL` 制約違反（`IntegrityError 1048`）を防ぐため `Decimal(0)` を返すよう `SumifuTochiParser` と仕様統一。また、`_parseTochiMensekiStr` と同様に `_TOCHI_MENSEKI_SPEC_KEYS`（`土地面積`, `敷地面積`, `土地面積（公簿）`, `土地面積(公簿)`, `土地面積（実測）`, `面積`）のフォールバックキーを用いて数値化する（Issue #2238）。
 - `okuyuki` 算出ガード: `tochiMenseki / maguchi` が DB カラム上限（`DecimalField(max_digits=6, decimal_places=2)` = `9999.99`）を超過する場合は `None` として `DataError 1264` を防止。

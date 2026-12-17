@@ -26,6 +26,8 @@
   - `props.pageProps.isExpired === true`、またはテンプレートが一覧系（`pageProps.propertyList` が存在し `pageProps.summary` が欠損している場合）は、成約・掲載終了物件として `ListingEndedException` を送出し、`PropertyEvaluation.is_published = False`（`delisted_at = now`）として処理する。
 - **テキスト判定:**
   - タイトル、h1、本文に「掲載終了しました」「掲載を終了いたしました」「お探しの物件は見つかりませんでした」等が含まれる場合も `ListingEndedException` を送出する。
+- **カタログ・棟一覧ページ判定 (Issue #2288):**
+  - 棟の売り出し中物件一覧ページ（URLに `/property-list/` を含む、またはタイトルに `の売り出し中物件` を含むページ）が詳細パーサーへ流入した場合、個別物件詳細ではないため `_check_tokyu_catalog_page_ended` にて `ListingEndedException` を送出し、`PARSER_EXTRACTION_ERROR` を防止する。
 
 ## セレクタ (詳細ページ)
 

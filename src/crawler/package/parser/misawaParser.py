@@ -963,8 +963,7 @@ class MisawaTochiParser(MisawaParser, TochiParserBase):
         return ''
 
     def _parseTochiMenseki(self, response, specs=None):
-        target_specs = specs if specs is not None else self._get_specs(response)
-        val = converter.parse_menseki(target_specs.get(self.selectors.get('tochi_menseki_key', '土地面積'), ''))
+        val = converter.parse_menseki(self._parseTochiMensekiStr(response, specs))
         return val if val is not None else Decimal(0)
 
     def _parseChimoku(self, response, specs=None):
