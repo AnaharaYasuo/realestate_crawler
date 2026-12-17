@@ -514,14 +514,15 @@ class HeimParser(ParserBase):
         match = re.search(r"url\s*=\s*['\"]?([^'\"\s;]+)", content, re.IGNORECASE)
         if not match:
             return
-        target = match.group(1).strip().lower()
+        target_norm = match.group(1).strip().lower().rstrip("/")
         body_text = response.body.get_text(" ", strip=True) if response.body else response.get_text(" ", strip=True)
+        bunjou_suffix = "/" + "bunjou"
         if not body_text and (
-            target in ("/", "/bunjou/", "/bunjou", "/index.html")
-            or target.endswith(("/bunjou/", "/bunjou"))
+            target_norm in ("", "/index.html")
+            or target_norm.endswith(bunjou_suffix)
         ):
             raise ListingEndedException(
-                f"Heim listing ended (meta-refresh to {target}): {page_url}"
+                f"Heim listing ended (meta-refresh to {target_norm or '/'}): {page_url}"
             )
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
