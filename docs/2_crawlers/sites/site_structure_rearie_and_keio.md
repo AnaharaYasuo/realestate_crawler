@@ -64,3 +64,7 @@ Rearie は静的HTML一覧/詳細ページから、Repros (`phfudousan.repros.jp
 - **詳細URLのAPI自動解決**: `homes.panasonic.com/rearie/buy/property/(mansion|house|land)/detail.html?id=<id>` が直接渡された場合（再クロール等）、Vue.js SPA の空HTMLではなく対応する Repros JSON API（`phfudousan.repros.jp/api/v1/{detail_endpoint}/?id=<id>&key=...`）へ自動変換して取得する。
 - **物件名フォールバック**: JSON の `propName` が空文字の場合、住所と物件種別からフォールバック物件名（例: `<address> 中古マンション`）を生成する。
 - **地下階（負の階数）対応**: JSON の `kai` が負の整数文字列（例: `"-1"`）の場合も所在階 `floorType_kai` として数値抽出する。
+
+
+## Repros API リクエストヘッダー仕様 (2026-12-18)
+- `RearieParser.REPROS_HEADERS` に `Accept: application/json, text/javascript, */*; q=0.01` を明示指定し、JSON レスポンス取得の安定性を確保する。

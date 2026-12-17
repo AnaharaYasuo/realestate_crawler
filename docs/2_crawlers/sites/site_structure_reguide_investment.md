@@ -49,3 +49,7 @@
 - RE-Guide は投資用物件（区分マンション、一棟アパート、一棟マンション等）を包括的に扱うため、パーサー側の基底種別は `investment` である。
 - `PropertyTypeDetector` により詳細ページのテキストやタイトルから `apartment`（一棟アパート等）が動的検出された場合でも、同一の投資カテゴリ間（`investment` と `apartment`）は等価であるためパーサー切り替え（Switch）を行わず、`ReguideInvestmentParser` が直接パースを完遂する。
 
+
+
+## 利回り・賃料未記載物件のスキップ仕様 (2026-12-18)
+- `ReguideInvestmentParser._parsePropertyDetailPage` において、`grossYield`・`annualRent`・`monthlyRent` がすべて未記載の非収益/空室物件（1棟ホテル等）は `SkipPropertyException` を送出して正常スキップする。
