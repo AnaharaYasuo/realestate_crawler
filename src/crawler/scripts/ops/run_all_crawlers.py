@@ -1,4 +1,13 @@
 # ruff: noqa: E402, F401, UP009, F811
+"""Daily crawler orchestrator.
+
+Operational note (Antigravity Remote VM):
+- Turbo mode (outbound internet access) is enabled in this environment; do NOT
+  stop execution assuming Turbo mode is disabled on transient boot DNS errors.
+- Use ``--ensure-local-prod-infra --infra-backend=python`` with
+  ``GCP_SA_KEY_JSON`` / ``GOOGLE_APPLICATION_CREDENTIALS`` instead of manual
+  ``gcloud auth activate-service-account``.
+"""
 import os
 import sys
 import time
@@ -50,6 +59,7 @@ from package.models.crawler_task_execution import CrawlerTaskExecution
 from package.utils.failure_reporter import FailureReporter, generate_auto_heal_trigger_message
 from package.utils.db_timeouts import bound_mysql_timeouts
 from package.utils.crawler_watchdog import (
+    adjust_watchdog_for_clock_jump,
     check_job_hung,
     kill_hung_job_process,
     cleanup_crawler_progress,
@@ -703,6 +713,15 @@ def main():
                     stop_if_idle_on_exit=not getattr(args, "no_stop_proxysql_on_exit", False),
                 )
             )
+            prev_parent_tunnel_env = os.environ.get("CRAWLER_PARENT_MANAGES_PROXYSQL_TUNNEL")
+            os.environ["CRAWLER_PARENT_MANAGES_PROXYSQL_TUNNEL"] = "1"
+            infra_stack.callback(
+                lambda old=prev_parent_tunnel_env: (
+                    os.environ.__setitem__("CRAWLER_PARENT_MANAGES_PROXYSQL_TUNNEL", old)
+                    if old is not None
+                    else os.environ.pop("CRAWLER_PARENT_MANAGES_PROXYSQL_TUNNEL", None)
+                )
+            )
         _run_main_body(args, infra_context=infra_context)
 
 
@@ -856,6 +875,7 @@ def _run_main_body(args, infra_context=None):
             })
             active_processes.pop(idx, None)
 
+    prev_loop_now: float | None = None
     while job_queue or active_processes:
         if is_stop_time_reached(stop_deadline):
             logger.warning(
@@ -872,6 +892,8 @@ def _run_main_body(args, infra_context=None):
             abort_on_db_liveness_loss(db_monitor, task_exec_record)
 
         now = time.time()
+        adjust_watchdog_for_clock_jump(active_processes, prev_loop_now, now)
+        prev_loop_now = now
         
         # 1. 終了プロセスの回収およびタイムアウトのキル
         active_indices = tuple(active_processes.keys())

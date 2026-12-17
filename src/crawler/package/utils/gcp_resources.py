@@ -3,6 +3,7 @@
 import logging
 import os
 import socket
+import subprocess
 import time
 from collections.abc import Callable
 from typing import Any
@@ -506,11 +507,111 @@ def get_instance_status(
 
 ZONE_EXHAUSTED_ERROR_TOKEN = "ZONE_RESOURCE_POOL_EXHAUSTED"
 PROXYSQL_FALLBACK_MACHINE_TYPE = "e2-small"
+PROXYSQL_VM_FALLBACK_MACHINE_TYPES: tuple[str, ...] = (
+    "e2-micro",
+    "e2-small",
+    "g1-small",
+    "e2-medium",
+    "t2d-standard-1",
+    "e2-highcpu-2",
+    "n1-standard-1",
+    "n2d-highcpu-2",
+    "n2-highcpu-2",
+    "n2-standard-2",
+    "n2d-standard-2",
+)
 
 
 def _is_zone_resource_pool_exhausted(error_text: str) -> bool:
     """Return True if the error message indicates GCE zone resource pool exhaustion."""
     return ZONE_EXHAUSTED_ERROR_TOKEN in (error_text or "")
+
+
+def retry_start_with_fallback_machine_types_gcloud(
+    gcloud_bin: str,
+    vm_name: str,
+    vm_zone: str,
+    *,
+    project_id: str | None = None,
+    current_machine_type: str = "",
+    run_cmd: Callable[..., Any] | None = None,
+    log_prefix: str = "[GCP_VM_FALLBACK]",
+    candidates: tuple[str, ...] = PROXYSQL_VM_FALLBACK_MACHINE_TYPES,
+) -> tuple[bool, str]:
+    """Retry starting a GCE VM via gcloud by stepping through progressively larger machine types.
+
+    Returns ``(True, chosen_machine_type)`` on success, or ``(False, last_error_message)`` on failure.
+    """
+    runner = run_cmd or subprocess.run
+    filtered_candidates = [mt for mt in candidates if mt != current_machine_type]
+    last_err = ""
+    project_args = [f"--project={project_id}"] if project_id else []
+
+    for machine_type in filtered_candidates:
+        logger.warning(
+            f"{log_prefix} {ZONE_EXHAUSTED_ERROR_TOKEN} starting {vm_name} ({vm_zone}); "
+            f"switching machine type to {machine_type} and retrying..."
+        )
+        set_cmd = [
+            gcloud_bin,
+            "compute",
+            "instances",
+            "set-machine-type",
+            vm_name,
+            f"--zone={vm_zone}",
+            *project_args,
+            f"--machine-type={machine_type}",
+            "--quiet",
+        ]
+        set_res = runner(
+            set_cmd,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if getattr(set_res, "returncode", 0) != 0:
+            last_err = (getattr(set_res, "stderr", "") or getattr(set_res, "stdout", "") or "").strip()
+            logger.warning(
+                f"{log_prefix} Failed to set machine type to {machine_type} for {vm_name}: {last_err}"
+            )
+            continue
+
+        start_cmd = [
+            gcloud_bin,
+            "compute",
+            "instances",
+            "start",
+            vm_name,
+            f"--zone={vm_zone}",
+            *project_args,
+            "--quiet",
+        ]
+        retry_res = runner(
+            start_cmd,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        if getattr(retry_res, "returncode", 0) == 0:
+            logger.info(
+                f"{log_prefix} Started {vm_name} with fallback machine type {machine_type}."
+            )
+            return True, machine_type
+
+        err_output = f"{getattr(retry_res, 'stderr', '') or ''}\n{getattr(retry_res, 'stdout', '') or ''}"
+        last_err = err_output.strip()
+        logger.warning(
+            f"{log_prefix} Failed to start {vm_name} with {machine_type}: {last_err}"
+        )
+        if not _is_zone_resource_pool_exhausted(err_output):
+            return False, last_err
+
+    logger.error(
+        f"{log_prefix} Exhausted all fallback machine types for {vm_name} in {vm_zone}."
+    )
+    return False, last_err or f"Exhausted all fallback machine types for {vm_name} in {vm_zone}"
 
 
 def _set_instance_machine_type(
@@ -588,34 +689,41 @@ def _handle_zone_exhausted_start_fallback(
     allow_fallback: bool,
     source_label: str,
 ) -> bool:
-    """Switch machine type to e2-small and retry start once when zone is exhausted."""
+    """Step through fallback machine types and retry start when zone is exhausted."""
     if not allow_fallback:
         logger.error(
-            f"Zone resource pool also exhausted for fallback machine type '{PROXYSQL_FALLBACK_MACHINE_TYPE}'; aborting."
+            f"Zone resource pool also exhausted for fallback machine type on '{instance_name}'; aborting."
         )
         return False
-    logger.warning(
-        f"ZONE_RESOURCE_POOL_EXHAUSTED on '{instance_name}' ({source_label}); "
-        f"switching to '{PROXYSQL_FALLBACK_MACHINE_TYPE}' and retrying once..."
+    fallback_types = tuple(mt for mt in PROXYSQL_VM_FALLBACK_MACHINE_TYPES if mt != "e2-micro")
+    for machine_type in fallback_types:
+        logger.warning(
+            f"ZONE_RESOURCE_POOL_EXHAUSTED on '{instance_name}' ({source_label}); "
+            f"switching to '{machine_type}' and retrying..."
+        )
+        if not _set_instance_machine_type(
+            project,
+            zone,
+            instance_name,
+            machine_type,
+            compute_module,
+            token_fn,
+        ):
+            continue
+        if _execute_instance_action(
+            action,
+            project,
+            zone,
+            instance_name,
+            compute_module,
+            token_fn,
+            _allow_machine_type_fallback=False,
+        ):
+            return True
+    logger.error(
+        f"Exhausted all fallback machine types for '{instance_name}' in '{zone}'."
     )
-    if not _set_instance_machine_type(
-        project,
-        zone,
-        instance_name,
-        PROXYSQL_FALLBACK_MACHINE_TYPE,
-        compute_module,
-        token_fn,
-    ):
-        return False
-    return _execute_instance_action(
-        action,
-        project,
-        zone,
-        instance_name,
-        compute_module,
-        token_fn,
-        _allow_machine_type_fallback=False,
-    )
+    return False
 
 
 def _execute_instance_action_via_compute_v1(
