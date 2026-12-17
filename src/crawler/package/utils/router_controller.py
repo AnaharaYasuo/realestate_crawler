@@ -75,7 +75,9 @@ def reconnect_router_pppoe(
     try:
         logger.info("Connecting to GL-MT3000 LuCI at %s:8080 to reconnect %s...", host, interface)
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            from package.utils.playwright_utils import build_chromium_launch_kwargs
+
+            browser = p.chromium.launch(**build_chromium_launch_kwargs(p.chromium, headless=True))
             page = browser.new_page()
 
             # 1. Login to LuCI (LuCI runs on local LAN router over HTTP port 8080)
@@ -207,7 +209,9 @@ def disconnect_router_pppoe(
     try:
         logger.info("Connecting to GL-MT3000 LuCI at %s:8080 to disconnect %s...", host, interface)
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            from package.utils.playwright_utils import build_chromium_launch_kwargs
+
+            browser = p.chromium.launch(**build_chromium_launch_kwargs(p.chromium, headless=True))
             page = browser.new_page()
             scheme = "http"  # nosonar: S5332 LAN-only router web interface
             page.goto(f"{scheme}://{host}:8080/cgi-bin/luci/", timeout=DEFAULT_LUCI_GOTO_TIMEOUT_MS)

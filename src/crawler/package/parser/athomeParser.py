@@ -345,10 +345,15 @@ class AthomeParser(ParserBase):
                 entry["browser"] = None
                 entry["pw"] = None
 
+            from package.utils.playwright_utils import build_chromium_launch_kwargs
+
             pw = await async_playwright().start()
             browser = await pw.chromium.launch(
-                headless=True,
-                args=_ATHOME_PLAYWRIGHT_ARGS,
+                **build_chromium_launch_kwargs(
+                    pw.chromium,
+                    headless=True,
+                    args=_ATHOME_PLAYWRIGHT_ARGS,
+                )
             )
             entry["pw"] = pw
             entry["browser"] = browser

@@ -104,3 +104,22 @@ Antigravity Remote VM 等のサンドボックス環境では、環境側ガー�
   - `run_all_crawlers.py` で `infra_context` が有効な間、`os.environ["CRAWLER_PARENT_MANAGES_PROXYSQL_TUNNEL"] = "1"` を設定して子プロセスへ伝播する（終了時に復元）。
   - `package/api/kenbiya.py` の `_ensure_proxysql_tunnel_ready()` は、本環境変数が有効（`1`/`true`/`yes`）な場合、`gcloud` CLI を一切起動せず、親管理トンネルの復旧を短時間リトライ（既定 3 回 × 2 秒間隔の `SELECT 1`）で確認して即座に制御を返す。
 
+---
+
+## 追記 (2026-12-17 / Issue #2274): Playwright Chromium バイナリ自動フォールバック（`smtrc` / `mizuho` Exit Code 1 根治）
+
+### 1. 背景
+クラウド / リモート VM 環境で `pip install -r src/crawler/requirements.txt` を実行すると、導入された `playwright` パッケージが期待する Chromium リビジョン（例: `chromium-1259` / `chromium_headless_shell-1259`）と、環境側 `PLAYWRIGHT_BROWSERS_PATH` にプリインストール済みのリビジョン（例: `chromium-1255`）が不一致となり、`smtrc`（4 種別）および `mizuho`（4 種別）等の Playwright 起動が `BrowserType.launch: Executable doesn't exist`（Exit Code 1）でクラッシュする事象が発生した。
+
+### 2. 仕様
+- **共通ユーティリティ (`src/crawler/package/utils/playwright_utils.py`)**:
+  - `resolve_chromium_executable_path(browser_type=None, headless=True) -> str | None`:
+    1. 環境変数 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` が指定され実在する場合はそれを返す。
+    2. `browser_type.executable_path` が実在し、かつ `headless=True` 時に対応する `chromium_headless_shell` も存在するか非ヘッドレスであれば `None`（Playwright 標準動作）を返す。
+    3. 既定バイナリが不在の場合、`PLAYWRIGHT_BROWSERS_PATH`（および `~/.cache/ms-playwright`）配下の既存 `chromium-*` バイナリ（最新リビジョン優先）➔ システム導入済み `google-chrome` / `google-chrome-stable` / `chromium` / `chromium-browser` の順で実在する実行ファイルを返す。
+  - `build_chromium_launch_kwargs(browser_type=None, **kwargs) -> dict[str, Any]`:
+    - `executable_path` 未指定（または指定先が不在）の場合に `resolve_chromium_executable_path()` の結果を自動補完する。
+- **全 Playwright 起動箇所への統一適用**:
+  - `smtrcParser.py`、`mizuho_bypass.py`、`reguideParser.py`、`athomeParser.py`、`kenbiyaParser.py`、`router_controller.py`、`crawl_smoke_engine.py` の全 `chromium.launch(...)` で `build_chromium_launch_kwargs()` を使用する。
+
+

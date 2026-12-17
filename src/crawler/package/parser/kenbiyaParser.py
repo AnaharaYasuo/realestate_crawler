@@ -687,8 +687,10 @@ class KenbiyaParserBase(ParserBase):
             launch_kwargs["proxy"] = pw_proxy
             logging.info("Kenbiya Playwright launched with residential proxy")
 
+        from package.utils.playwright_utils import build_chromium_launch_kwargs
+
         async with async_playwright() as p:
-            browser = await p.chromium.launch(**launch_kwargs)
+            browser = await p.chromium.launch(**build_chromium_launch_kwargs(p.chromium, **launch_kwargs))
             try:
                 context = await browser.new_context(
                     user_agent=self._get_next_user_agent(),
