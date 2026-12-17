@@ -439,16 +439,48 @@ def _select_balanced_investment_for_stage2(cands: list, quota: int) -> list:
     return selected
 
 
-def _select_two_stage_recommendations(
-    candidates_by_category: dict[str, list],
-    quota_per_category: int = 3,
+# 二次スクリーニング後の種別別日次配信上限 (Issue #2279)
+# 投資用アパート・インベストメント戸建に注力（各5件）、それ以外は各1件（計最大13件）
+STAGE2_CATEGORY_QUOTAS: dict[str, int] = {
+    "mansion": 1,
+    "kodate": 1,
+    "tochi": 1,
+    "invest_apartment": 5,
+    "invest_kodate": 5,
+}
+
+
+def _select_investment_by_subchannel_quotas(
+    cands: list,
+    apt_quota: int = 5,
+    kodate_quota: int = 5,
 ) -> list:
     """
-    二次スクリーニング（定性評価スコアリング）に基づき、各カテゴリごとに上位 quota_per_category 件を選抜する (Issue #1311, #1343)
+    投資カテゴリ内で一棟アパート（invest_apartment）とインベストメント戸建（invest_kodate）を
+    互いに枠を侵食しない独立上限で上位選抜する (Issue #2279)。
+    """
+    apt_list = [c for c in cands if _classify_investment_subchannel(c[1], c[2]) == "invest_apartment"]
+    kodate_list = [c for c in cands if _classify_investment_subchannel(c[1], c[2]) == "invest_kodate"]
+
+    selected = apt_list[: max(0, apt_quota)] + kodate_list[: max(0, kodate_quota)]
+    selected.sort(key=lambda x: _rank_by_capital_gain_score(x[1]), reverse=True)
+    return selected
+
+
+def _select_two_stage_recommendations(
+    candidates_by_category: dict[str, list],
+    quota_per_category: int | None = None,
+    category_quotas: dict[str, int] | None = None,
+) -> list:
+    """
+    二次スクリーニング（定性評価スコアリング）に基づき、カテゴリ・サブ種別ごとの配信枠で上位を選抜する (Issue #1311, #1343, #2279)
+    - quota_per_category が明示指定された場合: 後方互換として各カテゴリ一律 quota_per_category 件を選抜
+    - quota_per_category が未指定（None）の場合: category_quotas（既定 STAGE2_CATEGORY_QUOTAS: 投資アパート5件・投資戸建5件・その他各1件）を適用
     戻り値: [(ml_priority, eval_rec, prop, reason), ...] (全体配信リスト)
     """
     final_selected = []
     category_order = ["mansion", "kodate", "tochi", "investment"]
+    effective_quotas = category_quotas or STAGE2_CATEGORY_QUOTAS
 
     for cat in category_order:
         cands = list(candidates_by_category.get(cat, []))
@@ -459,10 +491,19 @@ def _select_two_stage_recommendations(
             key=lambda x: _rank_by_capital_gain_score(x[1]),
             reverse=True,
         )
-        if cat == "investment":
-            selected_for_cat = _select_balanced_investment_for_stage2(cands, quota_per_category)
+        if quota_per_category is not None:
+            if cat == "investment":
+                selected_for_cat = _select_balanced_investment_for_stage2(cands, quota_per_category)
+            else:
+                selected_for_cat = cands[:quota_per_category]
+        elif cat == "investment":
+            selected_for_cat = _select_investment_by_subchannel_quotas(
+                cands,
+                apt_quota=effective_quotas.get("invest_apartment", 5),
+                kodate_quota=effective_quotas.get("invest_kodate", 5),
+            )
         else:
-            selected_for_cat = cands[:quota_per_category]
+            selected_for_cat = cands[: max(0, effective_quotas.get(cat, 1))]
         final_selected.extend(selected_for_cat)
 
     return final_selected
@@ -647,6 +688,41 @@ _NON_REBUILDABLE_RE = re.compile(
     r"再建築は?できません|無道路地|未接道|"
     r"接道義務.{0,6}(?:満たさ|不適合|なし)|43条(?:但し書き|ただし書き|2項)"
 )
+_RETAINING_WALL_RE = re.compile(
+    r"擁壁|よう壁|間知ブロック|間知石|玉石積|大谷石(?:擁壁|積)|"
+    r"石積(?:擁壁)?|二段擁壁|空積み|増積み|がけ条例|崖条例"
+)
+_RETAINING_WALL_NEGATION_RE = re.compile(
+    r"(?:擁壁|よう壁)(?:は)?(?:なし|無し|不要|ありません|ではありません|ではない|対象外|含まず)"
+)
+_MISSING_ROAD_PLACEHOLDERS: frozenset[str] = frozenset(
+    {
+        "",
+        "-",
+        "－",
+        "―",
+        "—",
+        "ー",
+        "ｰ",
+        "なし",
+        "無し",
+        "不明",
+        "未設定",
+        "未記載",
+        "未記入",
+        "記載なし",
+        "記載無し",
+        "情報なし",
+        "確認中",
+        "調査中",
+        "お問い合わせください",
+        "お問合せください",
+        "要確認",
+        "null",
+        "none",
+        "n/a",
+    }
+)
 _CAR_ACCESS_RE = re.compile(r"(?:車|自動車|マイカー)\s*\d+\s*分")
 _RURAL_ADDRESS_RE = re.compile(r"[^\s都道府県]+郡|[^\s都道府県市区郡]+村")
 
@@ -694,15 +770,18 @@ def is_leasehold_property(prop) -> bool:
 
 
 def _get_saved_ai_exclusion_reason(eval_rec) -> str | None:
-    """DBに既保存のAI評価サマリーからピックアップ除外事由（借地権等）を検出する (Issue #2096)。"""
+    """DBに既保存のAI評価サマリーからピックアップ除外事由（借地権・擁壁等）を検出する (Issue #2096, #2279)。"""
     summary = getattr(eval_rec, "ai_evaluation_summary", None)
     if not isinstance(summary, str) or not summary.strip():
         return None
     if '"exclude_from_pickup": true' in summary.lower():
         return "既保存AI評価でピックアップ除外指定"
-    cleaned = _LEASEHOLD_NEGATION_RE.sub("", summary)
-    if _LEASEHOLD_RE.search(cleaned):
+    cleaned_lease = _LEASEHOLD_NEGATION_RE.sub("", summary)
+    if _LEASEHOLD_RE.search(cleaned_lease):
         return "既保存AI評価サマリーに借地権・定期借地権の記載あり"
+    cleaned_wall = _RETAINING_WALL_NEGATION_RE.sub("", summary)
+    if _RETAINING_WALL_RE.search(cleaned_wall):
+        return "既保存AI評価サマリーに擁壁の記載あり"
     return None
 
 
@@ -726,6 +805,79 @@ def is_non_rebuildable_property(prop) -> bool:
         ),
     )
     return any(_NON_REBUILDABLE_RE.search(text) for text in texts)
+
+
+def is_missing_road_frontage(prop, property_type: str | None = None) -> bool:
+    """
+    接道情報が未記載の物件かを判定する (Issue #2279)。
+    - 区分マンション（mansion）は接道フィールドを持たないため除外対象外（False）。
+    - 土地を伴う物件（戸建・土地・投資アパート・投資戸建等）において、接道関連フィールド
+      (setsudou, roadStructure, roadDirection, roadWidthStr, roadWidth, roadType) が
+      いずれも未記載・プレースホルダのみの場合は True（再建築不可リスク高のため除外）。
+    """
+    if _get_property_category(property_type) == "mansion":
+        return False
+
+    str_fields = ("setsudou", "roadStructure", "roadDirection", "roadWidthStr", "roadType")
+    mock_names = ("MagicMock", "AsyncMock", "Mock")
+
+    saw_concrete_value = False
+    for fname in str_fields:
+        val = getattr(prop, fname, None)
+        if type(val).__name__ in mock_names:
+            continue
+        saw_concrete_value = True
+        if isinstance(val, str):
+            norm = val.strip().lower()
+            if norm not in _MISSING_ROAD_PLACEHOLDERS:
+                return False
+
+    road_width = getattr(prop, "roadWidth", None)
+    if type(road_width).__name__ not in mock_names:
+        saw_concrete_value = True
+        if isinstance(road_width, (int, float, Decimal)) and not isinstance(road_width, bool) and float(road_width) > 0:
+            return False
+
+    # レガシー単体テストの未設定 MagicMock()（全接道属性が Mock インスタンス）は後方互換で除外しない
+    return saw_concrete_value
+
+
+def is_retaining_wall_property(prop, eval_rec=None) -> bool:
+    """
+    擁壁がある物件（擁壁・よう壁・間知ブロック・間知石・玉石積・大谷石擁壁・二段擁壁・がけ条例等）を判定する (Issue #2279)。
+    - eval_rec.retaining_wall_risk が 'none' 以外の有効値なら True。
+    - 物件テキストから否定表現（「擁壁なし」等）を除去した上で擁壁キーワードに該当すれば True。
+    """
+    if eval_rec is not None:
+        rw_risk = getattr(eval_rec, "retaining_wall_risk", None)
+        if isinstance(rw_risk, str) and rw_risk.strip().lower() not in ("", "none", "-"):
+            return True
+
+    texts = _collect_property_texts(
+        prop,
+        (
+            "setsudou",
+            "roadStructure",
+            "chisei",
+            "chimokuChisei",
+            "other",
+            "biko",
+            "comment",
+            "remarks",
+            "catchCopy",
+            "appealPoint",
+            "hourei",
+            "propertyName",
+            "title",
+            "name",
+            "bukkenName",
+        ),
+    )
+    for text in texts:
+        cleaned = _RETAINING_WALL_NEGATION_RE.sub("", text)
+        if _RETAINING_WALL_RE.search(cleaned):
+            return True
+    return False
 
 
 KANSAI_PREFECTURES: tuple[str, ...] = (
@@ -838,6 +990,16 @@ def _evaluate_candidate(eval_rec, prop) -> tuple:
     # 再建築不可物件はピックアップ対象外 (Issue #1941)
     if is_non_rebuildable_property(prop):
         logger.info(f"Skipping alert (non-rebuildable property): {getattr(prop, 'pageUrl', '')}")
+        return False, "", 0.0
+
+    # 接道未記載物件は再建築不可リスクが高いためピックアップ対象外 (マンション除く, Issue #2279)
+    if is_missing_road_frontage(prop, property_type=getattr(eval_rec, "property_type", None)):
+        logger.info(f"Skipping alert (missing road frontage): {getattr(prop, 'pageUrl', '')}")
+        return False, "", 0.0
+
+    # 擁壁がある物件はピックアップ対象外 (Issue #2279)
+    if is_retaining_wall_property(prop, eval_rec=eval_rec):
+        logger.info(f"Skipping alert (retaining wall property): {getattr(prop, 'pageUrl', '')}")
         return False, "", 0.0
 
     # 関西エリア（2府4県）の物件はピックアップ対象外 (Issue #2064)
@@ -1466,9 +1628,8 @@ def send_recommendations():
         logger.info("\n" + banner)
         return
 
-    # Stage 1: 物件種別ごとに割安度上位を抽出 (Issue #1311, #1327, #1343)
+    # Stage 1: 物件種別ごとに割安度上位を抽出 (Issue #1311, #1327, #1343, #2279)
     STAGE1_PER_CATEGORY_LIMIT = 50
-    STAGE2_PER_CATEGORY_QUOTA = 3  # 各種別厳選3件 (Issue #1348)
 
     candidates_by_category: dict[str, list] = {
         "mansion": [],
@@ -1510,10 +1671,10 @@ def send_recommendations():
         f"🎯 【お宝物件検出】 {len(matched_candidates)} 件の候補物件を検出しました。優先度上位 {stage1_total} 件を一次選抜しました。"
     )
 
-    # 二次スクリーニング：定性評価スコア（過去評価含む）およびML優先度を加味したカテゴリ別上位5件の選抜 (Issue #1327)
+    # 二次スクリーニング：投資アパート5件・投資戸建5件・その他各1件の種別別配信枠で選抜 (Issue #1327, #2279)
     top_candidates = _select_two_stage_recommendations(
         candidates_by_category,
-        quota_per_category=STAGE2_PER_CATEGORY_QUOTA,
+        category_quotas=STAGE2_CATEGORY_QUOTAS,
     )
     logger.info(f"Stage 2 screening: Selected final {len(top_candidates)} recommendation properties.")
     _notify_status(

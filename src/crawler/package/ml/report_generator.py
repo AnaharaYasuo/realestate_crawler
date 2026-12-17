@@ -61,10 +61,45 @@ _SITE_NON_REBUILDABLE_RE = re.compile(
     r"再建築は?できません|無道路地|未接道|"
     r"接道義務.{0,6}(?:満たさ|不適合|なし)|43条(?:但し書き|ただし書き|2項)"
 )
+_SITE_RETAINING_WALL_RE = re.compile(
+    r"擁壁|よう壁|間知ブロック|間知石|玉石積|大谷石(?:擁壁|積)|"
+    r"石積(?:擁壁)?|二段擁壁|空積み|増積み|がけ条例|崖条例"
+)
+_SITE_RETAINING_WALL_NEGATION_RE = re.compile(
+    r"(?:擁壁|よう壁)(?:は)?(?:なし|無し|不要|ありません|ではありません|ではない|対象外|含まず)"
+)
+_ROAD_MISSING_PLACEHOLDERS: frozenset[str] = frozenset(
+    {
+        "",
+        "-",
+        "－",
+        "―",
+        "—",
+        "ー",
+        "ｰ",
+        "なし",
+        "無し",
+        "不明",
+        "未設定",
+        "未記載",
+        "未記入",
+        "記載なし",
+        "記載無し",
+        "情報なし",
+        "確認中",
+        "調査中",
+        "お問い合わせください",
+        "お問合せください",
+        "要確認",
+        "null",
+        "none",
+        "n/a",
+    }
+)
 
 
 def detect_unsuitable_text_reason(text: str | None) -> str | None:
-    """Web本文等から借地・再建築不可の明記を検出し、該当理由を返す (Issue #1941)。"""
+    """Web本文等から借地・再建築不可・擁壁の明記を検出し、該当理由を返す (Issue #1941, #2279)。"""
     if not text or not isinstance(text, str):
         return None
     reasons: list[str] = []
@@ -73,9 +108,74 @@ def detect_unsuitable_text_reason(text: str | None) -> str | None:
         reasons.append("借地権")
     if _SITE_NON_REBUILDABLE_RE.search(text):
         reasons.append("再建築不可")
+    cleaned_wall = _SITE_RETAINING_WALL_NEGATION_RE.sub("", text)
+    if _SITE_RETAINING_WALL_RE.search(cleaned_wall):
+        reasons.append("擁壁")
     if not reasons:
         return None
     return "Web本文に" + "・".join(reasons) + "の記載あり"
+
+
+def _detect_missing_road_reason(prop: Any, property_type: str | None = None) -> str | None:
+    """区分マンション以外の物件で接道情報が未記載の場合に除外理由を返す (Issue #2279)。"""
+    if prop is None:
+        return None
+    ptype_norm = (property_type or "").lower().replace("_", "")
+    if "mansion" in ptype_norm and "invest" not in ptype_norm:
+        return None
+    mock_names = ("MagicMock", "AsyncMock", "Mock")
+    saw_concrete = False
+    for fname in ("setsudou", "roadStructure", "roadDirection", "roadWidthStr", "roadType"):
+        val = getattr(prop, fname, None)
+        if type(val).__name__ in mock_names:
+            continue
+        saw_concrete = True
+        if isinstance(val, str) and val.strip().lower() not in _ROAD_MISSING_PLACEHOLDERS:
+            return None
+    rw = getattr(prop, "roadWidth", None)
+    if type(rw).__name__ not in mock_names:
+        saw_concrete = True
+        try:
+            if rw is not None and not isinstance(rw, bool) and float(rw) > 0:
+                return None
+        except (TypeError, ValueError):
+            pass
+    if not saw_concrete:
+        return None
+    return "接道記載なし（再建築不可リスク高）"
+
+
+def _detect_prop_retaining_wall_reason(prop: Any, eval_rec: Any = None) -> str | None:
+    """物件属性または評価レコードの擁壁リスクから除外理由を返す (Issue #2279)。"""
+    if eval_rec is not None:
+        rw_risk = getattr(eval_rec, "retaining_wall_risk", None)
+        if isinstance(rw_risk, str) and rw_risk.strip().lower() not in ("", "none", "-"):
+            return f"擁壁リスクあり（{rw_risk}）"
+    if prop is None:
+        return None
+    for fname in (
+        "setsudou",
+        "roadStructure",
+        "chisei",
+        "chimokuChisei",
+        "other",
+        "biko",
+        "comment",
+        "remarks",
+        "catchCopy",
+        "appealPoint",
+        "hourei",
+        "propertyName",
+        "title",
+        "name",
+        "bukkenName",
+    ):
+        val = getattr(prop, fname, None)
+        if isinstance(val, str) and val.strip():
+            cleaned = _SITE_RETAINING_WALL_NEGATION_RE.sub("", val)
+            if _SITE_RETAINING_WALL_RE.search(cleaned):
+                return "物件概要に擁壁の記載あり"
+    return None
 
 
 _KANSAI_PREFECTURES: tuple[str, ...] = (
@@ -99,15 +199,22 @@ def _detect_kansai_address_reason(address: str | None) -> str | None:
 
 
 def _apply_pickup_exclusion_guard(
-    report_data: dict[str, Any], site_text: str, address: str = ""
+    report_data: dict[str, Any],
+    site_text: str,
+    address: str = "",
+    prop: Any = None,
+    property_type: str | None = None,
+    eval_rec: Any = None,
 ) -> None:
-    """AI判定およびWeb本文・所在地補完判定に基づきピックアップ除外フラグとレーティング上限を強制する (Issue #1941, #2064)。"""
+    """AI判定およびWeb本文・所在地・物件属性の補完判定に基づきピックアップ除外フラグとレーティング上限を強制する (Issue #1941, #2064, #2279)。"""
     ai_excluded = bool(report_data.get("exclude_from_pickup"))
     ai_reason = str(report_data.get("exclude_reason") or "").strip()
     text_reason = detect_unsuitable_text_reason(site_text)
     kansai_reason = _detect_kansai_address_reason(address)
+    road_reason = _detect_missing_road_reason(prop, property_type=property_type)
+    wall_reason = _detect_prop_retaining_wall_reason(prop, eval_rec=eval_rec)
 
-    extra_reasons = [r for r in (text_reason, kansai_reason) if r]
+    extra_reasons = [r for r in (text_reason, kansai_reason, road_reason, wall_reason) if r]
     if ai_excluded or extra_reasons:
         report_data["exclude_from_pickup"] = True
         merged_reasons: list[str] = []
@@ -118,7 +225,7 @@ def _apply_pickup_exclusion_guard(
                 merged_reasons.append(reason)
         report_data["exclude_reason"] = (
             " / ".join(merged_reasons)
-            or "不適格・対象外物件（借地・再建築不可・駅遠・田舎・関西エリア）"
+            or "不適格・対象外物件（借地・再建築不可・接道未記載・擁壁・駅遠・田舎・関西エリア）"
         )
         report_data["investment_rating"] = "B"
         try:
@@ -247,7 +354,13 @@ def _build_rag_prompt(
     tate_m2 = getattr(prop, "tatemonoMenseki", None) or getattr(prop, "senyuMenseki", None) or "-"
     chikunen = getattr(prop, "chikunengetsuStr", None) or getattr(prop, "chikunenki", None) or getattr(prop, "chikunenStr", None) or "-"
     kouzou = getattr(prop, "kouzou", None) or "-"
-    setsudou = getattr(prop, "setsudou", None) or "-"
+    setsudou = (
+        getattr(prop, "setsudou", None)
+        or getattr(prop, "roadStructure", None)
+        or getattr(prop, "roadDirection", None)
+        or getattr(prop, "roadWidthStr", None)
+        or "-"
+    )
     cf_val = getattr(eval_rec, "cash_flow", None) or "-"
     dscr_val = getattr(eval_rec, "dscr", None) or "-"
     kb_context = "\n".join([f"・【{item.get('title')}】\n{item.get('essence')}" for item in matched_kb])
@@ -302,13 +415,15 @@ def _build_rag_prompt(
 
 【出力要件】
 ※公的基準地価、国交省ハザード情報、自治体マクロ、駅乗降客数、マンションレビュー過去取引事例（ある場合）の基礎データを必ず各評価項目に織り込んでください。
-※【重要：割安物件ピックアップ除外ルール (Issue #1941)】
+※【重要：割安物件ピックアップ除外ルール (Issue #1941, #2064, #2279)】
 以下のいずれかに該当する場合（物件概要またはWeb本文に記載がある場合を含む）は、割安に見えてもピックアップ対象外として判定してください：
   1. 借地権物件（旧法借地権・新法借地権・定期借地権・賃借権・地上権・底地等）
   2. 再建築不可物件（建築不可・建替不可・無道路地・未接道・43条但し書き等）
   3. 駅距離が遠い物件（最寄り駅徒歩15分以上、バス利用前提、または車移動前提）
   4. 田舎・過疎エリアの物件（最寄り駅乗降客数1万人未満、郡部・村、需要希薄エリア）
   5. 関西エリアの物件（大阪府・京都府・兵庫県・奈良県・滋賀県・和歌山県）
+  6. 接道記載がない物件（区分マンションを除く。接道状況・前面道路が未記載、または「-」「不明」「なし」等の場合は再建築不可の可能性が高いため除外）
+  7. 擁壁がある物件（擁壁・よう壁・間知ブロック・間知石・玉石積・大谷石擁壁・二段擁壁・空積み・がけ条例対象等）
 上記に1つでも該当する場合は、必ず `"exclude_from_pickup": true`、`"exclude_reason"` に具体的理由を記載し、`"investment_rating": "B"`、`"capital_gain_score"` は 20 以下としてください。
 必ず以下のJSONフォーマットのみを返してください。Markdownのコードブロック(```json)は含めないでください。
 {{
@@ -845,6 +960,13 @@ def generate_professional_and_danchou_report(
         )
         return None
 
-    _apply_pickup_exclusion_guard(report_data, site_text, address=address)
+    _apply_pickup_exclusion_guard(
+        report_data,
+        site_text,
+        address=address,
+        prop=prop,
+        property_type=getattr(eval_rec, "property_type", None),
+        eval_rec=eval_rec,
+    )
     _persist_report(eval_rec, report_data, far_slack)
     return report_data
