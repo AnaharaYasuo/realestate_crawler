@@ -22,5 +22,6 @@
 * 先行: #339 / PR #344
 * GitHub Issue #2175: `poetry update --lock` による Python 依存パッケージ最新化、`curl-cffi` の `pyproject.toml` 統合、`requirements.txt` 同期、`Dockerfile` の旧 `django==5.2.19` ピン留め削除、および npm パッケージ（`@slack/bolt`, `@slack/web-api`）最新化
 * GitHub Issue #2182: 本番 Cloud SQL が MySQL 8.4.13 LTS で稼働していることを確認したため、`django` の `<6.0` 上限を解除し Python 3.14 本番環境で Django 6.x を利用するよう更新
+* GitHub Issue #2249: `poetry update --lock` による Python 依存パッケージ最新化・`requirements.txt` 同期、および npm パッケージ（`@slack/bolt`, `@slack/web-api`）最新化
 
 
