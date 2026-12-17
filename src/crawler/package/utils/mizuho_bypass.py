@@ -225,15 +225,20 @@ async def _get_mizuho_links_once(url: str, limit: int | None = None) -> list:
     try:
         async with async_playwright() as p:
             try:
+                from package.utils.playwright_utils import build_chromium_launch_kwargs
+
                 browser = await p.chromium.launch(
-                    headless=False,
-                    args=[
-                        "--headless=new",
-                        "--disable-blink-features=AutomationControlled",
-                        "--no-sandbox",
-                        "--disable-setuid-sandbox",
-                        "--disable-dev-shm-usage",
-                    ],
+                    **build_chromium_launch_kwargs(
+                        p.chromium,
+                        headless=False,
+                        args=[
+                            "--headless=new",
+                            "--disable-blink-features=AutomationControlled",
+                            "--no-sandbox",
+                            "--disable-setuid-sandbox",
+                            "--disable-dev-shm-usage",
+                        ],
+                    )
                 )
                 context = await browser.new_context(
                     user_agent=(
@@ -385,15 +390,20 @@ async def get_mizuho_page_html(url: str) -> bytes:
     try:
         async with async_playwright() as p:
             try:
+                from package.utils.playwright_utils import build_chromium_launch_kwargs
+
                 browser = await p.chromium.launch(
-                    headless=False,
-                    args=[
-                        "--headless=new",
-                        "--disable-blink-features=AutomationControlled",
-                        "--no-sandbox",
-                        "--disable-setuid-sandbox",
-                        "--disable-dev-shm-usage",
-                    ],
+                    **build_chromium_launch_kwargs(
+                        p.chromium,
+                        headless=False,
+                        args=[
+                            "--headless=new",
+                            "--disable-blink-features=AutomationControlled",
+                            "--no-sandbox",
+                            "--disable-setuid-sandbox",
+                            "--disable-dev-shm-usage",
+                        ],
+                    )
                 )
                 context = await browser.new_context(
                     user_agent=(

@@ -610,15 +610,20 @@ class _LightPlaywrightSession:
             return
         from playwright.async_api import async_playwright
 
+        from package.utils.playwright_utils import build_chromium_launch_kwargs
+
         self._pw = await async_playwright().start()
         self._browser = await self._pw.chromium.launch(
-            headless=True,
-            args=[
-                "--disable-blink-features=AutomationControlled",
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-                "--disable-setuid-sandbox",
-            ],
+            **build_chromium_launch_kwargs(
+                self._pw.chromium,
+                headless=True,
+                args=[
+                    "--disable-blink-features=AutomationControlled",
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                    "--disable-setuid-sandbox",
+                ],
+            )
         )
         self._context = await self._browser.new_context(
             user_agent=DEFAULT_HEADERS["User-Agent"],
