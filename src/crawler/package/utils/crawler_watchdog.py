@@ -20,6 +20,19 @@ def _parse_hang_threshold() -> float:
 
 HANG_THRESHOLD_SEC: float = _parse_hang_threshold()
 INITIAL_DISCOVERY_GRACE_SEC: float = float(os.getenv("CRAWLER_INITIAL_GRACE_SEC", "1800.0").strip())
+DEFAULT_CLOCK_JUMP_THRESHOLD_SEC: float = 60.0
+
+
+def _parse_clock_jump_threshold() -> float:
+    raw = os.getenv("CRAWLER_CLOCK_JUMP_THRESHOLD_SEC", str(DEFAULT_CLOCK_JUMP_THRESHOLD_SEC)).strip()
+    try:
+        val = float(raw)
+        return max(0.0, val)
+    except (ValueError, TypeError):
+        return DEFAULT_CLOCK_JUMP_THRESHOLD_SEC
+
+
+CLOCK_JUMP_THRESHOLD_SEC: float = _parse_clock_jump_threshold()
 
 
 def get_progress_dir() -> Path:
@@ -182,3 +195,56 @@ def update_watchdog_progress(
             active_processes[idx] = _update_single_job_progress(
                 active_processes[idx], now, count_fn, check_interval_sec
             )
+
+
+def adjust_watchdog_for_clock_jump(
+    active_processes: dict[int, tuple],
+    prev_loop_now: float | None,
+    now: float,
+    jump_threshold_sec: float = CLOCK_JUMP_THRESHOLD_SEC,
+) -> float:
+    """VM サスペンドやウォールクロック飛びを検知した際、全アクティブジョブの基準時刻をシフトする。
+
+    サスペンド時間（delta）を start_t / last_act / last_check_t に加算することで、
+    サスペンド復帰直後のハング誤検知・タイムアウト誤検知を防止しつつ、
+    サスペンド前の実無進捗時間はそのまま維持する。
+    """
+    if prev_loop_now is None or jump_threshold_sec <= 0:
+        return 0.0
+    delta = now - prev_loop_now
+    if delta <= jump_threshold_sec:
+        return 0.0
+
+    shifted = 0
+    for idx in tuple(active_processes.keys()):
+        if idx not in active_processes:
+            continue
+        proc, company, ptype, start_t, start_dt, *extra = active_processes[idx]
+        new_start_t = min(now, start_t + delta)
+        last_act = extra[0] if extra else start_t
+        new_last_act = min(now, last_act + delta)
+        prev_db_cnt = extra[1] if len(extra) > 1 else 0
+        last_check_t = extra[2] if len(extra) > 2 else 0.0
+        new_last_check_t = min(now, last_check_t + delta) if last_check_t > 0.0 else 0.0
+        active_processes[idx] = (
+            proc,
+            company,
+            ptype,
+            new_start_t,
+            start_dt,
+            new_last_act,
+            prev_db_cnt,
+            new_last_check_t,
+        )
+        shifted += 1
+
+    if shifted > 0:
+        logger.warning(
+            "⚠️ [Watchdog ClockJump] Detected %.1fs loop gap (VM suspend/clock jump > %.1fs). "
+            "Shifted %d active job(s) to prevent false hang kills.",
+            delta,
+            jump_threshold_sec,
+            shifted,
+        )
+    return delta
+

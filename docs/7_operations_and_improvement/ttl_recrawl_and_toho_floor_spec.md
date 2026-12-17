@@ -86,3 +86,21 @@ Antigravity Remote VM 等のサンドボックス環境では、環境側ガー�
   - `("/jigyo/", "/buyers/business/", "/kounyu/bunjou/")` を共通定数として定義し、`_fetch_and_enqueue_batch_target` および `crawl_single_ttl_target` の双方で `parser is None` 時に `business_excluded` を返す。
 - **GCE マシンタイプ・フォールバックチェーン (`_PROXYSQL_FALLBACK_MACHINE_TYPES`)**:
   - `_start_proxysql_python()` で `ZoneResourcePoolExhaustedError` 発生時、`("e2-small", "e2-medium", "n2-standard-2", "n2d-standard-2")` を順次試行し、起動成功した時点で処理を継続する。全候補枯渇時のみ例外を再送出する。
+
+---
+
+## 追記 (2026-12-17 / Issue #2255): VM サスペンド / クロック飛び時の Watchdog 誤検知防止 ＆ 親管理 IAP トンネル下での子プロセス `gcloud` 呼び出し抑止
+
+### 1. 背景
+- リモート VM やホスト OS が一時停止（サスペンド）して復帰した際、親プロセス監視ループの 1 ティックでウォールクロック `now` が大きく飛ぶ（例: 825 秒）。従来の `run_all_crawlers.py` / `crawler_watchdog.py` はこのジャンプを補正せず `now - last_act > HANG_THRESHOLD_SEC` を評価していたため、正常稼働中の全アクティブジョブが復帰直後に一斉に `HangSilentFailure` として SIGKILL されていた。
+- 親プロセスが `LocalProdInfraContext`（純 Python IAP トンネル）で `127.0.0.1:6033` を管理している状態で子プロセスが一時的な MySQL 切断（2013）に遭遇すると、`package/api/differential.py` 経由で `package/api/kenbiya.py` の `_ensure_proxysql_tunnel_ready()` が実行され、認証ガードでブロックされる `gcloud` CLI 実行および 30 秒スリープを繰り返していた。
+
+### 2. 仕様
+- **Watchdog クロック飛び補正 (`adjust_watchdog_for_clock_jump` in `src/crawler/package/utils/crawler_watchdog.py`)**:
+  - 既定閾値 `DEFAULT_CLOCK_JUMP_THRESHOLD_SEC = 60.0`（環境変数 `CRAWLER_CLOCK_JUMP_THRESHOLD_SEC` で上書き可能）。
+  - 親ループの前回時刻 `prev_loop_now` と現在時刻 `now` の差分 `delta = now - prev_loop_now` が閾値を超過した場合、全アクティブジョブの `start_t`、`last_act`（上限 `now`）、`last_check_t` を `+delta` シフトしてサスペンド時間を無進捗・タイムアウト経過時間から除外する（サスペンド前の実無進捗時間はそのまま維持するため、真にハングしているジョブの検知能力は損なわない）。
+  - `run_all_crawlers.py` の監視ループ冒頭（`update_watchdog_progress` / `check_job_hung` 実行前）で本関数を毎ティック呼び出す。
+- **親管理 IAP トンネル環境変数 (`CRAWLER_PARENT_MANAGES_PROXYSQL_TUNNEL=1`)**:
+  - `run_all_crawlers.py` で `infra_context` が有効な間、`os.environ["CRAWLER_PARENT_MANAGES_PROXYSQL_TUNNEL"] = "1"` を設定して子プロセスへ伝播する（終了時に復元）。
+  - `package/api/kenbiya.py` の `_ensure_proxysql_tunnel_ready()` は、本環境変数が有効（`1`/`true`/`yes`）な場合、`gcloud` CLI を一切起動せず、親管理トンネルの復旧を短時間リトライ（既定 3 回 × 2 秒間隔の `SELECT 1`）で確認して即座に制御を返す。
+

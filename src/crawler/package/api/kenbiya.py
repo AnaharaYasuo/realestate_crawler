@@ -259,6 +259,8 @@ def _launch_proxysql_iap_tunnel(gcloud_bin: str, vm_name: str, vm_zone: str, db_
 def _ensure_proxysql_tunnel_ready() -> bool:
     """wan_pppoe 再接続後に ProxySQL VM および IAP トンネル (127.0.0.1:6033) の疎通を確認し、
     未起動・切断状態であれば VM 起動および IAP トンネル再確立を自動実行する。
+    親プロセスが IAP トンネルを管理している場合（CRAWLER_PARENT_MANAGES_PROXYSQL_TUNNEL=1）は、
+    子プロセスから gcloud を起動せず、短時間リトライで親管理トンネルの復旧を待機する。
     """
     target = _get_local_proxysql_target()
     if target is None:
@@ -266,6 +268,26 @@ def _ensure_proxysql_tunnel_ready() -> bool:
     db_host, db_port = target
     if _check_proxysql_select1(db_host, db_port):
         return True
+
+    parent_managed = os.getenv("CRAWLER_PARENT_MANAGES_PROXYSQL_TUNNEL", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    if parent_managed:
+        logging.warning(
+            "[KENBIYA_PROXYSQL_RECOVERY] Parent manages ProxySQL IAP tunnel (127.0.0.1:6033); "
+            "skipping child gcloud invocation and retrying SELECT 1..."
+        )
+        for _ in range(3):
+            time.sleep(2)
+            if _check_proxysql_select1(db_host, db_port):
+                logging.info("[KENBIYA_PROXYSQL_RECOVERY] Parent-managed ProxySQL tunnel recovered (SELECT 1 OK).")
+                return True
+        logging.warning(
+            "[KENBIYA_PROXYSQL_RECOVERY] Parent-managed ProxySQL tunnel still unreachable after short retry."
+        )
+        return False
 
     logging.warning(
         "[KENBIYA_PROXYSQL_RECOVERY] ProxySQL tunnel (127.0.0.1:6033) is unreachable; checking VM and restarting IAP tunnel..."
