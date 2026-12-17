@@ -23,3 +23,8 @@
 ### 2.4. 実行環境の一貫性とパス解決原則 (Host & Container Execution Consistency)
 - `.env` の設定（`EXECUTION_ENV=host` および `PYTHON_PATH`）に従い、ホスト上の Python 環境での直接実行および Docker コンテナ内実行の双方をサポートする（`AGENTS.md` 原則 1.1 準拠）。Docker コンテナ起動に無駄に固執してはならない。
 - パス指定において `/app/` などの特定の絶対パスをハードコードしてはならない。常に `__file__` から動的に相対解決すること。
+
+### 2.5. Antigravity リモート VM 運用原則（Turbo モード常時有効 ＆ 純 Python GCE/IAP 利用）
+- **Turbo モードは常時有効**: 本プロジェクトの Antigravity リモート VM 環境では **Turbo モード（外部インターネットアクセス）はすでに有効**である。起動直後の一時的な DNS 解決失敗（`Temporary failure resolving ...`）等をもって「Turbo モードが無効」と誤認して作業を停止・ユーザーに再設定を求めてはならない。数秒待機してリトライすること。
+- **`gcloud` 手動認証禁止への対応**: リモート VM では `gcloud auth activate-service-account` 等の手動 `gcloud` 認証がフックで遮断されるため、ターミナルで直接実行せず、コード内蔵の純 Python GCE/IAP バックエンド（`run_all_crawlers.py --ensure-local-prod-infra --infra-backend=python`、`run_ttl_expired_recrawl.py --ensure-local-prod-infra`、`ensure_gcp_credentials_env()`）を使用すること。
+
