@@ -265,3 +265,12 @@ class ErrorPageReplayer:
   - CPU: `cpuPercent`, `systemCpuPercent`, `cpuUsageSeconds`, `loadAvg1m`
   - ネットワーク: `netBytesSent`, `netBytesRecv`, `netPacketsSent`, `netPacketsRecv`, `tcpEstablishedCount`, `tcpSynSentCount`, `tcpCloseWaitCount`, `tcpTimeWaitCount`, `tcpTotalCount`
   - DB・プロセス: `dbConnectionsOpen`, `dbProxySqlReachable`, `dbPingMs`, `activeThreadsCount`, `childProcessCount`
+
+---
+
+## 8. ObjectStorageManager GCS バケット解決フォールバック規約 (Issue #2307)
+- `package.utils.storage.ObjectStorageManager` が GCS モード（`STORAGE_BACKEND=gcs` または `IS_CLOUD=true` かつ `STORAGE_ENDPOINT` 未設定）で初期化される場合、旧プロジェクトの閉鎖バケット（`realestate-images`）への 403 Forbidden フォールバックを防止するため、バケット名は以下の優先順位で解決する：
+  1. `STORAGE_BUCKET` 環境変数
+  2. `GCS_BUCKET_NAME` 環境変数
+  3. デフォルト定数 `DEFAULT_GCS_BUCKET = "realestate-images-sumifu-prod"`
+- MinIO モード時は従来通り `STORAGE_BUCKET` または `DEFAULT_MINIO_BUCKET = "realestate-images"` を使用する。
