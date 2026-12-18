@@ -50,13 +50,15 @@ async def test_get_mizuho_page_html_success():
 
 
 @pytest.mark.asyncio
-async def test_get_mizuho_page_html_404_returns_empty():
+async def test_get_mizuho_page_html_404_raises_listing_ended():
+    from package.parser.baseParser import ListingEndedException
+
     cm, _ = _playwright_stack(status=404)
     with patch("package.utils.mizuho_bypass.async_playwright", return_value=cm):
-        html = await mizuho_bypass.get_mizuho_page_html(
-            "https://www.mizuho-re.co.jp/buyers/property/1/"
-        )
-    assert html == b""
+        with pytest.raises(ListingEndedException):
+            await mizuho_bypass.get_mizuho_page_html(
+                "https://www.mizuho-re.co.jp/buyers/property/1/"
+            )
 
 
 @pytest.mark.asyncio
