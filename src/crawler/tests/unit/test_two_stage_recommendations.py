@@ -1,5 +1,4 @@
 # -*- coding: utf-8 -*-
-import pytest
 from unittest.mock import MagicMock, patch
 from scripts.ops.send_recommendations import (
     _get_property_category,
@@ -366,8 +365,8 @@ def test_send_recommendations_dispatches_investment_focus_quotas_end_to_end():
             rec.id = idx
             rec.property_url = f"https://example.com/{ptype}/{i}"
             rec.property_type = ptype
-            rec.investment_rating = "AA"
-            rec.ai_evaluation_summary = "evaluated"
+            rec.investment_rating = ""
+            rec.ai_evaluation_summary = ""
             rec.capital_gain_score = 90.0 - i
             rec.is_slack_notified = False
             rec.is_published = True
@@ -397,6 +396,7 @@ def test_send_recommendations_dispatches_investment_focus_quotas_end_to_end():
          patch.object(sr_module, "_fetch_recommendation_candidates", return_value=mock_candidates), \
          patch.object(sr_module, "batch_resolve_properties", return_value=prop_lookup), \
          patch.object(sr_module, "_evaluate_candidate", return_value=(True, "割安", 50.0)), \
+         patch.object(sr_module, "generate_professional_and_danchou_report", return_value={"investment_rating": "AA", "exclude_from_pickup": False}), \
          patch.object(sr_module, "_dispatch_single_recommendation", side_effect=fake_dispatch), \
          patch.object(sr_module.time, "sleep"):
         sr_module.send_recommendations()
