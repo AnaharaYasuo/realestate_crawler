@@ -35,9 +35,10 @@ def test_is_not_found_html_detects_kenbiya_not_found_page():
 
 
 @pytest.mark.asyncio
-async def test_handle_response_or_403_raises_listing_ended_on_403_not_found_without_playwright():
+async def test_handle_response_or_403_raises_server_busy_on_403_not_found_when_playwright_blocked():
+    """Issue #2299: HTTP 403 with disguised id="not_found" must NOT delist; raise ServerBusyException."""
     parser = KenbiyaMansionParser()
-    parser._try_playwright_on_403 = AsyncMock(return_value=b"should not be called")
+    parser._try_playwright_on_403 = AsyncMock(return_value=None)
 
     response = MagicMock()
     response.status = 403
@@ -46,10 +47,25 @@ async def test_handle_response_or_403_raises_listing_ended_on_403_not_found_with
     session = MagicMock()
     url = "https://www.kenbiya.com/pp1/s/tokyo/taito-ku/re_4764494jft/"
 
-    with pytest.raises(ListingEndedException):
+    with pytest.raises(ServerBusyException):
         await parser._handle_response_or_403(session, response, url, attempt=0, max_timeouts=3)
 
-    parser._try_playwright_on_403.assert_not_awaited()
+    parser._try_playwright_on_403.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_goto_with_home_warmup_raises_server_busy_on_403_home():
+    """Issue #2299: Playwright home warmup returning HTTP 403 must raise ServerBusyException immediately."""
+    page = MagicMock()
+    blocked_resp = MagicMock()
+    blocked_resp.status = 403
+    page.goto = AsyncMock(return_value=blocked_resp)
+
+    url = "https://www.kenbiya.com/pp1/s/tokyo/taito-ku/re_4764494jft/"
+    with pytest.raises(ServerBusyException):
+        await KenbiyaMansionParser._goto_with_home_warmup(page, url)
+
+    assert page.goto.await_count == 1
 
 
 @pytest.mark.asyncio
