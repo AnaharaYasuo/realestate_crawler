@@ -754,7 +754,9 @@ class UrlRouter:
 
         # 小田急不動産 (Odakyu)
         {
-            "pattern": re.compile(r"odakyu-chukai\.com/invest/"),
+            "pattern": re.compile(
+                r"(?:odakyu-chukai\.com/invest/|ls1\.odakyu-chukai\.com/properties/)"
+            ),
             "site": "odakyu",
             "property_type": "apartment",
             "parser_module": ODAKYU_PARSER_MODULE,
