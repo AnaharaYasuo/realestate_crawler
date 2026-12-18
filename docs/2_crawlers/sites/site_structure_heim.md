@@ -23,4 +23,4 @@
 
 
 ## 予告広告（価格・土地面積未定）ページのスキップ仕様 (2026-12-18)
-- `HeimTochiParser._parsePropertyDetailPage` において、本文に「予告広告」が含まれかつ価格または土地面積が未設定のページは `SkipPropertyException` を送出して正常スキップする。
+- `HeimTochiParser._parsePropertyDetailPage` において、本文に「予告広告」「本広告時に公開」等の予告広告マーカーが含まれ、かつ価格または土地面積が未設定のページは `SkipPropertyException(permanent=True)` を送出して正常スキップする（Issue #2310）。

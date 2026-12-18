@@ -951,6 +951,13 @@ class HeimTochiParser(HeimParser, TochiParserBase):
 
         item.tochiMensekiStr = self._parseTochiMensekiStr(response, specs)
         item.tochiMenseki = self._parseTochiMenseki(response, specs)
+        if (not item.price or item.price <= 0) or (not item.tochiMenseki or item.tochiMenseki <= 0):
+            body_text = response.get_text(" ", strip=True)
+            if any(marker in body_text for marker in ("予告広告", "本広告時に公開")):
+                raise SkipPropertyException(
+                    f"Heim tochi pre-announcement listing skipped (price={item.price}, tochiMenseki={item.tochiMenseki})",
+                    permanent=True,
+                )
         item.kenchikuJoken = self._parseKenchikuJoken(response, specs)
         item.chimoku = self._parseChimoku(response, specs)
         
