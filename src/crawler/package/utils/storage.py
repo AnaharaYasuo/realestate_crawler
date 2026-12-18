@@ -28,6 +28,8 @@ def _load_gcs_storage():
 MINIO_DEFAULT_HOST = "minio:9000"
 MINIO_LOCAL_HOST = "localhost:9000"
 MINIO_DEFAULT_ENDPOINT = f"http://{MINIO_DEFAULT_HOST}"  # NOSONAR
+DEFAULT_GCS_BUCKET = "realestate-images-sumifu-prod"
+DEFAULT_MINIO_BUCKET = "realestate-images"
 
 
 class ObjectStorageManager:
@@ -39,7 +41,6 @@ class ObjectStorageManager:
             self.backend = "gcs"
         else:
             self.backend = "minio"
-        self.bucket_name = os.getenv("STORAGE_BUCKET", "realestate-images")
         self.endpoint_url = os.getenv("STORAGE_ENDPOINT", MINIO_DEFAULT_ENDPOINT)
         is_cloud_env = os.getenv("IS_CLOUD", "").strip().lower() in ("true", "1")
         # Non-cloud environments resolve minio:9000 to localhost:9000
@@ -48,15 +49,21 @@ class ObjectStorageManager:
         self.access_key = os.getenv("STORAGE_ACCESS_KEY", "minioadmin")
         self.secret_key = os.getenv("STORAGE_SECRET_KEY", "minioadmin")
 
-        is_cloud_enabled = os.getenv("IS_CLOUD", "").strip().lower() in ("true", "1")
         has_endpoint = bool(os.getenv("STORAGE_ENDPOINT", "").strip())
-        if self.backend == "gcs" or (is_cloud_enabled and not has_endpoint):
+        is_gcs_mode = self.backend == "gcs" or (is_cloud_env and not has_endpoint)
+        if is_gcs_mode:
+            self.bucket_name = (
+                os.getenv("STORAGE_BUCKET")
+                or os.getenv("GCS_BUCKET_NAME")
+                or DEFAULT_GCS_BUCKET
+            )
             self.is_gcs = True
             gcs_storage = _load_gcs_storage()
             self.gcs_client = gcs_storage.Client()
             self.gcs_bucket = self.gcs_client.bucket(self.bucket_name)
             self.s3_client = None
         else:
+            self.bucket_name = os.getenv("STORAGE_BUCKET") or DEFAULT_MINIO_BUCKET
             self.is_gcs = False
             self.gcs_client = None
             self.gcs_bucket = None
