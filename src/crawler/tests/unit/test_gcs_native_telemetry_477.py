@@ -149,6 +149,34 @@ class TestGcsNativeTelemetry477:
             assert sm1 is sm2
             assert sm1 is not None
 
+    def test_object_storage_manager_gcs_default_bucket_fallback_2307(self, monkeypatch):
+        """Issue #2307: IS_CLOUD=true with unset STORAGE_BUCKET must fall back to GCS prod bucket, not legacy MinIO bucket."""
+        monkeypatch.delenv("STORAGE_BACKEND", raising=False)
+        monkeypatch.delenv("STORAGE_BUCKET", raising=False)
+        monkeypatch.delenv("GCS_BUCKET_NAME", raising=False)
+        monkeypatch.delenv("STORAGE_ENDPOINT", raising=False)
+        monkeypatch.setenv("IS_CLOUD", "true")
+
+        mock_gcs_client = MagicMock()
+        with patch("google.cloud.storage.Client", return_value=mock_gcs_client):
+            sm = ObjectStorageManager()
+            assert sm.is_gcs is True
+            assert sm.bucket_name == "realestate-images-sumifu-prod"
+            mock_gcs_client.bucket.assert_called_once_with("realestate-images-sumifu-prod")
+
+    def test_object_storage_manager_gcs_uses_gcs_bucket_name_env_2307(self, monkeypatch):
+        """Issue #2307: GCS_BUCKET_NAME is used when STORAGE_BUCKET is unset in GCS mode."""
+        monkeypatch.setenv("STORAGE_BACKEND", "gcs")
+        monkeypatch.delenv("STORAGE_BUCKET", raising=False)
+        monkeypatch.setenv("GCS_BUCKET_NAME", "custom-gcs-bucket")
+
+        mock_gcs_client = MagicMock()
+        with patch("google.cloud.storage.Client", return_value=mock_gcs_client):
+            sm = ObjectStorageManager()
+            assert sm.is_gcs is True
+            assert sm.bucket_name == "custom-gcs-bucket"
+            mock_gcs_client.bucket.assert_called_once_with("custom-gcs-bucket")
+
     def test_sync_save_error_html_with_direct_raw_html(self, tmp_path):
         """When raw_html is provided, requests.get must NOT be called."""
         dummy_html = b"<html><head><title>Error</title></head><body>Parse Failed HTML</body></html>"
