@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_DOWN_PAYMENT_RATIO = 0.10  # 自己資金比率 (10%)
 DEFAULT_LOAN_INTEREST_RATE = 0.025  # 融資金利 (2.5%)
 DEFAULT_OPEX_RATIO = 0.20           # 運営経費率 (20%)
+SEKISAN_ROSENKA_FACTOR = 0.80       # 公示地価→相続税路線価水準の換算係数 (Issue #2291)
 
 # --- 構造別 法定耐用年数と再調達単価（平米単価：万円） ---
 STRUCTURE_PARAMS = {
@@ -146,7 +147,18 @@ def _resolve_spatial_land_price_for_sekisan(property_obj, prefecture: str, city:
         )
         from package.utils.gsi_geocoder import lookup_cached_coordinates
 
-        max_youseki, _, _, _, _ = resolve_zone_limits(property_obj)
+        max_youseki, _, _, _, zone_name = resolve_zone_limits(property_obj)
+        # 前面道路幅員による建築基準法上の実効容積率制限を反映 (Issue #2291)
+        road_w_raw = getattr(property_obj, "roadWidth", None)
+        if road_w_raw is not None:
+            try:
+                road_w = float(road_w_raw)
+                if 0.0 < road_w < 12.0:
+                    is_residential_zone = "住居" in str(zone_name or "")
+                    road_cap = road_w * (40.0 if is_residential_zone else 60.0)
+                    max_youseki = min(max_youseki, road_cap)
+            except (ValueError, TypeError):
+                pass
         _, chome_group = extract_group_labels(property_obj, prefecture, city)
         station = str(getattr(property_obj, "station1", "") or "")
         coords = lookup_cached_coordinates(str(getattr(property_obj, "address", "") or chome_group or ""))
@@ -212,7 +224,8 @@ def calculate_sekisan_price(property_obj, prefecture, city):
     muni_land_price = get_average_land_price(prefecture, city)
     land_price_per_m2 = _resolve_spatial_land_price_for_sekisan(property_obj, prefecture, city, muni_land_price)
     legal_mult = _resolve_sekisan_legal_multiplier(property_obj, land_price_per_m2=float(land_price_per_m2))
-    land_value = tochi_effective * land_price_per_m2 / 10000.0 * scale_discount * legal_mult  # 万円単位
+    # 銀行担保評価の標準である相続税路線価水準（公示地価 × 0.80）で土地積算を算出 (Issue #2291)
+    land_value = tochi_effective * land_price_per_m2 * SEKISAN_ROSENKA_FACTOR / 10000.0 * scale_discount * legal_mult  # 万円単位
     
     # 2. 建物評価額
     age = parse_chikunen(chikunen_date if chikunen_date else chikunen_str)

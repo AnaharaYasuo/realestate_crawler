@@ -880,8 +880,8 @@ class TestIssue1360HierarchicalOofAnchorResidualAndCleansing:
             dcf_res = evaluate_dcf_and_yields(aged_apt, "apartment")
             sekisan_man = calculate_sekisan_price(aged_apt, "東京都", "目黒区")
         assert dcf_res.dcf_theoretical_price > 10_000
-        # 旧市区町村平均(40万/㎡×220㎡=8,800万)ではなく micro_land_price(95万/㎡=20,900万)ベースになること
-        assert sekisan_man > 18_000
+        # 旧市区町村平均(40万/㎡×220㎡×0.8=7,040万)ではなく micro_land_price(95万/㎡×220㎡×0.8=16,720万)ベースになること
+        assert sekisan_man > 15_000
 
     def test_bulk_ml_evaluation_cli_forwards_workers_and_batch_size(self):
         """run_bulk_ml_evaluation.py が --workers 16 --batch-size 100 を runner へ正確に転送することを検証"""

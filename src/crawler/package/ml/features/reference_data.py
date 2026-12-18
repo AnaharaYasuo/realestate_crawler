@@ -1380,8 +1380,8 @@ def _point_infra_score(rec: LandPricePointRecord) -> float:
 
 def _point_use_weight(rec: LandPricePointRecord, comm_weight: float) -> float:
     if rec.land_use == "commercial":
-        return 0.25 + 0.75 * comm_weight
-    return 0.25 + 0.75 * (1.0 - comm_weight)
+        return 0.05 + 0.95 * comm_weight
+    return 0.05 + 0.95 * (1.0 - comm_weight)
 
 
 def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -1398,11 +1398,18 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 def _aggregate_weighted_points(
     weighted_pts: Sequence[tuple[LandPricePointRecord, float]],
     fallback_price: int,
+    comm_weight: float = 0.5,
 ) -> tuple[int, float]:
     total_w = sum(w for _, w in weighted_pts)
     if total_w <= 0.0:
         return fallback_price, 1.0 if fallback_price >= 250000 else 0.85
-    price_val = round(sum(rec.land_price * w for rec, w in weighted_pts) / total_w)
+    # 地価は対数正規分布に従うため、幾何加重平均（対数空間での加重平均）を用いて
+    # 駅前商業地1点の極端な外れ値による過大評価を防止する (Issue #2291)
+    log_sum = sum(math.log(max(1000.0, float(rec.land_price))) * w for rec, w in weighted_pts)
+    price_val = round(math.exp(log_sum / total_w))
+    if comm_weight < 0.7 and fallback_price > 0:
+        max_cap = round(fallback_price * 2.5)
+        price_val = min(price_val, max_cap)
     infra_val = round(sum(_point_infra_score(rec) * w for rec, w in weighted_pts) / total_w, 4)
     return max(1000, int(price_val)), infra_val
 
@@ -1484,13 +1491,13 @@ def query_micro_land_price_features(
                     (rec, _point_use_weight(rec, comm_w) / ((dist_km + 0.15) ** 2))
                     for dist_km, rec in hits
                 ]
-                return _aggregate_weighted_points(knn_weighted, fallback_muni_price)
+                return _aggregate_weighted_points(knn_weighted, fallback_muni_price, comm_weight=comm_w)
 
     # 2〜5. 町丁目完全一致 ➔ 大字・町名一致 ➔ 最寄駅一致 ➔ 市区町村平均
     matched_pts = _resolve_hierarchy_points(pref, cty, chome_group or "", station_name)
     if matched_pts:
         weighted = [(rec, _point_use_weight(rec, comm_w)) for rec in matched_pts]
-        return _aggregate_weighted_points(weighted, fallback_muni_price)
+        return _aggregate_weighted_points(weighted, fallback_muni_price, comm_weight=comm_w)
 
     default_infra = 1.0 if fallback_muni_price >= 250000 else 0.85
     return int(max(1000, fallback_muni_price)), default_infra
