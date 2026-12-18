@@ -61,6 +61,17 @@ async def process_property_validation(
     url = getattr(item, "pageUrl", "") or getattr(item, "url", "")
     p_name = getattr(item, "propertyName", "不明な物件名")
 
+    if eval_rec is not None and eval_rec.is_published is False:
+        return {
+            "status": "delisted",
+            "company": company,
+            "property_type": property_type,
+            "url": url,
+            "name": p_name,
+            "reasons": ["既存非公開・恒久除外済みレコード (is_published=False)"],
+            "is_critical": False,
+        }
+
     # 1. URL生存確認 (公開中かどうか - skip_url_check=True 時は省略)
     if url and not skip_url_check:
         is_active = await verify_url_active(url)
@@ -335,10 +346,14 @@ def validate_data(
     all_urls = [c[3] for c in raw_candidates]
     eval_lookup = batch_resolve_evaluations(all_urls)
 
-    tasks_input: list[tuple[Any, str, str, PropertyEvaluation | None]] = [
-        (item, ptype, company, copy.copy(eval_lookup.get(url)) if eval_lookup.get(url) is not None else None)
-        for item, ptype, company, url in raw_candidates
-    ]
+    tasks_input: list[tuple[Any, str, str, PropertyEvaluation | None]] = []
+    for item, ptype, company, url in raw_candidates:
+        existing_eval = eval_lookup.get(url)
+        if existing_eval is not None and existing_eval.is_published is False:
+            continue
+        tasks_input.append(
+            (item, ptype, company, copy.copy(existing_eval) if existing_eval is not None else None)
+        )
 
     logger.info("Total properties to validate: %d. Running parallel verification...", len(tasks_input))
 
