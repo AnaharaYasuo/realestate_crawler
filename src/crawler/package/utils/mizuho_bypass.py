@@ -369,6 +369,8 @@ async def _get_mizuho_links_once(url: str, limit: int | None = None) -> list:
 
 def interpret_mizuho_detail_fetch(url: str, status, title, html_text: str) -> bytes:
     """Playwright詳細取得結果を bytes / 終了 / エラーへ正規化する（単体テスト用に分離）。"""
+    from package.parser.baseParser import ListingEndedException
+
     logger.info(
         "MizuhoBypass: Detail loaded. Title=%r Status=%s", title, status
     )
@@ -376,7 +378,9 @@ def interpret_mizuho_detail_fetch(url: str, status, title, html_text: str) -> by
         raise RuntimeError(f"MizuhoBypass: WAF blocked detail ({status}): {url}")
     if status in (404, 410):
         logger.warning("MizuhoBypass: Listing ended HTTP %s for %s", status, url)
-        return b""
+        raise ListingEndedException(
+            f"MizuhoBypass: Listing ended HTTP {status} for {url}"
+        )
     if status and status >= 400:
         raise RuntimeError(f"MizuhoBypass: Detail HTTP {status} for {url}")
     return (html_text or "").encode("utf-8", errors="replace")
@@ -384,6 +388,8 @@ def interpret_mizuho_detail_fetch(url: str, status, title, html_text: str) -> by
 
 async def get_mizuho_page_html(url: str) -> bytes:
     """WAF回避用: Playwrightで詳細ページHTMLを取得する（403/404偽装時のフォールバック）。"""
+    from package.parser.baseParser import ListingEndedException
+
     logger.info("MizuhoBypass: Fetching detail HTML via Playwright: %s", url)
     browser = None
     context = None
@@ -452,7 +458,7 @@ async def get_mizuho_page_html(url: str) -> bytes:
                             close_error,
                             exc_info=True,
                         )
-    except RuntimeError:
+    except (RuntimeError, ListingEndedException):
         raise
     except Exception as e:  # noqa: BLE001
         logger.exception("MizuhoBypass: Detail HTML fetch failed: %s", e)

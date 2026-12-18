@@ -40,3 +40,5 @@
 - **Playwright終了処理の安全性**: `mizuho_bypass.py` において、`async with async_playwright()` による自動終了後の二重クローズ例外を安全に処理し、偽陽性のERRORログを出力させない。
 - **戸建パーサーの投資用・非住宅混入ガード (Issue #1955)**: `MizuhoKodateParser._parsePropertyDetailPage` では URL に `/investors/` が含まれる場合、または物件名に非戸建・一棟キーワード（`一棟`, `工場`, `倉庫`, `アパート`, `ビル`, `事務所`, `店舗`）が含まれる場合に `SkipPropertyException` を送出し、一棟収益物件や工場の戸建テーブル混入を防止する。
 - **交通アクセス所要時間未記載ガード (Issue #1955, #1956)**: 居住用物件（戸建・マンション）において、元HTMLの「交通」欄がバス停名・駅名のみで所要時間（徒歩・バス・車・距離等）の記載自体が存在しない場合は、`SkipPropertyException` を送出して不完全データの登録を防止する。
+- **Playwright バイパス時の HTTP 404/410 掲載終了判定 (Issue #2305)**: `aiohttp` で WAF により HTTP 403 を受けた後に `mizuho_bypass.get_mizuho_page_html()` で WAF を通過して HTTP 404/410（かつタイトルに `403` を含まない）を受信した場合、`interpret_mizuho_detail_fetch()` から `ListingEndedException` を直接送出し、`MizuhoParserBase._playwright_bypass_or_raise()` がそのまま伝播する（WAF ブロックや空 HTML 返却時は従来通り `LoadPropertyPageException` を維持して誤売止を防止する）。
+
