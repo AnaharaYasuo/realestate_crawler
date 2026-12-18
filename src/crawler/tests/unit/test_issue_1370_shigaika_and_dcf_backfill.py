@@ -294,7 +294,7 @@ class TestMissingDcfPriceBackfillAndNotification:
             report_data=dummy_report,
         )
         assert "・10年DCF理論価格:" in msg
-        assert "・市場期待利回り(表面/実質):" in msg
+        assert "・期待利回り(表面/実質):" in msg
         assert eval_rec.dcf_theoretical_price is not None and eval_rec.dcf_theoretical_price > 0
         assert eval_rec.expected_gross_yield is not None and float(eval_rec.expected_gross_yield) > 0
         assert eval_rec.expected_net_yield is not None and float(eval_rec.expected_net_yield) > 0
