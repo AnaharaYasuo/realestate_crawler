@@ -225,8 +225,10 @@ def test_send_recommendations_writes_heartbeat_and_raises_on_all_dispatch_failed
         property_url="https://example.com/prop/1",
         property_type="mansion",
         company="mitsui",
-        investment_rating="AA",
-        ai_evaluation_summary="good",
+        investment_rating="",
+        ai_evaluation_summary="",
+        first_stage_predicted_price=4500,
+        second_stage_predicted_price=None,
     )
     fake_prop = SimpleNamespace(propertyName="テストマンション", price=30000000)
 
@@ -246,9 +248,11 @@ def test_send_recommendations_writes_heartbeat_and_raises_on_all_dispatch_failed
         patch.object(sr, "_fetch_recommendation_candidates", return_value=[fake_eval]),
         patch.object(sr, "batch_resolve_properties", return_value={fake_eval.property_url: fake_prop}),
         patch.object(sr, "_evaluate_candidate", return_value=(True, "割安", 90.0)),
+        patch.object(sr, "generate_professional_and_danchou_report", return_value={"investment_rating": "AA", "exclude_from_pickup": False}),
         patch.object(sr, "_dispatch_single_recommendation", return_value=False),
         patch.object(sr, "_record_recommendation_heartbeat", side_effect=lambda payload: recorded_heartbeats.append(payload)),
         patch.object(sr, "send_crawling_summary_alert", side_effect=fake_alert),
+        patch.object(sr.time, "sleep"),
     ):
         with pytest.raises(RuntimeError, match="Slack"):
             sr.send_recommendations()

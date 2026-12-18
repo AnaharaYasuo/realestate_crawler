@@ -3,18 +3,21 @@
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from package.parser.baseParser import ListingEndedException
 from package.utils.mizuho_bypass import (
     get_mizuho_page_html,
     interpret_mizuho_detail_fetch,
 )
 
 
-def test_interpret_404_returns_empty():
-    assert interpret_mizuho_detail_fetch("https://x/", 404, "gone", "<html/>") == b""
+def test_interpret_404_raises_listing_ended():
+    with pytest.raises(ListingEndedException):
+        interpret_mizuho_detail_fetch("https://x/", 404, "404", "<html/>")
 
 
-def test_interpret_410_returns_empty():
-    assert interpret_mizuho_detail_fetch("https://x/", 410, "gone", "<html/>") == b""
+def test_interpret_410_raises_listing_ended():
+    with pytest.raises(ListingEndedException):
+        interpret_mizuho_detail_fetch("https://x/", 410, "gone", "<html/>")
 
 
 def test_interpret_403_status_raises():

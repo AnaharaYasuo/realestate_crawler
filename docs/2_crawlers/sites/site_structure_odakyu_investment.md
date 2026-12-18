@@ -83,3 +83,7 @@
 
 ## 更新履歴 (Auto-Heal Batch #2044)
 - `OdakyuParser._parsePropertyDetailPage`: 交通欄に徒歩・バス所要時間が未記載の場合、ページ内周辺情報の駅距離表記（`駅 約XXXXm`）から徒歩分数（`ceil(m / 80)`）をフォールバック抽出する仕様を追加。
+
+## 更新履歴 (Issue #2305)
+- `UrlRouter` (`src/crawler/package/utils/url_router.py`): `https://ls1.odakyu-chukai.com/properties/[PROPERTY_ID]` パターンを `OdakyuInvestmentParser` / `OdakyuInvestment` へルーティング対象として登録し、TTL 再クロール時の `unresolved_url` を解消する。
+
