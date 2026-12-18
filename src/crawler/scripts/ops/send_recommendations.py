@@ -439,6 +439,16 @@ def _select_balanced_investment_for_stage2(cands: list, quota: int) -> list:
     return selected
 
 
+# 一次スクリーニング（Stage 1）の種別別ピックアップ上限 (Issue #2302)
+# 一棟アパート・投資戸建は各70件、それ以外（マンション・戸建・土地）は各10件（計最大170件）
+STAGE1_CATEGORY_QUOTAS: dict[str, int] = {
+    "mansion": 10,
+    "kodate": 10,
+    "tochi": 10,
+    "invest_apartment": 70,
+    "invest_kodate": 70,
+}
+
 # 二次スクリーニング後の種別別日次配信上限 (Issue #2279)
 # 投資用アパート・インベストメント戸建に注力（各5件）、それ以外は各1件（計最大13件）
 STAGE2_CATEGORY_QUOTAS: dict[str, int] = {
@@ -448,6 +458,59 @@ STAGE2_CATEGORY_QUOTAS: dict[str, int] = {
     "invest_apartment": 5,
     "invest_kodate": 5,
 }
+
+
+def is_report_generated(eval_rec) -> bool:
+    """既に AI 定性評価レポートが作成済み（investment_rating または ai_evaluation_summary が設定済み）かを判定する (Issue #2302)。"""
+    if eval_rec is None:
+        return False
+    for attr in ("investment_rating", "ai_evaluation_summary"):
+        val = getattr(eval_rec, attr, None)
+        if isinstance(val, str) and val.strip():
+            return True
+    return False
+
+
+def _select_stage1_candidates(
+    matched_candidates: list,
+    category_quotas: dict[str, int] | None = None,
+) -> dict[str, list]:
+    """
+    一次スクリーニング（Stage 1）: レポート作成済み物件を除外した上で、
+    優先度降順で種別・投資サブ種別ごとの独立上限（既定 STAGE1_CATEGORY_QUOTAS）までピックアップする (Issue #2302)。
+    """
+    effective_quotas = category_quotas or STAGE1_CATEGORY_QUOTAS
+    candidates_by_category: dict[str, list] = {
+        "mansion": [],
+        "kodate": [],
+        "tochi": [],
+        "investment": [],
+    }
+    inv_subchannel_counts = {"invest_apartment": 0, "invest_kodate": 0}
+    inv_subchannel_quotas = {
+        "invest_apartment": max(0, effective_quotas.get("invest_apartment", 70)),
+        "invest_kodate": max(0, effective_quotas.get("invest_kodate", 70)),
+    }
+
+    sorted_candidates = sorted(matched_candidates, key=lambda x: x[0], reverse=True)
+    for c in sorted_candidates:
+        eval_rec, prop = c[1], c[2]
+        if is_report_generated(eval_rec):
+            continue
+        cat = _get_property_category(getattr(eval_rec, "property_type", None))
+        if cat not in candidates_by_category:
+            continue
+        if cat == "investment":
+            subch = _classify_investment_subchannel(eval_rec, prop)
+            if inv_subchannel_counts.get(subch, 0) < inv_subchannel_quotas.get(subch, 0):
+                candidates_by_category[cat].append(c)
+                inv_subchannel_counts[subch] = inv_subchannel_counts.get(subch, 0) + 1
+        else:
+            cat_limit = max(0, effective_quotas.get(cat, 10))
+            if len(candidates_by_category[cat]) < cat_limit:
+                candidates_by_category[cat].append(c)
+
+    return candidates_by_category
 
 
 def _select_investment_by_subchannel_quotas(
@@ -978,6 +1041,11 @@ def is_depopulated_station_area(prop) -> bool:
     return True
 
 def _evaluate_candidate(eval_rec, prop) -> tuple:
+    # レポート作成済み物件は Stage 1 候補から除外 (Issue #2302)
+    if is_report_generated(eval_rec):
+        logger.info(f"Skipping alert (report already generated): {getattr(prop, 'pageUrl', '')}")
+        return False, "", 0.0
+
     asking_price = getattr(prop, "price", 0)
     if not asking_price or asking_price <= 0:
         return False, "", 0.0
@@ -1474,6 +1542,8 @@ def _fetch_recommendation_candidates(limit: int = 3000):
             Q(is_first_stage_passed=False)
             | Q(first_stage_predicted_price=0)
             | Q(heal_status__in=["detected", "heal_requested", "ready_for_recrawl", "recrawled_pending_ml", "source_data_invalid"])
+            | Q(ai_evaluation_summary__gt="")
+            | Q(investment_rating__gt="")
         )
 
     all_types = [
@@ -1628,41 +1698,11 @@ def send_recommendations():
         logger.info("\n" + banner)
         return
 
-    # Stage 1: 物件種別ごとに割安度上位を抽出 (Issue #1311, #1327, #1343, #2279)
-    STAGE1_PER_CATEGORY_LIMIT = 50
-
-    candidates_by_category: dict[str, list] = {
-        "mansion": [],
-        "kodate": [],
-        "tochi": [],
-        "investment": [],
-    }
-    inv_subchannel_counts = {"invest_apartment": 0, "invest_kodate": 0}
-    inv_subchannel_limit = STAGE1_PER_CATEGORY_LIMIT // 2
-
-    # 各カテゴリごとに優先度順ソート（investment は一棟アパートと投資戸建の双方が Stage 1 枠に入るよう考慮）
-    matched_candidates.sort(key=lambda x: x[0], reverse=True)
-    overflow_inv = []
-    for c in matched_candidates:
-        cat = _get_property_category(c[1].property_type)
-        if cat not in candidates_by_category:
-            continue
-        if len(candidates_by_category[cat]) >= STAGE1_PER_CATEGORY_LIMIT:
-            continue
-        if cat == "investment":
-            subch = _classify_investment_subchannel(c[1], c[2])
-            if inv_subchannel_counts.get(subch, 0) < inv_subchannel_limit:
-                candidates_by_category[cat].append(c)
-                inv_subchannel_counts[subch] = inv_subchannel_counts.get(subch, 0) + 1
-            else:
-                overflow_inv.append(c)
-        else:
-            candidates_by_category[cat].append(c)
-
-    for c in overflow_inv:
-        if len(candidates_by_category["investment"]) >= STAGE1_PER_CATEGORY_LIMIT:
-            break
-        candidates_by_category["investment"].append(c)
+    # Stage 1: レポート作成済み物件を除外し、種別別ピックアップ上限（投資アパート70件・投資戸建70件・その他各10件）で抽出 (Issue #1311, #1327, #1343, #2279, #2302)
+    candidates_by_category = _select_stage1_candidates(
+        matched_candidates,
+        category_quotas=STAGE1_CATEGORY_QUOTAS,
+    )
 
     stage1_total = sum(len(v) for v in candidates_by_category.values())
     stage1_summary = ", ".join(f"{k}: {len(v)}件" for k, v in candidates_by_category.items())

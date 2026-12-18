@@ -997,21 +997,23 @@ AI定性評価（`report_generator.py`）ではプロンプトに上記除外ル
 
 ---
 
-## 割安物件通知の種別別配信枠仕様 (Issue #2279)
+## 割安物件通知の種別別ピックアップ・配信枠仕様 (Issue #2279, #2302)
 
-日次の割安物件Slack通知（`src/crawler/scripts/ops/send_recommendations.py`）において、投資用アパートおよびインベストメント戸建に注力した配信を行うため、二次スクリーニング（Stage 2）の配信枠（`STAGE2_CATEGORY_QUOTAS`）を以下の通り種別・サブ種別ごとに個別定義する。
+日次の割安物件Slack通知（`src/crawler/scripts/ops/send_recommendations.py`）において、投資用アパートおよびインベストメント戸建に注力し、かつ既評価済み物件の再ピックアップを防止するため、一次スクリーニング（Stage 1: `STAGE1_CATEGORY_QUOTAS`）および二次スクリーニング（Stage 2: `STAGE2_CATEGORY_QUOTAS`）の枠と除外条件を以下の通り定義する。
 
-| カテゴリ / サブ種別 | 通知先 Slack チャンネル | 日次配信上限（件） | 備考 |
-| :--- | :--- | :---: | :--- |
-| 一棟アパート (`invest_apartment`) | `goodproperty-invest-apartment` | **5件** | 注力種別。独立枠で上位5件を選抜 |
-| インベストメント戸建 (`invest_kodate`) | `goodproperty-invest-kodate` | **5件** | 注力種別。独立枠で上位5件を選抜 |
-| 中古マンション (`mansion`) | `goodproperty-mansion` | **1件** | 実需枠。最上位1件のみ配信 |
-| 中古戸建 (`kodate`) | `goodproperty-kodate` | **1件** | 実需枠。最上位1件のみ配信 |
-| 土地 (`tochi`) | `goodproperty-tochi` | **1件** | 実需枠。最上位1件のみ配信 |
+| カテゴリ / サブ種別 | 通知先 Slack チャンネル | Stage 1 ピックアップ上限（件） | Stage 2 日次配信上限（件） | 備考 |
+| :--- | :--- | :---: | :---: | :--- |
+| 一棟アパート (`invest_apartment`) | `goodproperty-invest-apartment` | **70件** | **5件** | 注力種別。独立枠で上位を選抜 |
+| インベストメント戸建 (`invest_kodate`) | `goodproperty-invest-kodate` | **70件** | **5件** | 注力種別。独立枠で上位を選抜 |
+| 中古マンション (`mansion`) | `goodproperty-mansion` | **10件** | **1件** | 実需枠 |
+| 中古戸建 (`kodate`) | `goodproperty-kodate` | **10件** | **1件** | 実需枠 |
+| 土地 (`tochi`) | `goodproperty-tochi` | **10件** | **1件** | 実需枠 |
 
 ### 選抜不変条件
-1. **投資サブ種別の独立枠制御**: `invest_apartment` と `invest_kodate` は互いに枠を食い合わず、それぞれ独立して最大5件までキャピタルゲイン優先スコア（`_rank_by_capital_gain_score`）降順で選抜する。一方の候補が5件未満であっても、もう一方の上限（5件）を超えて補充しない。
-2. **その他種別の1件制限**: `mansion` / `kodate` / `tochi` はそれぞれキャピタルゲイン優先スコア最上位の1件のみを選抜する。
-3. **合計最大配信数**: 全5チャンネル合計で日次最大 **13件**（5 + 5 + 1 + 1 + 1）とする。
-4. **後方互換性**: `_select_two_stage_recommendations()` に対して明示的に `quota_per_category: int` が指定された場合は従来のカテゴリ一律枠動作を維持し、デフォルト（`quota_per_category=None`）または `category_quotas` 指定時は `STAGE2_CATEGORY_QUOTAS` に従う。
+1. **レポート作成済み物件の Stage 1 除外 (Issue #2302)**: 既に AI 定性評価レポートが作成済み（`PropertyEvaluation.investment_rating` または `PropertyEvaluation.ai_evaluation_summary` が非空文字列）の物件は、DB 候補取得（`_fetch_recommendation_candidates`）、候補評価（`_evaluate_candidate`）、および Stage 1 選抜（`_select_stage1_candidates`）のすべてにおいて対象外とする（`is_report_generated`）。
+2. **Stage 1 種別別独立枠制御 (Issue #2302)**: `STAGE1_CATEGORY_QUOTAS` に従い、優先度降順で `invest_apartment` 70件・`invest_kodate` 70件・`mansion` / `kodate` / `tochi` 各10件（合計最大 **170件**）をピックアップする。投資サブ種別間で枠の相互侵食（overflow補充）は行わない。
+3. **Stage 2 投資サブ種別の独立枠制御 (Issue #2279)**: `invest_apartment` と `invest_kodate` は互いに枠を食い合わず、それぞれ独立して最大5件までキャピタルゲイン優先スコア（`_rank_by_capital_gain_score`）降順で選抜する。一方の候補が5件未満であっても、もう一方の上限（5件）を超えて補充しない。
+4. **Stage 2 その他種別の1件制限**: `mansion` / `kodate` / `tochi` はそれぞれキャピタルゲイン優先スコア最上位の1件のみを選抜する。全5チャンネル合計で日次最大 **13件**（5 + 5 + 1 + 1 + 1）とする。
+5. **後方互換性**: `_select_two_stage_recommendations()` に対して明示的に `quota_per_category: int` が指定された場合は従来のカテゴリ一律枠動作を維持し、デフォルト（`quota_per_category=None`）または `category_quotas` 指定時は `STAGE2_CATEGORY_QUOTAS` に従う。
+
 
