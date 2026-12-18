@@ -656,14 +656,19 @@ class KenbiyaParserBase(ParserBase):
             await asyncio.sleep(sleep_duration)
 
     @staticmethod
-    async def _goto_with_home_warmup(page: Any, url: str) -> None:
+    async def _goto_with_home_warmup(page: Any, url: str) -> Any:
         if url.rstrip("/") != KENBIYA_HOME_URL.rstrip("/"):
-            await page.goto(
+            home_resp = await page.goto(
                 KENBIYA_HOME_URL,
                 wait_until="domcontentloaded",
                 timeout=DEFAULT_PLAYWRIGHT_GOTO_TIMEOUT_MS,
             )
-        await page.goto(
+            home_status = getattr(home_resp, "status", None)
+            if isinstance(home_status, int) and home_status in (403, 429):
+                raise ServerBusyException(
+                    f"Kenbiya Playwright home warmup blocked (HTTP {home_status}): {url}"
+                )
+        return await page.goto(
             url,
             wait_until="domcontentloaded",
             timeout=DEFAULT_PLAYWRIGHT_GOTO_TIMEOUT_MS,
@@ -724,7 +729,12 @@ class KenbiyaParserBase(ParserBase):
                         _block_unnecessary_resources,
                     )
                     try:
-                        await self._goto_with_home_warmup(page, url)
+                        resp = await self._goto_with_home_warmup(page, url)
+                        resp_status = getattr(resp, "status", None)
+                        if isinstance(resp_status, int) and resp_status in (403, 429):
+                            raise ServerBusyException(
+                                f"Kenbiya Playwright WAF/403 blocked (HTTP {resp_status}): {url}"
+                            )
                         await page.wait_for_timeout(1500)
                         content_str = await page.content()
                         return content_str.encode("utf-8")
@@ -744,6 +754,8 @@ class KenbiyaParserBase(ParserBase):
             pw_bytes = await self._fetch_with_playwright(url)
             if pw_bytes and b"403 Forbidden" not in pw_bytes[:512] and b"429 Too Many Requests" not in pw_bytes[:512]:
                 return pw_bytes
+        except ServerBusyException:
+            raise
         except Exception as pw_err:
             logging.warning(f"Kenbiya Playwright fallback failed for {url}: {pw_err}")
         return None
@@ -761,20 +773,6 @@ class KenbiyaParserBase(ParserBase):
             or "お探しの情報は見つかりませんでした" in text
         )
 
-    async def _raise_if_403_not_found(
-        self, response: aiohttp.ClientResponse, url: str
-    ) -> None:
-        if response.status != 403:
-            return
-        try:
-            body = await response.read()
-        except Exception:
-            body = b""
-        if self._is_not_found_html(body):
-            raise ListingEndedException(
-                f"Kenbiya listing not found (HTTP 403 not_found page): {url}"
-            )
-
     async def _handle_response_or_403(
         self,
         session: aiohttp.ClientSession,
@@ -784,12 +782,15 @@ class KenbiyaParserBase(ParserBase):
         max_timeouts: int,
     ) -> Optional[bytes]:
         if response.status in (403, 429):
-            await self._raise_if_403_not_found(response, url)
+            # Issue #2299: Kenbiya returns HTTP 403 with a disguised id="not_found" HTML page
+            # even for https://www.kenbiya.com/ when blocking cloud/datacenter IPs.
+            # Never treat HTTP 403 as ListingEndedException; attempt Playwright fallback and
+            # raise ServerBusyException if blocked.
             pw_content = await self._try_playwright_on_403(session, response.status, url)
             if pw_content is not None:
                 if self._is_not_found_html(pw_content):
                     raise ListingEndedException(
-                        f"Kenbiya listing not found (Playwright not_found page): {url}"
+                        f"Kenbiya listing not found (Playwright HTTP 200/404 not_found page): {url}"
                     )
                 return pw_content
             if response.status == 403:

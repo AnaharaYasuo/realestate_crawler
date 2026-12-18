@@ -85,3 +85,10 @@
   - `KenbiyaParserBase._parse_traffic` で `"バス" in traffic_text` かつ `busUse1` 未設定時は `self._apply_bus_fields` へフォールバックする。
   - `BaseParser._apply_bus_fields` で1行目に駅名のみ・2行目に `バスN分` がある複数行テキストもフォールバック抽出する。
 
+## 仕様追記 (2026-12-18 #2299)
+- **HTTP 403 偽装 `not_found` ブロックページによる誤 Delist 防止**:
+  - 健美家はクラウド IP 等からのアクセスをブロックする際、トップページ（`https://www.kenbiya.com/`）や一覧ページを含めた全 URL に対して HTTP 403 と偽装 404 HTML（`id="not_found"` / `ページが見つかりませんでした`）を返す。
+  - `KenbiyaParserBase._handle_response_or_403` は HTTP 403 レスポンスを `ListingEndedException` と判定せず、`ServerBusyException`（アクセスブロック／一時スキップ）として扱う。
+  - `KenbiyaParserBase._fetch_with_playwright` / `_goto_with_home_warmup` は Playwright の `page.goto()` が返す HTTP ステータス（ホームウォームアップ・ターゲット URL 双方）を検証し、`403` / `429` の場合は偽装 `not_found` HTML を返却せず `ServerBusyException` を送出する。真の掲載終了（`ListingEndedException`）は HTTP 404 または HTTP 200 上の `not_found` / 終了文言ページのみに限定する。
+
+
