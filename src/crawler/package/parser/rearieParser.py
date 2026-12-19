@@ -41,7 +41,8 @@ class RearieParser(ParserBase):
         return super()._parsePriceStr(response, specs)
 
     BASE_URL = 'https://homes.panasonic.com'
-    ALLOWED_DOMAINS: tuple[str, ...] = ("homes.panasonic.com", "phfudousan.repros.jp")
+    REPROS_API_DOMAIN = "phfudousan.repros.jp"
+    ALLOWED_DOMAINS: tuple[str, ...] = ("homes.panasonic.com", REPROS_API_DOMAIN)
     DETAIL_HTML_FILENAME = "detail.html"
     property_type = ""
 
@@ -77,7 +78,7 @@ class RearieParser(ParserBase):
         query = urllib.parse.urlencode(clean_params)
         return urllib.parse.urlunparse((parsed.scheme, parsed.netloc, parsed.path, parsed.params, query, parsed.fragment))
 
-    BASE_API_URL = "https://phfudousan.repros.jp"
+    BASE_API_URL = f"https://{REPROS_API_DOMAIN}"
     REPROS_KEY = "32df8d8a-58fb-5d59-ab6a-6e6c09239add"
     REPROS_HEADERS = {
         'Accept': 'application/json, text/javascript, */*; q=0.01',
@@ -112,7 +113,7 @@ class RearieParser(ParserBase):
         return {}
 
     async def getResponseBs(self, session, url, charset=None) -> BeautifulSoup:
-        if "phfudousan.repros.jp" in url:
+        if self.REPROS_API_DOMAIN in url:
             data = await self._fetch_repros_json(session, url)
             soup = BeautifulSoup("<html><body></body></html>", "html.parser")
             soup._json_data = data.get("data", data)
