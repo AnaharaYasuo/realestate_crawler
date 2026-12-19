@@ -80,7 +80,7 @@ class TestRunAllCrawlersInfraCliAndRecovery:
         monkeypatch.setattr("sys.argv", ["run_all_crawlers.py"])
         args_default = runner.parse_args()
         assert args_default.ensure_local_prod_infra is False
-        assert args_default.infra_backend == "auto"
+        assert args_default.infra_backend == "python"
         assert args_default.no_stop_proxysql_on_exit is False
 
         monkeypatch.setattr(

@@ -1,57 +1,53 @@
-"""Unit tests for unified ProxySQL VM ZONE_RESOURCE_POOL_EXHAUSTED machine-type fallback (Issue #2257)."""
+"""Unit tests for unified ProxySQL VM ZONE_RESOURCE_POOL_EXHAUSTED machine-type fallback (Issue #2257 / #2322)."""
 
-from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 from package.utils import gcp_resources
+from package.utils.gcp_iap_tunnel import ZoneResourcePoolExhaustedError
 
 
-def test_retry_start_with_fallback_machine_types_gcloud_steps_through_candidates() -> None:
-    calls: list[list[str]] = []
+def test_retry_start_with_fallback_machine_types_rest_steps_through_candidates() -> None:
+    chosen_types: list[str] = []
+    client = MagicMock()
 
-    def fake_runner(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
-        calls.append(cmd)
-        if "set-machine-type" in cmd:
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-        # Fail e2-small with ZONE_RESOURCE_POOL_EXHAUSTED, succeed on g1-small
-        if any("--machine-type=e2-small" in c for c in calls) and not any(
-            "--machine-type=g1-small" in c for c in calls
-        ):
-            return SimpleNamespace(returncode=1, stdout="", stderr="ZONE_RESOURCE_POOL_EXHAUSTED")
-        return SimpleNamespace(returncode=0, stdout="started", stderr="")
+    def fake_set(project_id: str, zone: str, instance_name: str, *, machine_type: str, timeout_sec: float = 60.0) -> None:
+        chosen_types.append(machine_type)
 
-    ok, chosen = gcp_resources.retry_start_with_fallback_machine_types_gcloud(
-        "gcloud",
+    def fake_start(project_id: str, zone: str, instance_name: str, *, timeout_sec: float = 120.0) -> None:
+        if chosen_types and chosen_types[-1] == "e2-small":
+            raise ZoneResourcePoolExhaustedError("ZONE_RESOURCE_POOL_EXHAUSTED")
+
+    client.set_machine_type.side_effect = fake_set
+    client.start_instance.side_effect = fake_start
+
+    ok, chosen = gcp_resources.retry_start_with_fallback_machine_types_rest(
+        client,
+        "sumifu",
         "proxysql-instance-prod",
         "asia-northeast1-a",
-        project_id="sumifu",
         current_machine_type="e2-micro",
-        run_cmd=fake_runner,
     )
 
     assert ok is True
     assert chosen == "g1-small"
-    assert any("--machine-type=e2-small" in c for c in calls)
-    assert any("--machine-type=g1-small" in c for c in calls)
-    assert not any("--machine-type=e2-micro" in c for c in calls)
+    assert "e2-small" in chosen_types
+    assert "g1-small" in chosen_types
+    assert "e2-micro" not in chosen_types
 
 
-def test_retry_start_with_fallback_machine_types_gcloud_stops_on_non_exhausted_error() -> None:
-    calls: list[list[str]] = []
+def test_retry_start_with_fallback_machine_types_rest_stops_on_non_exhausted_error() -> None:
+    client = MagicMock()
+    client.start_instance.side_effect = RuntimeError("PERMISSION_DENIED")
 
-    def fake_runner(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
-        calls.append(cmd)
-        if "set-machine-type" in cmd:
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-        return SimpleNamespace(returncode=1, stdout="", stderr="PERMISSION_DENIED")
-
-    ok, err = gcp_resources.retry_start_with_fallback_machine_types_gcloud(
-        "gcloud",
+    ok, err = gcp_resources.retry_start_with_fallback_machine_types_rest(
+        client,
+        "sumifu",
         "proxysql-instance-prod",
         "asia-northeast1-a",
         current_machine_type="e2-micro",
-        run_cmd=fake_runner,
     )
 
     assert ok is False
     assert "PERMISSION_DENIED" in err
-    assert len(calls) == 2  # set-machine-type + start for first candidate only
+    assert client.set_machine_type.call_count == 1
+    assert client.start_instance.call_count == 1

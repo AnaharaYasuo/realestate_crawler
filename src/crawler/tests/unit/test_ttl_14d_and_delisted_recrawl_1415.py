@@ -323,55 +323,46 @@ class TestDirectCrawlOutcomes:
 
 class TestLocalProdInfraContext:
     def test_starts_proxysql_and_iap_tunnel_verifies_select1_and_cleans_up(self):
-        fake_tunnel_proc = MagicMock()
-        fake_tunnel_proc.poll.return_value = None
+        fake_rest = MagicMock()
+        fake_rest.get_instance_status.side_effect = ["TERMINATED", "RUNNING"]
 
-        port_checks = iter([False, False, True])
-        status_checks = iter(["TERMINATED", "RUNNING"])
-
-        run_calls: list[list[str]] = []
-
-        def fake_run_cmd(cmd: list[str], **kwargs):
-            run_calls.append(cmd)
-            if "describe" in cmd:
-                return SimpleNamespace(returncode=0, stdout=next(status_checks), stderr="")
-            return SimpleNamespace(returncode=0, stdout="UPDATED", stderr="")
+        fake_tunnel = MagicMock()
+        fake_tunnel.is_alive.return_value = True
 
         with (
-            patch.object(ttl_recrawl, "_run_headless_cmd", side_effect=fake_run_cmd),
-            patch.object(ttl_recrawl, "_is_tcp_port_open", side_effect=lambda *a, **kw: next(port_checks)),
-            patch.object(ttl_recrawl, "_spawn_iap_tunnel_process", return_value=fake_tunnel_proc) as spawn_mock,
+            patch.object(ttl_recrawl, "GceRestClient", return_value=fake_rest),
+            patch.object(ttl_recrawl, "_is_tcp_port_open", return_value=False),
+            patch.object(ttl_recrawl, "PurePythonIapTunnelServer", return_value=fake_tunnel) as tunnel_cls,
             patch.object(ttl_recrawl, "verify_db_select_one", return_value=True) as db_verify_mock,
             patch.object(ttl_recrawl, "_run_safe_proxysql_stop_check") as safe_stop_mock,
             patch("time.sleep"),
         ):
             with ttl_recrawl.LocalProdInfraContext(
-                gcloud_bin="gcloud.cmd",
                 project_id="sumifu",
                 zone="asia-northeast1-a",
                 instance_name="proxysql-instance-prod",
                 local_host="127.0.0.1",
                 local_port=6033,
                 stop_if_idle_on_exit=True,
+                enable_tunnel_watchdog=False,
             ) as ctx:
                 assert ctx.started_proxysql is True
                 assert ctx.started_tunnel is True
 
-        assert any("start" in c for c in run_calls)
-        spawn_mock.assert_called_once()
-        assert ctx._tunnel_err_fp is None
-        assert ctx._tunnel_err_path is None
+        fake_rest.start_instance.assert_called_once_with(
+            "sumifu", "asia-northeast1-a", "proxysql-instance-prod", timeout_sec=120.0
+        )
+        tunnel_cls.assert_called_once()
+        fake_tunnel.start.assert_called_once()
         db_verify_mock.assert_called_once()
-        fake_tunnel_proc.terminate.assert_called_once()
+        fake_tunnel.stop.assert_called_once()
         safe_stop_mock.assert_called_once()
 
     def test_fail_fast_when_db_select_one_fails(self):
+        fake_rest = MagicMock()
+        fake_rest.get_instance_status.return_value = "RUNNING"
         with (
-            patch.object(
-                ttl_recrawl,
-                "_run_headless_cmd",
-                return_value=SimpleNamespace(returncode=0, stdout="RUNNING", stderr=""),
-            ),
+            patch.object(ttl_recrawl, "GceRestClient", return_value=fake_rest),
             patch.object(ttl_recrawl, "_is_tcp_port_open", return_value=True),
             patch.object(
                 ttl_recrawl,
@@ -381,31 +372,27 @@ class TestLocalProdInfraContext:
         ):
             with pytest.raises(OperationalError):
                 with ttl_recrawl.LocalProdInfraContext(
-                    gcloud_bin="gcloud.cmd",
                     stop_if_idle_on_exit=False,
                 ):
                     pass
 
     def test_reuses_existing_running_proxysql_and_open_tunnel_without_killing_foreign_tunnel(self):
+        fake_rest = MagicMock()
+        fake_rest.get_instance_status.return_value = "RUNNING"
         with (
-            patch.object(
-                ttl_recrawl,
-                "_run_headless_cmd",
-                return_value=SimpleNamespace(returncode=0, stdout="RUNNING", stderr=""),
-            ),
+            patch.object(ttl_recrawl, "GceRestClient", return_value=fake_rest),
             patch.object(ttl_recrawl, "_is_tcp_port_open", return_value=True),
-            patch.object(ttl_recrawl, "_spawn_iap_tunnel_process") as spawn_mock,
+            patch.object(ttl_recrawl, "PurePythonIapTunnelServer") as tunnel_cls,
             patch.object(ttl_recrawl, "verify_db_select_one", return_value=True),
             patch.object(ttl_recrawl, "_run_safe_proxysql_stop_check") as safe_stop_mock,
         ):
             with ttl_recrawl.LocalProdInfraContext(
-                gcloud_bin="gcloud.cmd",
                 stop_if_idle_on_exit=True,
             ) as ctx:
                 assert ctx.started_proxysql is False
                 assert ctx.started_tunnel is False
 
-        spawn_mock.assert_not_called()
+        tunnel_cls.assert_not_called()
         # Did not start ProxySQL itself -> should not force stop check unless requested
         safe_stop_mock.assert_not_called()
 
@@ -589,23 +576,12 @@ class TestBatchConcurrencyAndCliMain:
         assert res == "unresolved_url"
 
     def test_low_level_infra_helpers(self):
-        assert isinstance(ttl_recrawl._resolve_gcloud_binary("gcloud.cmd"), str)
-        assert ttl_recrawl._resolve_gcloud_binary("gcloud.cmd") == "gcloud.cmd"
-
         with patch("socket.socket") as sock_cls:
             sock_inst = MagicMock()
             sock_inst.connect_ex.return_value = 0
             sock_cls.return_value = sock_inst
             assert ttl_recrawl._is_tcp_port_open("127.0.0.1", 6033) is True
             sock_inst.close.assert_called_once()
-
-        with patch("subprocess.Popen") as popen_mock:
-            ttl_recrawl._spawn_iap_tunnel_process(
-                "gcloud.cmd", "sumifu", "asia-northeast1-a", "proxysql-instance-prod", "127.0.0.1", 6033
-            )
-            popen_mock.assert_called_once()
-            popen_kwargs = popen_mock.call_args.kwargs
-            assert popen_kwargs.get("stderr") is not ttl_recrawl.subprocess.PIPE
 
         with (
             patch.object(ttl_recrawl, "close_old_connections"),
@@ -670,33 +646,27 @@ class TestIssue1421ColdBootAndWorkerPool:
         monkeypatch.delenv("STORAGE_BACKEND", raising=False)
         monkeypatch.delenv("GCS_BUCKET_NAME", raising=False)
 
-        first_proc = MagicMock()
-        # Alive during startup, then exited (rc=1) when watchdog checks
-        first_proc.poll.side_effect = [None, 1, 1]
-        first_proc.returncode = 1
+        fake_rest = MagicMock()
+        fake_rest.get_instance_status.return_value = "RUNNING"
 
-        second_proc = MagicMock()
-        second_proc.poll.return_value = None
+        first_tunnel = MagicMock()
+        first_tunnel.is_alive.return_value = False
 
-        port_checks = iter([False, True, False, True])
+        second_tunnel = MagicMock()
+        second_tunnel.is_alive.return_value = True
 
         with (
+            patch.object(ttl_recrawl, "GceRestClient", return_value=fake_rest),
+            patch.object(ttl_recrawl, "_is_tcp_port_open", return_value=False),
             patch.object(
                 ttl_recrawl,
-                "_run_headless_cmd",
-                return_value=SimpleNamespace(returncode=0, stdout="RUNNING", stderr=""),
-            ),
-            patch.object(ttl_recrawl, "_is_tcp_port_open", side_effect=lambda *a, **kw: next(port_checks)),
-            patch.object(
-                ttl_recrawl,
-                "_spawn_iap_tunnel_process",
-                side_effect=[first_proc, second_proc],
-            ) as spawn_mock,
+                "PurePythonIapTunnelServer",
+                side_effect=[first_tunnel, second_tunnel],
+            ) as tunnel_cls,
             patch.object(ttl_recrawl, "verify_db_select_one", return_value=True),
             patch("time.sleep"),
         ):
             with ttl_recrawl.LocalProdInfraContext(
-                gcloud_bin="gcloud.cmd",
                 stop_if_idle_on_exit=False,
                 enable_tunnel_watchdog=False,
             ) as ctx:
@@ -707,20 +677,21 @@ class TestIssue1421ColdBootAndWorkerPool:
                 restarted = ctx.ensure_tunnel_alive()
                 assert restarted is True
 
-        assert spawn_mock.call_count == 2
-        second_proc.terminate.assert_called_once()
+        assert tunnel_cls.call_count == 2
+        first_tunnel.stop.assert_called_once()
+        second_tunnel.stop.assert_called_once()
 
     def test_exit_keeps_iap_tunnel_alive_when_other_crawlers_active(self):
-        fake_proc = MagicMock()
-        fake_proc.poll.return_value = None
+        fake_tunnel = MagicMock()
+        fake_tunnel.is_alive.return_value = True
         ctx = ttl_recrawl.LocalProdInfraContext(stop_if_idle_on_exit=False, enable_tunnel_watchdog=False)
         ctx.started_tunnel = True
-        ctx._tunnel_proc = fake_proc
+        ctx._py_tunnel = fake_tunnel
 
         with patch.object(ctx, "_has_other_active_crawler_processes", return_value=True):
             ctx.__exit__(None, None, None)
 
-        fake_proc.terminate.assert_not_called()
+        fake_tunnel.stop.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_crawl_ttl_expired_targets_async_uses_bounded_worker_pool_and_shared_session(self):
@@ -1160,7 +1131,6 @@ class TestIssue1427ConcurrencyDefaultsAndStopAtJst:
             patch.object(ttl_recrawl, "_run_safe_proxysql_stop_check") as stop_mock,
         ):
             with ttl_recrawl.LocalProdInfraContext(
-                gcloud_bin="gcloud.cmd",
                 stop_if_idle_on_exit=True,
                 force_stop_proxysql_on_exit=True,
             ):

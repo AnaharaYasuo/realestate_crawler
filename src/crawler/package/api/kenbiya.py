@@ -161,106 +161,114 @@ def _get_local_proxysql_target() -> tuple[str, int] | None:
     return db_host, db_port
 
 
+from package.utils.gcp_iap_tunnel import (
+    GceRestClient,
+    PurePythonIapTunnelServer,
+    ZoneResourcePoolExhaustedError,
+    ensure_gcp_credentials_env,
+)
 from package.utils.gcp_resources import (
     PROXYSQL_VM_FALLBACK_MACHINE_TYPES,
-    retry_start_with_fallback_machine_types_gcloud,
+    retry_start_with_fallback_machine_types_rest,
 )
+
+_kenbiya_iap_tunnel: PurePythonIapTunnelServer | None = None
+
+
+def _resolve_gcp_project_id(project_id: str | None = None) -> str:
+    return project_id or os.getenv("GCP_PROJECT") or os.getenv("GOOGLE_CLOUD_PROJECT") or "sumifu"
 
 
 def _retry_proxysql_vm_start_with_fallback_machine_types(
-    gcloud_bin: str,
+    client: GceRestClient,
+    project_id: str,
     vm_name: str,
     vm_zone: str,
     current_machine_type: str = "",
 ) -> bool:
-    ok, _ = retry_start_with_fallback_machine_types_gcloud(
-        gcloud_bin,
+    ok, _ = retry_start_with_fallback_machine_types_rest(
+        client,
+        project_id,
         vm_name,
         vm_zone,
         current_machine_type=current_machine_type,
-        run_cmd=subprocess.run,
         log_prefix="[KENBIYA_PROXYSQL_RECOVERY]",
         candidates=PROXYSQL_VM_FALLBACK_MACHINE_TYPES,
     )
     return ok
 
 
-def _retry_proxysql_vm_start_with_e2_small(gcloud_bin: str, vm_name: str, vm_zone: str) -> bool:
-    return _retry_proxysql_vm_start_with_fallback_machine_types(gcloud_bin, vm_name, vm_zone)
-
-
-def _start_proxysql_vm_if_needed(gcloud_bin: str, vm_name: str, vm_zone: str) -> None:
-    desc = subprocess.run(
-        [
-            gcloud_bin,
-            "compute",
-            "instances",
-            "describe",
-            vm_name,
-            f"--zone={vm_zone}",
-            "--format=value(status,machineType.basename())",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
+def _start_proxysql_vm_if_needed(
+    vm_name: str,
+    vm_zone: str,
+    *,
+    project_id: str | None = None,
+    client: GceRestClient | None = None,
+) -> None:
+    resolved_project = _resolve_gcp_project_id(project_id)
+    rest_client = client or GceRestClient()
+    status, current_machine_type = rest_client.get_instance_status_and_machine_type(
+        resolved_project,
+        vm_zone,
+        vm_name,
     )
-    parts = (desc.stdout or "").strip().split()
-    status = parts[0] if parts else ""
-    current_machine_type = parts[1] if len(parts) > 1 else ""
     if status == "RUNNING":
         return
     logging.info(
         f"[KENBIYA_PROXYSQL_RECOVERY] Starting {vm_name} "
         f"(status={status or 'UNKNOWN'}, machine_type={current_machine_type or 'UNKNOWN'})..."
     )
-    start_res = subprocess.run(
-        [gcloud_bin, "compute", "instances", "start", vm_name, f"--zone={vm_zone}"],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
-    if getattr(start_res, "returncode", 0) != 0:
-        err_output = f"{getattr(start_res, 'stderr', '') or ''}\n{getattr(start_res, 'stdout', '') or ''}"
-        if "ZONE_RESOURCE_POOL_EXHAUSTED" not in err_output:
-            logging.warning(f"[KENBIYA_PROXYSQL_RECOVERY] Failed to start {vm_name}: {err_output.strip()}")
-            return
+    try:
+        rest_client.start_instance(resolved_project, vm_zone, vm_name, timeout_sec=120.0)
+    except ZoneResourcePoolExhaustedError:
         if not _retry_proxysql_vm_start_with_fallback_machine_types(
-            gcloud_bin, vm_name, vm_zone, current_machine_type=current_machine_type
+            rest_client,
+            resolved_project,
+            vm_name,
+            vm_zone,
+            current_machine_type=current_machine_type,
         ):
             return
+    except Exception as exc:  # noqa: BLE001
+        logging.warning(f"[KENBIYA_PROXYSQL_RECOVERY] Failed to start {vm_name}: {exc}")
+        return
     time.sleep(15)
 
 
-def _launch_proxysql_iap_tunnel(gcloud_bin: str, vm_name: str, vm_zone: str, db_host: str, db_port: int) -> None:
-    logging.info(f"[KENBIYA_PROXYSQL_RECOVERY] Starting IAP tunnel to {vm_name}:6033...")
-    popen_kwargs: dict = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-    if os.name == "nt":
-        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
-            subprocess, "DETACHED_PROCESS", 0
-        )
-    else:
-        popen_kwargs["start_new_session"] = True
-    subprocess.Popen(
-        [
-            gcloud_bin,
-            "compute",
-            "start-iap-tunnel",
-            vm_name,
-            "6033",
-            f"--local-host-port={db_host}:{db_port}",
-            f"--zone={vm_zone}",
-        ],
-        **popen_kwargs,
+def _launch_proxysql_iap_tunnel(
+    vm_name: str,
+    vm_zone: str,
+    db_host: str,
+    db_port: int,
+    *,
+    project_id: str | None = None,
+) -> PurePythonIapTunnelServer:
+    global _kenbiya_iap_tunnel
+    if _kenbiya_iap_tunnel is not None:
+        if _kenbiya_iap_tunnel.is_alive():
+            return _kenbiya_iap_tunnel
+        _kenbiya_iap_tunnel.stop()
+        _kenbiya_iap_tunnel = None
+    resolved_project = _resolve_gcp_project_id(project_id)
+    logging.info(f"[KENBIYA_PROXYSQL_RECOVERY] Starting pure-Python IAP tunnel to {vm_name}:6033...")
+    tunnel = PurePythonIapTunnelServer(
+        project_id=resolved_project,
+        zone=vm_zone,
+        instance_name=vm_name,
+        remote_port=6033,
+        local_host=db_host,
+        local_port=db_port,
     )
+    tunnel.start()
+    _kenbiya_iap_tunnel = tunnel
+    return tunnel
 
 
 def _ensure_proxysql_tunnel_ready() -> bool:
     """wan_pppoe 再接続後に ProxySQL VM および IAP トンネル (127.0.0.1:6033) の疎通を確認し、
-    未起動・切断状態であれば VM 起動および IAP トンネル再確立を自動実行する。
+    未起動・切断状態であれば純 Python GCE REST API / IAP WebSocket トンネルで自動復旧する。
     親プロセスが IAP トンネルを管理している場合（CRAWLER_PARENT_MANAGES_PROXYSQL_TUNNEL=1）は、
-    子プロセスから gcloud を起動せず、短時間リトライで親管理トンネルの復旧を待機する。
+    子プロセスからトンネルを起動せず、短時間リトライで親管理トンネルの復旧を待機する。
     """
     target = _get_local_proxysql_target()
     if target is None:
@@ -277,7 +285,7 @@ def _ensure_proxysql_tunnel_ready() -> bool:
     if parent_managed:
         logging.warning(
             "[KENBIYA_PROXYSQL_RECOVERY] Parent manages ProxySQL IAP tunnel (127.0.0.1:6033); "
-            "skipping child gcloud invocation and retrying SELECT 1..."
+            "skipping child tunnel startup and retrying SELECT 1..."
         )
         for _ in range(3):
             time.sleep(2)
@@ -292,12 +300,13 @@ def _ensure_proxysql_tunnel_ready() -> bool:
     logging.warning(
         "[KENBIYA_PROXYSQL_RECOVERY] ProxySQL tunnel (127.0.0.1:6033) is unreachable; checking VM and restarting IAP tunnel..."
     )
-    gcloud_bin = "gcloud.cmd" if os.name == "nt" else "gcloud"
     vm_name = os.getenv("PROXYSQL_VM_NAME", "proxysql-instance-prod")
     vm_zone = os.getenv("PROXYSQL_VM_ZONE", "asia-northeast1-a")
+    project_id = _resolve_gcp_project_id()
     try:
-        _start_proxysql_vm_if_needed(gcloud_bin, vm_name, vm_zone)
-        _launch_proxysql_iap_tunnel(gcloud_bin, vm_name, vm_zone, db_host, db_port)
+        ensure_gcp_credentials_env()
+        _start_proxysql_vm_if_needed(vm_name, vm_zone, project_id=project_id)
+        _launch_proxysql_iap_tunnel(vm_name, vm_zone, db_host, db_port, project_id=project_id)
         for _ in range(10):
             time.sleep(3)
             if _check_proxysql_select1(db_host, db_port):
