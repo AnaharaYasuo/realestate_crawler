@@ -23,5 +23,7 @@
 * GitHub Issue #2175: `poetry update --lock` による Python 依存パッケージ最新化、`curl-cffi` の `pyproject.toml` 統合、`requirements.txt` 同期、`Dockerfile` の旧 `django==5.2.19` ピン留め削除、および npm パッケージ（`@slack/bolt`, `@slack/web-api`）最新化
 * GitHub Issue #2182: 本番 Cloud SQL が MySQL 8.4.13 LTS で稼働していることを確認したため、`django` の `<6.0` 上限を解除し Python 3.14 本番環境で Django 6.x を利用するよう更新
 * GitHub Issue #2249: `poetry update --lock` による Python 依存パッケージ最新化・`requirements.txt` 同期、および npm パッケージ（`@slack/bolt`, `@slack/web-api`）最新化
+* GitHub Issue #2313: Dependabot PR #1670（GitHub Actions `actions/checkout@v7`, `actions/setup-python@v7` / `v7.1.0`）および PR #558（Terraform `hashicorp/google`・`google-beta` `8.12.0`）の採用（Docker Python 3.15 PR #1219 は `minify-html` ビルド非対応のため保留）
+
 
 
