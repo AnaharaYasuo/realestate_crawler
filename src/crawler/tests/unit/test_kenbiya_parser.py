@@ -738,31 +738,40 @@ def test_503_pppoe_rotation_repeats_until_ip_changes(tmp_path, monkeypatch):
 
 
 def test_ensure_proxysql_tunnel_ready_starts_vm_and_tunnel(monkeypatch):
-    """ProxySQL疎通不可時にVM起動およびIAPトンネル再確立を自動実行すること"""
-    from types import SimpleNamespace
+    """ProxySQL疎通不可時に純Python GCE REST APIでVM起動およびIAPトンネル再確立を自動実行すること"""
     from unittest.mock import MagicMock, patch
     from package.api import kenbiya as kenbiya_api
 
     monkeypatch.delenv("IS_CLOUD", raising=False)
     monkeypatch.delenv("K_SERVICE", raising=False)
     monkeypatch.delenv("CLOUD_RUN_JOB", raising=False)
+    monkeypatch.delenv("CRAWLER_PARENT_MANAGES_PROXYSQL_TUNNEL", raising=False)
     monkeypatch.setenv("KENBIYA_PROXYSQL_AUTO_RECOVERY_DISABLED", "false")
     monkeypatch.setenv("DB_HOST", "127.0.0.1")
     monkeypatch.setenv("DB_PORT", "6033")
 
     # 1回目: 疎通不可 -> VM起動＆トンネル起動 -> 2回目: 疎通OK
     checks = iter([False, True])
-    run_mock = MagicMock(return_value=SimpleNamespace(stdout="TERMINATED\n"))
-    popen_mock = MagicMock()
+    fake_rest = MagicMock()
+    fake_rest.get_instance_status_and_machine_type.return_value = ("TERMINATED", "e2-micro")
+    fake_tunnel = MagicMock()
+    fake_tunnel.is_alive.return_value = True
 
-    with patch.object(kenbiya_api, "_check_proxysql_select1", side_effect=lambda *a, **kw: next(checks)), patch.object(
-        kenbiya_api.subprocess, "run", run_mock
-    ), patch.object(kenbiya_api.subprocess, "Popen", popen_mock), patch.object(kenbiya_api.time, "sleep"):
+    with (
+        patch.object(kenbiya_api, "_kenbiya_iap_tunnel", None),
+        patch.object(kenbiya_api, "_check_proxysql_select1", side_effect=lambda *a, **kw: next(checks)),
+        patch.object(kenbiya_api, "ensure_gcp_credentials_env"),
+        patch.object(kenbiya_api, "GceRestClient", return_value=fake_rest),
+        patch.object(kenbiya_api, "PurePythonIapTunnelServer", return_value=fake_tunnel) as tunnel_cls,
+        patch.object(kenbiya_api.time, "sleep"),
+    ):
         ok = kenbiya_api._ensure_proxysql_tunnel_ready()
 
     assert ok is True
-    assert run_mock.call_count == 2  # describe + start
-    popen_mock.assert_called_once()
+    fake_rest.get_instance_status_and_machine_type.assert_called_once()
+    fake_rest.start_instance.assert_called_once()
+    tunnel_cls.assert_called_once()
+    fake_tunnel.start.assert_called_once()
 
 
 def test_stale_tokyo_fallback_detection_and_cooldown_default():

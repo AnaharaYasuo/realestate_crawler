@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import subprocess
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from package.api import kenbiya
 from package.utils import gcp_resources
+from package.utils.gcp_iap_tunnel import ZoneResourcePoolExhaustedError
 from scripts.ops import run_ttl_expired_recrawl
 
 
@@ -123,114 +123,102 @@ class TestGcpResourcesZoneExhaustedFallback:
 
 
 class TestKenbiyaStartProxysqlVmFallback:
-    """Tests for kenbiya._start_proxysql_vm_if_needed."""
+    """Tests for kenbiya._start_proxysql_vm_if_needed (pure-Python GCE REST API)."""
 
     def test_zone_exhausted_switches_to_e2_small_and_retries_once(self) -> None:
-        desc_res = subprocess.CompletedProcess(args=[], returncode=0, stdout="TERMINATED\te2-micro\n", stderr="")
-        start_fail = subprocess.CompletedProcess(
-            args=[], returncode=1, stdout="", stderr="ERROR: ZONE_RESOURCE_POOL_EXHAUSTED"
+        mock_client = MagicMock()
+        mock_client.get_instance_status_and_machine_type.return_value = ("TERMINATED", "e2-micro")
+        mock_client.start_instance.side_effect = [
+            ZoneResourcePoolExhaustedError("ZONE_RESOURCE_POOL_EXHAUSTED"),
+            None,
+        ]
+
+        with patch.object(kenbiya.time, "sleep") as mock_sleep:
+            kenbiya._start_proxysql_vm_if_needed(
+                "proxysql-instance-prod",
+                "asia-northeast1-a",
+                project_id="sumifu",
+                client=mock_client,
+            )
+
+        mock_client.set_machine_type.assert_called_once_with(
+            "sumifu",
+            "asia-northeast1-a",
+            "proxysql-instance-prod",
+            machine_type="e2-small",
+            timeout_sec=60.0,
         )
-        set_ok = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
-        start_ok = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
-
-        with (
-            patch.object(kenbiya.subprocess, "run", side_effect=[desc_res, start_fail, set_ok, start_ok]) as mock_run,
-            patch.object(kenbiya.time, "sleep") as mock_sleep,
-        ):
-            kenbiya._start_proxysql_vm_if_needed("gcloud", "proxysql-instance-prod", "asia-northeast1-a")
-
-        assert mock_run.call_count == 4
-        set_cmd = mock_run.call_args_list[2].args[0]
-        assert "set-machine-type" in set_cmd
-        assert "--machine-type=e2-small" in set_cmd
+        assert mock_client.start_instance.call_count == 2
         mock_sleep.assert_called_once_with(15)
 
     def test_zone_exhausted_twice_aborts_without_extra_retry(self) -> None:
-        desc_res = subprocess.CompletedProcess(args=[], returncode=0, stdout="TERMINATED\te2-micro\n", stderr="")
-        start_fail = subprocess.CompletedProcess(
-            args=[], returncode=1, stdout="", stderr="ERROR: ZONE_RESOURCE_POOL_EXHAUSTED"
-        )
-        set_ok = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
-
-        def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess:
-            if "describe" in cmd:
-                return desc_res
-            if "set-machine-type" in cmd:
-                return set_ok
-            return start_fail
+        mock_client = MagicMock()
+        mock_client.get_instance_status_and_machine_type.return_value = ("TERMINATED", "e2-micro")
+        mock_client.start_instance.side_effect = ZoneResourcePoolExhaustedError("ZONE_RESOURCE_POOL_EXHAUSTED")
 
         fallback_count = len([mt for mt in gcp_resources.PROXYSQL_VM_FALLBACK_MACHINE_TYPES if mt != "e2-micro"])
-        with (
-            patch.object(kenbiya.subprocess, "run", side_effect=fake_run) as mock_run,
-            patch.object(kenbiya.time, "sleep") as mock_sleep,
-        ):
-            kenbiya._start_proxysql_vm_if_needed("gcloud", "proxysql-instance-prod", "asia-northeast1-a")
+        with patch.object(kenbiya.time, "sleep") as mock_sleep:
+            kenbiya._start_proxysql_vm_if_needed(
+                "proxysql-instance-prod",
+                "asia-northeast1-a",
+                project_id="sumifu",
+                client=mock_client,
+            )
 
-        assert mock_run.call_count == 2 + fallback_count * 2
+        assert mock_client.set_machine_type.call_count == fallback_count
+        assert mock_client.start_instance.call_count == 1 + fallback_count
         mock_sleep.assert_not_called()
 
 
 class TestLocalProdInfraEnsureProxysqlFallback:
-    """Tests for LocalProdInfraContext._ensure_proxysql_running."""
+    """Tests for LocalProdInfraContext._ensure_proxysql_running (pure-Python GCE REST API)."""
 
     def test_zone_exhausted_switches_to_e2_small_and_retries_once(self) -> None:
         ctx = run_ttl_expired_recrawl.LocalProdInfraContext(
-            gcloud_bin="gcloud",
             project_id="sumifu",
             zone="asia-northeast1-a",
             instance_name="proxysql-instance-prod",
         )
-        start_fail = subprocess.CompletedProcess(
-            args=[], returncode=1, stdout="", stderr="ERROR: ZONE_RESOURCE_POOL_EXHAUSTED"
-        )
-        set_ok = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
-        start_ok = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+        mock_client = MagicMock()
+        mock_client.get_instance_status.side_effect = ["TERMINATED", "RUNNING"]
+        mock_client.start_instance.side_effect = [
+            ZoneResourcePoolExhaustedError("ZONE_RESOURCE_POOL_EXHAUSTED"),
+            None,
+        ]
 
         with (
-            patch.object(ctx, "_get_proxysql_status", side_effect=["TERMINATED", "RUNNING"]),
-            patch.object(
-                run_ttl_expired_recrawl,
-                "_run_headless_cmd",
-                side_effect=[start_fail, set_ok, start_ok],
-            ) as mock_cmd,
+            patch.object(run_ttl_expired_recrawl, "GceRestClient", return_value=mock_client),
             patch.object(run_ttl_expired_recrawl.time, "sleep"),
         ):
             ctx._ensure_proxysql_running()
 
         assert ctx.started_proxysql is True
-        assert mock_cmd.call_count == 3
-        set_cmd = mock_cmd.call_args_list[1].args[0]
-        assert "set-machine-type" in set_cmd
-        assert "--machine-type=e2-small" in set_cmd
+        mock_client.set_machine_type.assert_called_once_with(
+            "sumifu",
+            "asia-northeast1-a",
+            "proxysql-instance-prod",
+            machine_type="e2-small",
+            timeout_sec=60.0,
+        )
+        assert mock_client.start_instance.call_count == 2
 
     def test_zone_exhausted_twice_raises_without_extra_retry(self) -> None:
         ctx = run_ttl_expired_recrawl.LocalProdInfraContext(
-            gcloud_bin="gcloud",
             project_id="sumifu",
             zone="asia-northeast1-a",
             instance_name="proxysql-instance-prod",
         )
-        start_fail = subprocess.CompletedProcess(
-            args=[], returncode=1, stdout="", stderr="ERROR: ZONE_RESOURCE_POOL_EXHAUSTED"
-        )
-        set_ok = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
-
-        def fake_cmd(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess:
-            if "set-machine-type" in cmd:
-                return set_ok
-            return start_fail
+        mock_client = MagicMock()
+        mock_client.get_instance_status.return_value = "TERMINATED"
+        mock_client.start_instance.side_effect = ZoneResourcePoolExhaustedError("ZONE_RESOURCE_POOL_EXHAUSTED")
 
         fallback_count = len(run_ttl_expired_recrawl._PROXYSQL_FALLBACK_MACHINE_TYPES)
         with (
-            patch.object(ctx, "_get_proxysql_status", return_value="TERMINATED"),
-            patch.object(
-                run_ttl_expired_recrawl,
-                "_run_headless_cmd",
-                side_effect=fake_cmd,
-            ) as mock_cmd,
-            pytest.raises(RuntimeError, match="after machine type fallback"),
+            patch.object(run_ttl_expired_recrawl, "GceRestClient", return_value=mock_client),
+            pytest.raises(ZoneResourcePoolExhaustedError),
         ):
             ctx._ensure_proxysql_running()
 
         assert ctx.started_proxysql is False
-        assert mock_cmd.call_count == 1 + fallback_count * 2
+        assert mock_client.set_machine_type.call_count == fallback_count
+        assert mock_client.start_instance.call_count == 1 + fallback_count
