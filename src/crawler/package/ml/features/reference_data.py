@@ -7,6 +7,7 @@ import logging
 import math
 import re
 import threading
+import time
 import unicodedata
 from typing import Any
 
@@ -194,8 +195,19 @@ def _load_stations(station_cls) -> bool:
     return bool(_station_cache)
 
 
-def ensure_station_cache(force_refresh: bool = False) -> bool:
-    """StationPotential のみを軽量・安全にロードし、空キャッシュ参照を防止する (Issue #1777)"""
+def _reset_db_connections() -> None:
+    """一時的な MySQL 切断（Error 2013 等）からの復旧用に Django DB コネクションをリセットする (Issue #2319)"""
+    try:
+        from django.db import close_old_connections, connections
+
+        close_old_connections()
+        connections.close_all()
+    except Exception as exc:
+        logger.debug("ML: _reset_db_connections ignored error: %s", exc)
+
+
+def ensure_station_cache(force_refresh: bool = False, max_attempts: int = 3) -> bool:
+    """StationPotential のみを軽量・安全にロードし、空キャッシュ参照および一時DB切断による永久空キャッシュ化を防止する (Issue #1777, #2319)"""
     global _station_cache_loaded
     if not force_refresh and (_station_cache or _station_cache_loaded):
         return bool(_station_cache)
@@ -206,13 +218,34 @@ def ensure_station_cache(force_refresh: bool = False) -> bool:
             _station_cache.clear()
             _station_norm_cache.clear()
             _station_cache_loaded = False
-        try:
-            from package.models.evaluation import StationPotential
-            return _load_stations(StationPotential)
-        except Exception as e:
-            logger.warning("ML: ensure_station_cache failed to load StationPotential (falling back): %s", e)
-            _station_cache_loaded = True
-            return False
+        attempts = max(1, int(max_attempts))
+        last_exc: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                from package.models.evaluation import StationPotential
+
+                loaded = _load_stations(StationPotential)
+                return bool(loaded or _station_cache)
+            except Exception as e:
+                last_exc = e
+                _station_cache.clear()
+                _station_norm_cache.clear()
+                _station_cache_loaded = False
+                logger.warning(
+                    "ML: ensure_station_cache failed to load StationPotential (attempt %d/%d): %s",
+                    attempt + 1,
+                    attempts,
+                    e,
+                )
+                if attempt < attempts - 1:
+                    _reset_db_connections()
+                    time.sleep(min(3.0, 0.5 * (attempt + 1)))
+        logger.error(
+            "ML: ensure_station_cache exhausted %d attempts without loading StationPotential: %s",
+            attempts,
+            last_exc,
+        )
+        return False
 
 
 def _load_hazards(hazard_cls) -> bool:

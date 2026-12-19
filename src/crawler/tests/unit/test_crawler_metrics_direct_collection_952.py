@@ -94,6 +94,7 @@ def test_send_recommendations_resets_db_connection():
     with patch("scripts.ops.send_recommendations.close_old_connections") as mock_close_old, \
          patch("scripts.ops.send_recommendations.connections.close_all") as mock_close_all, \
          patch("scripts.ops.send_recommendations.bound_mysql_timeouts") as mock_timeouts, \
+         patch("scripts.ops.send_recommendations.ensure_station_cache", return_value=True), \
          patch("scripts.ops.send_recommendations._fetch_recommendation_candidates", return_value=[]), \
          patch("scripts.ops.send_recommendations._notify_status"):
         send_recommendations()

@@ -1017,6 +1017,7 @@ AI定性評価（`report_generator.py`）ではプロンプトに上記除外ル
 5. **Stage 2 投資サブ種別の独立枠制御 (Issue #2279)**: `invest_apartment` と `invest_kodate` は互いに枠を食い合わず、それぞれ独立して最大5件までキャピタルゲイン優先スコア（`_rank_by_capital_gain_score`）降順で選抜する。一方の候補が5件未満であっても、もう一方の上限（5件）を超えて補充しない。
 6. **Stage 2 その他種別の1件制限**: `mansion` / `kodate` / `tochi` はそれぞれキャピタルゲイン優先スコア最上位の1件のみを選抜する。全5チャンネル合計で日次最大 **13件**（5 + 5 + 1 + 1 + 1）とする。
 7. **カテゴリ指定再実行 (`--categories`) (Issue #2316)**: `send_recommendations.py --categories invest_kodate` のように対象カテゴリを指定して単一・複数カテゴリのみを安全に再実行できる。
-8. **後方互換性**: `_select_two_stage_recommendations()` に対して明示的に `quota_per_category: int` が指定された場合は従来のカテゴリ一律枠動作を維持し、デフォルト（`quota_per_category=None`）または `category_quotas` 指定時は `STAGE2_CATEGORY_QUOTAS` に従う。
+8. **駅乗降客数キャッシュの DB 切断リトライ・空キャッシュ防止ガード (Issue #2319)**: `ensure_station_cache()` は一時的な MySQL 切断（Error 2013 等）に対し DB 接続リセット＋バックオフで最大 3 回リトライし、全試行失敗時も `_station_cache_loaded = True` にラッチしない（次回再試行可能に保つ）。また `send_recommendations()` は `ensure_station_cache()` が `False` を返した場合、空キャッシュのまま全主要駅が過疎駅として誤除外されるのを防ぐため再試行後に失敗時は例外送出・アラート通知して中断する。
+9. **後方互換性**: `_select_two_stage_recommendations()` に対して明示的に `quota_per_category: int` が指定された場合は従来のカテゴリ一律枠動作を維持し、デフォルト（`quota_per_category=None`）または `category_quotas` 指定時は `STAGE2_CATEGORY_QUOTAS` に従う。
 
 
