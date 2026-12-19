@@ -111,3 +111,15 @@ Cloud Run コンテナ実行環境には GitHub CLI (`gh`) が導入されてい
 
 - **対象箇所**: `src/crawler/scripts/ops/run_ml_pipeline.py` (`_can_sync_github_issues`)
 - **動作**: `shutil.which("gh")` が `None` の場合は `sync_auto_heal_issues.py` の実行を `INFO` ログ出力の上でスキップし、不要な `ERROR` ログおよび `Exit Code: 1` を抑止する（GitHub Issue 同期は `gh` CLI が存在するローカル／CI 側の Daily Auto-Heal Issue Solver が GCS 最新テレメトリから実行する）。
+
+---
+
+## `recrawl_anomalies.py` の DB 一時切断（MySQL 2013/2006）自動再接続リトライ仕様 (Issue #2329)
+
+Cloud Run Job `realestate-recrawl-anomalies-prod` の起動直後や ProxySQL/Cloud SQL の瞬間切断により、`src/crawler/scripts/maintenance/recrawl_anomalies.py` の `fetch_assigned_targets()` で `MySQLdb.OperationalError: (2013, 'Lost connection to server during query')` が発生してジョブ全体がクラッシュし、修復済みパーサーの異常物件再クロールが完了しない事象を防ぐため、以下の仕様を適用する。
+
+- **対象箇所**: `src/crawler/scripts/maintenance/recrawl_anomalies.py` (`fetch_assigned_targets`)
+- **動作**:
+  1. `django.db.utils.OperationalError` / `InterfaceError` 発生時、`close_old_connections()` および `connection.close()` を実行して切断済みセッションを破棄する。
+  2. 最大 3 回（初回 + リトライ 2 回）まで指数バックオフ（1s, 2s）でクエリを再試行し、一時切断から自動復旧する。
+  3. 上限超過時は原則 1.1 に則り例外を再送出する。
