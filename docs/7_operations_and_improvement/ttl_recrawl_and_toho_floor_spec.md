@@ -122,4 +122,24 @@ Antigravity Remote VM 等のサンドボックス環境では、環境側ガー�
 - **全 Playwright 起動箇所への統一適用**:
   - `smtrcParser.py`、`mizuho_bypass.py`、`reguideParser.py`、`athomeParser.py`、`kenbiyaParser.py`、`router_controller.py`、`crawl_smoke_engine.py` の全 `chromium.launch(...)` で `build_chromium_launch_kwargs()` を使用する。
 
+---
+
+## 追記 (2026-12-19 / Issue #2322): Python コードベースからの `gcloud` CLI 直接呼び出しの完全撤廃
+
+### 1. 背景
+Issue #2220 / #2232 で純 Python の GCE REST API / IAP WebSocket v4 トンネル（`GceRestClient` / `PurePythonIapTunnelServer`）を導入したが、`kenbiya.py`・`gcp_resources.py`・`run_ttl_expired_recrawl.py`・`run_all_crawlers.py` に `gcloud` CLI をサブプロセス起動する経路（および `--infra-backend=gcloud` / `auto` の CLI 優先分岐）が残存していた。
+
+### 2. 仕様
+- **純 Python GCP API への完全統一**:
+  - `src/crawler/package/utils/gcp_iap_tunnel.py`:
+    - `GceRestClient.get_instance_status_and_machine_type(project_id, zone, instance_name)` を追加し、`status` と `machineType` ベース名を Compute Engine REST API v1 で直接取得する。
+  - `src/crawler/package/utils/gcp_resources.py`:
+    - `gcloud` CLI 依存の `retry_start_with_fallback_machine_types_gcloud` を削除し、純 Python REST クライアントを用いる `retry_start_with_fallback_machine_types_rest` へ置換する。
+  - `src/crawler/package/api/kenbiya.py`:
+    - ProxySQL VM の起動・フォールバック（`_start_proxysql_vm_if_needed`）および IAP トンネル起動（`_launch_proxysql_iap_tunnel`）を `GceRestClient` + `PurePythonIapTunnelServer` の純 Python 実装へ完全移行し、`gcloud` サブプロセス起動を全廃する。
+  - `src/crawler/scripts/ops/run_ttl_expired_recrawl.py` ＆ `src/crawler/scripts/ops/run_all_crawlers.py`:
+    - `LocalProdInfraContext` から `gcloud` CLI サブプロセス起動経路（`_resolve_gcloud_binary` / `_spawn_iap_tunnel_process` / `gcloud` 分岐）を完全削除し、常時純 Python バックエンド（`--infra-backend=python` 固定）で動作させる。
+- **アーキテクチャ・ハーネスによる再発防止**:
+  - `src/crawler/tests/unit/test_architecture_harness.py` に、`src/crawler/` 配下の実行コード（`tests/` 除く）で `gcloud` / `gsutil` / `bq` CLI をサブプロセス呼び出しするコードが混入していないことを AST 静的検査で常時検証するゲートを追加する。
+
 

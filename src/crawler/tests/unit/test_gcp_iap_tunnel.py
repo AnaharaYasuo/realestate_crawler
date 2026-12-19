@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import struct
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -80,6 +79,20 @@ class TestGceRestClient:
         with pytest.raises(ZoneResourcePoolExhaustedError):
             client.start_instance("sumifu", "asia-northeast1-a", "proxysql-instance-prod")
 
+    def test_get_instance_status_and_machine_type_returns_basename(self):
+        session = MagicMock()
+        resp = MagicMock(status_code=200)
+        resp.json.return_value = {
+            "status": "terminated",
+            "machineType": "https://www.googleapis.com/compute/v1/projects/sumifu/zones/asia-northeast1-a/machineTypes/e2-micro",
+        }
+        session.get.return_value = resp
+
+        client = GceRestClient(credentials=self._make_creds(), session=session)
+        assert client.get_instance_status_and_machine_type(
+            "sumifu", "asia-northeast1-a", "proxysql-instance-prod"
+        ) == ("TERMINATED", "e2-micro")
+
     def test_set_machine_type_sends_zone_qualified_machine_type(self):
         session = MagicMock()
         post_resp = MagicMock(status_code=200)
@@ -96,13 +109,8 @@ class TestGceRestClient:
         assert kwargs["json"] == {"machineType": "zones/asia-northeast1-a/machineTypes/e2-small"}
 
 
-class TestLocalProdInfraAutoFallback:
-    def test_auto_falls_back_to_python_backend_when_gcloud_blocked_by_auth_guard(self):
-        blocked_res = SimpleNamespace(
-            returncode=1,
-            stdout="",
-            stderr="ERROR: gcloud requires verified Antigravity Google Cloud credentials.",
-        )
+class TestLocalProdInfraPurePython:
+    def test_default_uses_pure_python_backend_without_cli_subprocess(self):
         fake_rest = MagicMock()
         fake_rest.get_instance_status.side_effect = ["TERMINATED", "RUNNING"]
 
@@ -110,8 +118,7 @@ class TestLocalProdInfraAutoFallback:
         fake_tunnel.is_alive.return_value = True
 
         with (
-            patch.object(ttl_recrawl, "_run_headless_cmd", return_value=blocked_res),
-            patch.object(ttl_recrawl, "has_python_gcp_credentials", return_value=True),
+            patch.object(ttl_recrawl, "_run_headless_cmd") as cmd_mock,
             patch.object(ttl_recrawl, "GceRestClient", return_value=fake_rest),
             patch.object(ttl_recrawl, "PurePythonIapTunnelServer", return_value=fake_tunnel),
             patch.object(ttl_recrawl, "_is_tcp_port_open", return_value=False),
@@ -128,10 +135,11 @@ class TestLocalProdInfraAutoFallback:
                 stop_if_idle_on_exit=True,
                 enable_tunnel_watchdog=False,
             ) as ctx:
-                assert ctx._use_python_backend is True
+                assert ctx.infra_backend == "python"
                 assert ctx.started_proxysql is True
                 assert ctx.started_tunnel is True
 
+        cmd_mock.assert_not_called()
         fake_rest.start_instance.assert_called_once_with("sumifu", "asia-northeast1-a", "proxysql-instance-prod", timeout_sec=120.0)
         fake_tunnel.start.assert_called_once()
         fake_tunnel.stop.assert_called_once()

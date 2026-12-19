@@ -197,13 +197,28 @@ class GceRestClient:
             "Content-Type": "application/json",
         }
 
-    def get_instance_status(self, project_id: str, zone: str, instance_name: str, timeout: float = 30.0) -> str:
+    def get_instance_status_and_machine_type(
+        self,
+        project_id: str,
+        zone: str,
+        instance_name: str,
+        timeout: float = 30.0,
+    ) -> tuple[str, str]:
         url = f"{self.BASE_URL}/projects/{project_id}/zones/{zone}/instances/{instance_name}"
         resp = self._session.get(url, headers=self._headers(), timeout=timeout)
         if resp.status_code != 200:
             raise RuntimeError(f"GCE describe failed (HTTP {resp.status_code}): {resp.text[:300]}")
         data = resp.json()
-        return str(data.get("status", "")).strip().upper()
+        status = str(data.get("status", "")).strip().upper()
+        machine_type_raw = str(data.get("machineType", "")).strip()
+        machine_type = machine_type_raw.rsplit("/", 1)[-1] if machine_type_raw else ""
+        return status, machine_type
+
+    def get_instance_status(self, project_id: str, zone: str, instance_name: str, timeout: float = 30.0) -> str:
+        status, _ = self.get_instance_status_and_machine_type(
+            project_id, zone, instance_name, timeout=timeout
+        )
+        return status
 
     def _wait_zone_operation(
         self,

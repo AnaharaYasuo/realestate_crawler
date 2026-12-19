@@ -3,7 +3,6 @@
 import logging
 import os
 import socket
-import subprocess
 import time
 from collections.abc import Callable
 from typing import Any
@@ -527,86 +526,69 @@ def _is_zone_resource_pool_exhausted(error_text: str) -> bool:
     return ZONE_EXHAUSTED_ERROR_TOKEN in (error_text or "")
 
 
-def retry_start_with_fallback_machine_types_gcloud(
-    gcloud_bin: str,
+def retry_start_with_fallback_machine_types_rest(
+    client: Any,
+    project_id: str,
     vm_name: str,
     vm_zone: str,
     *,
-    project_id: str | None = None,
     current_machine_type: str = "",
-    run_cmd: Callable[..., Any] | None = None,
     log_prefix: str = "[GCP_VM_FALLBACK]",
     candidates: tuple[str, ...] = PROXYSQL_VM_FALLBACK_MACHINE_TYPES,
 ) -> tuple[bool, str]:
-    """Retry starting a GCE VM via gcloud by stepping through progressively larger machine types.
+    """Retry starting a GCE VM via Compute Engine REST API by stepping through progressively larger machine types.
 
     Returns ``(True, chosen_machine_type)`` on success, or ``(False, last_error_message)`` on failure.
     """
-    runner = run_cmd or subprocess.run
+    from package.utils.gcp_iap_tunnel import ZoneResourcePoolExhaustedError
+
     filtered_candidates = [mt for mt in candidates if mt != current_machine_type]
     last_err = ""
-    project_args = [f"--project={project_id}"] if project_id else []
 
     for machine_type in filtered_candidates:
         logger.warning(
             f"{log_prefix} {ZONE_EXHAUSTED_ERROR_TOKEN} starting {vm_name} ({vm_zone}); "
             f"switching machine type to {machine_type} and retrying..."
         )
-        set_cmd = [
-            gcloud_bin,
-            "compute",
-            "instances",
-            "set-machine-type",
-            vm_name,
-            f"--zone={vm_zone}",
-            *project_args,
-            f"--machine-type={machine_type}",
-            "--quiet",
-        ]
-        set_res = runner(
-            set_cmd,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
-        if getattr(set_res, "returncode", 0) != 0:
-            last_err = (getattr(set_res, "stderr", "") or getattr(set_res, "stdout", "") or "").strip()
+        try:
+            client.set_machine_type(
+                project_id,
+                vm_zone,
+                vm_name,
+                machine_type=machine_type,
+                timeout_sec=60.0,
+            )
+        except Exception as exc:  # noqa: BLE001
+            last_err = str(exc).strip()
             logger.warning(
                 f"{log_prefix} Failed to set machine type to {machine_type} for {vm_name}: {last_err}"
             )
             continue
 
-        start_cmd = [
-            gcloud_bin,
-            "compute",
-            "instances",
-            "start",
-            vm_name,
-            f"--zone={vm_zone}",
-            *project_args,
-            "--quiet",
-        ]
-        retry_res = runner(
-            start_cmd,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-        if getattr(retry_res, "returncode", 0) == 0:
+        try:
+            client.start_instance(
+                project_id,
+                vm_zone,
+                vm_name,
+                timeout_sec=120.0,
+            )
             logger.info(
                 f"{log_prefix} Started {vm_name} with fallback machine type {machine_type}."
             )
             return True, machine_type
-
-        err_output = f"{getattr(retry_res, 'stderr', '') or ''}\n{getattr(retry_res, 'stdout', '') or ''}"
-        last_err = err_output.strip()
-        logger.warning(
-            f"{log_prefix} Failed to start {vm_name} with {machine_type}: {last_err}"
-        )
-        if not _is_zone_resource_pool_exhausted(err_output):
-            return False, last_err
+        except ZoneResourcePoolExhaustedError as exc:
+            last_err = str(exc).strip()
+            logger.warning(
+                f"{log_prefix} Failed to start {vm_name} with {machine_type}: {last_err}"
+            )
+            continue
+        except Exception as exc:  # noqa: BLE001
+            last_err = str(exc).strip()
+            logger.warning(
+                f"{log_prefix} Failed to start {vm_name} with {machine_type}: {last_err}"
+            )
+            if not _is_zone_resource_pool_exhausted(last_err):
+                return False, last_err
 
     logger.error(
         f"{log_prefix} Exhausted all fallback machine types for {vm_name} in {vm_zone}."

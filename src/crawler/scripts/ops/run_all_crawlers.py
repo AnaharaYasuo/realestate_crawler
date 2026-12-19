@@ -98,10 +98,10 @@ _RUN_MANAGES_ROUTER_PPPOE = False
 
 
 def create_local_prod_infra_context(
-    infra_backend: str = "auto",
+    infra_backend: str = "python",
     stop_if_idle_on_exit: bool = True,
 ):
-    """Create LocalProdInfraContext backed by gcloud or pure-Python GCE/IAP tunnel (Issue #2232)."""
+    """Create LocalProdInfraContext backed by pure-Python GCE REST API & IAP WebSocket tunnel."""
     from scripts.ops.run_ttl_expired_recrawl import LocalProdInfraContext
 
     return LocalProdInfraContext(
@@ -155,13 +155,13 @@ def parse_args():
         "--ensure-local-prod-infra",
         action="store_true",
         default=False,
-        help="Ensure GCE proxysql-instance-prod is RUNNING, establish IAP tunnel (auto/python/gcloud), verify SELECT 1, and clean up on exit.",
+        help="Ensure GCE proxysql-instance-prod is RUNNING, establish pure-Python IAP tunnel, verify SELECT 1, and clean up on exit.",
     )
     parser.add_argument(
         "--infra-backend",
-        choices=("auto", "gcloud", "python"),
-        default="auto",
-        help="Backend for --ensure-local-prod-infra: 'auto' (default, falls back to pure-Python GCE/IAP when gcloud auth is unavailable), 'gcloud', or 'python'.",
+        choices=("python",),
+        default="python",
+        help="Backend for --ensure-local-prod-infra (pure-Python Compute Engine REST API & IAP WebSocket v4).",
     )
     parser.add_argument(
         "--no-stop-proxysql-on-exit",
@@ -709,7 +709,7 @@ def main():
         if getattr(args, "ensure_local_prod_infra", False):
             infra_context = infra_stack.enter_context(
                 create_local_prod_infra_context(
-                    infra_backend=getattr(args, "infra_backend", "auto"),
+                    infra_backend=getattr(args, "infra_backend", "python"),
                     stop_if_idle_on_exit=not getattr(args, "no_stop_proxysql_on_exit", False),
                 )
             )

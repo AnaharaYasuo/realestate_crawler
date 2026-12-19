@@ -218,3 +218,36 @@ class TestArchitectureHarness:
                     violations.append(f"{py_path.name} imports from forbidden module: {node.module}")
 
         assert violations == [], "Architectural layer import boundary violations found:\n" + "\n".join(violations)
+
+    def test_gate6_no_gcp_cli_subprocess_in_runtime_code(self):
+        """Gate 6: Forbid direct gcloud/gsutil/bq CLI invocations in src/crawler runtime code (Issue #2322)."""
+        import ast
+
+        crawler_root = REPO_ROOT / "src" / "crawler"
+        forbidden_exact = frozenset({"gcloud", "gcloud.cmd", "gsutil", "gsutil.cmd", "bq", "bq.cmd", "start-iap-tunnel"})
+        forbidden_prefixes = ("gcloud ", "gcloud.cmd ", "gsutil ", "gsutil.cmd ", "bq ", "bq.cmd ")
+        violations: list[str] = []
+
+        for py_path in crawler_root.rglob("*.py"):
+            if "tests" in py_path.parts or "__pycache__" in py_path.parts:
+                continue
+            tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.List, ast.Tuple)):
+                    for elt in node.elts:
+                        if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                            val = elt.value.strip().lower()
+                            if val in forbidden_exact or val.startswith(forbidden_prefixes):
+                                rel = py_path.relative_to(REPO_ROOT)
+                                violations.append(f"{rel}:{node.lineno} contains forbidden GCP CLI token {elt.value!r}")
+                elif isinstance(node, ast.Call):
+                    for arg in node.args:
+                        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                            val = arg.value.strip().lower()
+                            if val in forbidden_exact or val.startswith(forbidden_prefixes):
+                                rel = py_path.relative_to(REPO_ROOT)
+                                violations.append(f"{rel}:{node.lineno} passes forbidden GCP CLI token {arg.value!r}")
+
+        assert violations == [], "Direct GCP CLI invocations are forbidden in runtime Python code:\n" + "\n".join(
+            violations
+        )
