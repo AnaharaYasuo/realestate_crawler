@@ -41,6 +41,7 @@ class RearieParser(ParserBase):
         return super()._parsePriceStr(response, specs)
 
     BASE_URL = 'https://homes.panasonic.com'
+    ALLOWED_DOMAINS: tuple[str, ...] = ("homes.panasonic.com", "phfudousan.repros.jp")
     DETAIL_HTML_FILENAME = "detail.html"
     property_type = ""
 

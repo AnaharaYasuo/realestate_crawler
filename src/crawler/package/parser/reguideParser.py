@@ -327,7 +327,7 @@ class ReguideInvestmentParser(InvestmentParser):
         item.annualRent = self._parseAnnualRent(response, specs)
         item.monthlyRent = self._parseMonthlyRent(response, specs)
         self._derive_annual_rent_from_yield(item)
-        if item.grossYield is None and item.annualRent is None and item.monthlyRent is None:
+        if not item.grossYield and not item.annualRent and not item.monthlyRent:
             raise SkipPropertyException(
                 "RE-Guide investment property missing both yield and rent, skipping"
             )

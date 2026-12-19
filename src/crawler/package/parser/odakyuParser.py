@@ -155,9 +155,13 @@ class OdakyuParser(ParserBase):
         return item
 
     def _parsePropertyName(self, response: BeautifulSoup, _specs=None):
-        title_el = response.find("h1") or response.select_one(".detailTitle h2")
+        for h1 in response.find_all("h1"):
+            text = h1.get_text(" ", strip=True)
+            if text:
+                return text
+        title_el = response.select_one(".detailTitle h2")
         if title_el:
-            return title_el.get_text().strip()
+            return title_el.get_text(" ", strip=True)
         return ""
 
     def _parsePriceStr(self, response: BeautifulSoup, specs=None):
@@ -401,6 +405,9 @@ class OdakyuMansionParser(OdakyuParser, MansionParserBase):
         return OdakyuMansion()
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
+        title_text = response.title.get_text(" ", strip=True) if response.title else ""
+        if any(kw in title_text for kw in ("売店舗", "売り店舗", "売事務所", "売り事務所", "一棟", "売ビル")):
+            raise SkipPropertyException(f"Non-mansion commercial property on Odakyu mansion parser: {title_text}")
         item = super()._parsePropertyDetailPage(item, response)
         specs = self._get_specs(response)
 
