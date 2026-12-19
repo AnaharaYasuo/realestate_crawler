@@ -433,12 +433,10 @@ class TestBatchConcurrencyAndCliMain:
             ttl_recrawl.TtlTarget(property_url="https://example.com/1", company="mitsui", property_type="mansion"),
             ttl_recrawl.TtlTarget(property_url="https://example.com/2", company="tokyu", property_type="kodate"),
         ]
+        fake_rest = MagicMock()
+        fake_rest.get_instance_status.return_value = "RUNNING"
         with (
-            patch.object(
-                ttl_recrawl,
-                "_run_headless_cmd",
-                return_value=SimpleNamespace(returncode=0, stdout="RUNNING", stderr=""),
-            ),
+            patch.object(ttl_recrawl, "GceRestClient", return_value=fake_rest),
             patch.object(ttl_recrawl, "_is_tcp_port_open", return_value=True),
             patch.object(ttl_recrawl, "verify_db_select_one", return_value=True),
             patch.object(ttl_recrawl, "collect_ttl_expired_targets", return_value=sample_targets),
