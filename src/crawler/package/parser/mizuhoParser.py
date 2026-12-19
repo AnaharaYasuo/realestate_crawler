@@ -68,17 +68,32 @@ class MizuhoParser(ParserBase):
             f"Mizuho Playwright bypass returned empty for HTTP {status}: {url}"
         )
 
+    @staticmethod
+    def _is_list_url(url: str) -> bool:
+        return "/search/" in url or url.rstrip("/").endswith("/list")
+
     async def _playwright_bypass_or_raise(self, url: str, status: int) -> bytes:
         from package.utils.mizuho_bypass import get_mizuho_page_html
 
         try:
             html = await get_mizuho_page_html(url)
         except RuntimeError as bypass_err:
+            if self._is_list_url(url):
+                logging.warning(
+                    "Mizuho: List page WAF blocked (%s); falling back to parseRootPage sitemap flow: %s",
+                    bypass_err,
+                    url,
+                )
+                self._last_url = url
+                return b"<html><body></body></html>"
             self._ended_or_load_error(url, status, bypass_err)
             raise  # pragma: no cover
         if html:
             self.consecutive_timeouts = 0
             return html
+        if self._is_list_url(url):
+            self._last_url = url
+            return b"<html><body></body></html>"
         self._ended_or_load_error(url, status)
         return b""  # pragma: no cover
 

@@ -53,3 +53,6 @@
 
 ## 利回り・賃料未記載物件のスキップ仕様 (2026-12-18)
 - `ReguideInvestmentParser._parsePropertyDetailPage` において、`grossYield`・`annualRent`・`monthlyRent` がすべて未記載の非収益/空室物件（1棟ホテル等）は `SkipPropertyException` を送出して正常スキップする。
+
+## 2026-12-20 Auto-Heal 仕様更新 (#2326)
+- `ReguideInvestmentParser._parsePropertyDetailPage` は `grossYield`・`annualRent`・`monthlyRent` がすべて欠損または `0`（例: 空家店舗で `満室想定年間収入: 0円` かつ `満室想定表面利回り: -`）の物件を `SkipPropertyException` で正常スキップする。

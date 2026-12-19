@@ -274,7 +274,7 @@ class SmtrcParser(ParserBase):
                     fb_content = await self._smtrc_fetch_with_playwright(url)
                 if len(fb_content) < 1000:
                     logger.warning("smtrc Playwright fetch received small content (%s bytes) for %s; graceful skip", len(fb_content), url)
-                    raise ServerBusyException(f"smtrc WAF challenge or temporary block ({len(fb_content)} bytes) for {url}")
+                    raise ServerBusyException(f"smtrc WAF challenge or temporary block ({len(fb_content)} bytes) for {url}") from None
                 return fb_content
             raise
 

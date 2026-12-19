@@ -42,3 +42,6 @@
 - **交通アクセス所要時間未記載ガード (Issue #1955, #1956)**: 居住用物件（戸建・マンション）において、元HTMLの「交通」欄がバス停名・駅名のみで所要時間（徒歩・バス・車・距離等）の記載自体が存在しない場合は、`SkipPropertyException` を送出して不完全データの登録を防止する。
 - **Playwright バイパス時の HTTP 404/410 掲載終了判定 (Issue #2305)**: `aiohttp` で WAF により HTTP 403 を受けた後に `mizuho_bypass.get_mizuho_page_html()` で WAF を通過して HTTP 404/410（かつタイトルに `403` を含まない）を受信した場合、`interpret_mizuho_detail_fetch()` から `ListingEndedException` を直接送出し、`MizuhoParserBase._playwright_bypass_or_raise()` がそのまま伝播する（WAF ブロックや空 HTML 返却時は従来通り `LoadPropertyPageException` を維持して誤売止を防止する）。
 
+
+## 2026-12-20 Auto-Heal 仕様更新 (#2295, #2296, #2297, #2298)
+- 一覧ページ URL（`/search/` または `/list`）取得時に Playwright バイパスが WAF ブロック（`RuntimeError`）となった場合、即座にジョブ失敗とせず空 HTML を返却して `parseRootPage` の公式サイトマップフォールバック（`get_mizuho_links_from_sitemap`）へ遷移させる。
