@@ -68,3 +68,6 @@ Rearie は静的HTML一覧/詳細ページから、Repros (`phfudousan.repros.jp
 
 ## Repros API リクエストヘッダー仕様 (2026-12-18)
 - `RearieParser.REPROS_HEADERS` に `Accept: application/json, text/javascript, */*; q=0.01` を明示指定し、JSON レスポンス取得の安定性を確保する。
+
+## 2026-12-20 Auto-Heal 仕様更新 (#2131, #2239, #2240)
+- `RearieParser.ALLOWED_DOMAINS` に `("homes.panasonic.com", "phfudousan.repros.jp")` を明示し、Repros REST API v1 詳細エンドポイント URL が共通ドメインフィルタ（`_is_allowed_detail_url`）で除外されない仕様とする。

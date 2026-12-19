@@ -87,3 +87,7 @@
 ## 更新履歴 (Issue #2305)
 - `UrlRouter` (`src/crawler/package/utils/url_router.py`): `https://ls1.odakyu-chukai.com/properties/[PROPERTY_ID]` パターンを `OdakyuInvestmentParser` / `OdakyuInvestment` へルーティング対象として登録し、TTL 再クロール時の `unresolved_url` を解消する。
 
+
+## 2026-12-20 Auto-Heal 仕様更新 (#2325)
+- `OdakyuParser._parsePropertyName` は LS1 ページの空ロゴ `<h1>` をスキップし、非空テキストを持つ最初の `<h1>` を物件名として抽出する。
+- `OdakyuMansionParser._parsePropertyDetailPage` はタイトルに非マンション商業種別（`売店舗` / `売り店舗` / `売事務所` / `売り事務所` / `一棟` / `売ビル`）を含む物件を `SkipPropertyException` でスキップする。
