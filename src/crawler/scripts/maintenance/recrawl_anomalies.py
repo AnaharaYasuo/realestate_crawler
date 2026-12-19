@@ -9,6 +9,7 @@ import asyncio
 import logging
 import os
 import sys
+import time
 from typing import Any
 
 _cur = os.path.abspath(__file__)
@@ -24,6 +25,12 @@ while True:
     _cur = _parent
 
 from asgiref.sync import sync_to_async
+from django.db import (
+    InterfaceError,
+    OperationalError,
+    close_old_connections,
+    connection,
+)
 from django.db.models import F, Q
 from django.utils import timezone
 from package.api.mitsui import DETAIL_PARARELL_LIMIT
@@ -64,7 +71,7 @@ def filter_targets_by_task(records: list[Any], task_index: int | None, task_coun
     return [rec for rec in records if _resolve_shard_key(rec) % task_count == task_index]
 
 
-def fetch_assigned_targets(
+def _fetch_assigned_targets_once(
     task_index: int | None,
     task_count: int,
     limit: int | None = None,
@@ -75,7 +82,7 @@ def fetch_assigned_targets(
     include_needs_recrawl: bool = True,
     skip_same_sha: bool = False,
 ) -> list[Any]:
-    """各タスクの担当条件(Modulo)と--limitをDjangoクエリに直接適用して取得する"""
+    """各タスクの担当条件(Modulo)と--limitをDjangoクエリに直接適用して取得する（1回分）"""
     if urls:
         targets = [TargetPropertyRef(u.strip(), idx) for idx, u in enumerate(urls) if u.strip()]
         filtered = filter_targets_by_task(targets, task_index=task_index, task_count=task_count)
@@ -109,6 +116,50 @@ def fetch_assigned_targets(
     if limit and limit > 0:
         qs = qs[:limit]
     return list(qs)
+
+
+def fetch_assigned_targets(
+    task_index: int | None,
+    task_count: int,
+    limit: int | None = None,
+    urls: list[str] | None = None,
+    model_name: str | None = None,
+    field_empty: str | None = None,
+    company: str | None = None,
+    include_needs_recrawl: bool = True,
+    skip_same_sha: bool = False,
+    max_retries: int = 3,
+) -> list[Any]:
+    """DB一時切断(MySQL 2013/2006)に対して自動再接続リトライ付きで担当対象を取得する (Issue #2329)"""
+    for attempt in range(max_retries):
+        try:
+            close_old_connections()
+            return _fetch_assigned_targets_once(
+                task_index=task_index,
+                task_count=task_count,
+                limit=limit,
+                urls=urls,
+                model_name=model_name,
+                field_empty=field_empty,
+                company=company,
+                include_needs_recrawl=include_needs_recrawl,
+                skip_same_sha=skip_same_sha,
+            )
+        except (OperationalError, InterfaceError) as exc:
+            close_old_connections()
+            connection.close()
+            if attempt >= max_retries - 1:
+                raise
+            backoff = float(2**attempt)
+            logger.warning(
+                "DB disconnect in fetch_assigned_targets (attempt %d/%d): %s. Reconnecting in %.1fs...",
+                attempt + 1,
+                max_retries,
+                exc,
+                backoff,
+            )
+            time.sleep(backoff)
+    return []
 
 
 def apply_unresolved_recrawl_escalation(
@@ -313,7 +364,7 @@ async def _recrawl_single_url(
             logger.info("Recrawling target URL: %s", url)
             runner = AnomalyDetailRunner(url)
             item = await runner.run()
-        except (TimeoutError, asyncio.TimeoutError, ConnectionError, OSError):
+        except (TimeoutError, ConnectionError, OSError):
             await circuit_breaker.record_failure(is_timeout_or_connection=True)
             logger.exception("Timeout or connection failure recrawling %s", url)
             return "failed"
