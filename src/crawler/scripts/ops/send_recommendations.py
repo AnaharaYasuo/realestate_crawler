@@ -305,14 +305,43 @@ def is_investment_type(property_type: str | None) -> bool:
     return ptype_clean in INVESTMENT_PROPERTY_TYPES or "invest" in ptype_clean
 
 
-def _get_property_category(ptype: str | None) -> str:
+_INVEST_KODATE_NAME_KEYWORDS = ("戸建賃貸", "戸建て賃貸", "収益戸建", "投資用戸建", "貸家")
+_INVEST_BUILDING_NAME_KEYWORDS = ("アパート", "マンション", "一棟", "ビル", "ハイツ", "コーポ", "メゾン")
+
+
+def is_kenbiya_invest_kodate(eval_rec, prop=None) -> bool:
+    """健美家の戸建賃貸 (/pp8/) URL かどうかを判定する (Issue #2316)。"""
+    for candidate in (
+        getattr(eval_rec, "property_url", None) if eval_rec is not None else None,
+        getattr(prop, "pageUrl", None) if prop is not None else None,
+        getattr(prop, "url", None) if prop is not None else None,
+    ):
+        if isinstance(candidate, str) and "kenbiya.com/pp8/" in candidate.lower():
+            return True
+    return False
+
+
+def _is_invest_kodate_name(prop, p_name: str = "") -> bool:
+    """物件名に戸建賃貸系キーワードがあり建物系キーワードが無い場合に True を返す (Issue #2316)。"""
+    raw_name = p_name or (getattr(prop, "propertyName", "") if prop is not None else "")
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        return False
+    return (
+        any(k in raw_name for k in _INVEST_KODATE_NAME_KEYWORDS)
+        and not any(k in raw_name for k in _INVEST_BUILDING_NAME_KEYWORDS)
+    )
+
+
+def _get_property_category(ptype: str | None, eval_rec=None, prop=None) -> str:
     """
-    物件種別を二段階スクリーニング用の主要4大カテゴリに分類する (Issue #1311)
+    物件種別を二段階スクリーニング用の主要4大カテゴリに分類する (Issue #1311, #2316)
     - mansion: 区分マンション
     - kodate: 戸建て（実需）
     - tochi: 土地
     - investment: 投資用全般（一棟アパート・マンション、収益戸建て等）
     """
+    if is_kenbiya_invest_kodate(eval_rec, prop):
+        return "investment"
     if not ptype:
         return "other"
     t = ptype.lower().replace("_", "")
@@ -371,7 +400,10 @@ def _rank_by_qualitative_score(eval_rec, ml_priority: float = 0.0) -> float:
 
 
 def _classify_investment_subchannel(eval_rec, prop) -> str:
-    """投資カテゴリ内のサブ種別（invest_apartment vs invest_kodate）を判定する (Issue #1343)"""
+    """投資カテゴリ内のサブ種別（invest_apartment vs invest_kodate）を判定する (Issue #1343, #2316)"""
+    if is_kenbiya_invest_kodate(eval_rec, prop) or _is_invest_kodate_name(prop):
+        return "invest_kodate"
+
     ptype_clean = (getattr(eval_rec, "property_type", "") or "").lower().replace("_", "")
     if ptype_clean in ("investkodate", "investmentkodate"):
         return "invest_kodate"
@@ -497,7 +529,7 @@ def _select_stage1_candidates(
         eval_rec, prop = c[1], c[2]
         if is_report_generated(eval_rec):
             continue
-        cat = _get_property_category(getattr(eval_rec, "property_type", None))
+        cat = _get_property_category(getattr(eval_rec, "property_type", None), eval_rec=eval_rec, prop=prop)
         if cat not in candidates_by_category:
             continue
         if cat == "investment":
@@ -1095,7 +1127,7 @@ def _evaluate_candidate(eval_rec, prop) -> tuple:
         logger.info(f"Skipping alert (depopulated station area < 10,000 passengers/day): {getattr(prop, 'pageUrl', '')}")
         return False, "", 0.0
 
-    if is_investment_type(eval_rec.property_type):
+    if is_investment_type(eval_rec.property_type) or is_kenbiya_invest_kodate(eval_rec, prop):
         return _evaluate_investment_candidate(eval_rec, prop)
 
     asking_price_man = normalize_asking_price_man(asking_price)
@@ -1103,6 +1135,11 @@ def _evaluate_candidate(eval_rec, prop) -> tuple:
     return _evaluate_residential_candidate(prop, asking_price_man, pred_price, eval_rec=eval_rec)
 
 def _get_target_slack_channel(eval_rec, prop, p_name: str) -> str:
+    if is_kenbiya_invest_kodate(eval_rec, prop) or (
+        is_investment_type(getattr(eval_rec, "property_type", None)) and _is_invest_kodate_name(prop, p_name)
+    ):
+        return os.getenv("SLACK_RECOMMEND_INVEST_KODATE", "goodproperty-invest-kodate")
+
     ptype_clean = eval_rec.property_type.lower().replace("_", "")
     channel_map = {
         "mansion": ("SLACK_RECOMMEND_MANSION", "goodproperty-mansion"),
@@ -1219,18 +1256,23 @@ def _extract_property_display_info(prop, eval_rec) -> tuple[str, int, float, str
     asking_price_man = normalize_asking_price_man(asking_price)
     pred_price = float(eval_rec.second_stage_predicted_price or eval_rec.first_stage_predicted_price or 0.0)
 
-    ptype_jp = {
-        "mansion": "中古マンション",
-        "kodate": "中古戸建",
-        "tochi": "土地",
-        "invest_kodate": LABEL_INVEST_KODATE,
-        "invest_apartment": LABEL_INVEST_APARTMENT,
-        "apartment": LABEL_INVEST_APARTMENT,
-        "investmentkodate": LABEL_INVEST_KODATE,
-        "investmentapartment": LABEL_INVEST_APARTMENT,
-        "investmentbuilding": LABEL_INVEST_APARTMENT,
-        "investment": "投資用物件"
-    }.get(eval_rec.property_type, eval_rec.property_type)
+    if is_kenbiya_invest_kodate(eval_rec, prop) or (
+        is_investment_type(getattr(eval_rec, "property_type", None)) and _is_invest_kodate_name(prop)
+    ):
+        ptype_jp = LABEL_INVEST_KODATE
+    else:
+        ptype_jp = {
+            "mansion": "中古マンション",
+            "kodate": "中古戸建",
+            "tochi": "土地",
+            "invest_kodate": LABEL_INVEST_KODATE,
+            "invest_apartment": LABEL_INVEST_APARTMENT,
+            "apartment": LABEL_INVEST_APARTMENT,
+            "investmentkodate": LABEL_INVEST_KODATE,
+            "investmentapartment": LABEL_INVEST_APARTMENT,
+            "investmentbuilding": LABEL_INVEST_APARTMENT,
+            "investment": "投資用物件"
+        }.get(eval_rec.property_type, eval_rec.property_type)
 
     addr_parts = [clean_val(getattr(prop, f"address{i}", "")) for i in ["", "1", "2", "3", "Kyoto"]]
     addr_valid = [p for p in addr_parts if p and p != "-"]
@@ -1520,11 +1562,12 @@ def _execute_candidate_query_with_retry(qs_factory, label: str, max_attempts: in
     return []
 
 
-def _fetch_recommendation_candidates(limit: int = 3000):
+def _fetch_recommendation_candidates(limit: int = 8000):
     """
-    全種別の候補をバランスよく取得する (Issue #1087, #1343, #1887)
+    全種別の候補をバランスよく取得する (Issue #1087, #1343, #1887, #2316)
     住居系（マンション、戸建て、土地）と投資系（区分、一棟、戸建て）のそれぞれについて
-    一次スクリーニング合格済み・非重複の最新公開物件を並行してロードし、不合格・未算出レコードによる枠の圧迫を防ぐ。
+    一次スクリーニング合格済み・非重複・DB事前ハードフィルタ通過済みの最新公開物件をロードし、
+    不適格レコードによる取得枠の圧迫を防ぐ。
     """
     from django.db.models import Q
 
@@ -1544,6 +1587,9 @@ def _fetch_recommendation_candidates(limit: int = 3000):
             | Q(heal_status__in=["detected", "heal_requested", "ready_for_recrawl", "recrawled_pending_ml", "source_data_invalid"])
             | Q(ai_evaluation_summary__gt="")
             | Q(investment_rating__gt="")
+            | Q(is_unbuildable=True)
+            | Q(monthly_land_rent__gt=0)
+            | Q(retaining_wall_risk__in=["rc_legal", "stone_masonry", "two_tier_illegal"])
         )
 
     all_types = [
@@ -1551,7 +1597,7 @@ def _fetch_recommendation_candidates(limit: int = 3000):
         'investmentapartment', 'investment', 'apartment',
         'investmentkodate', 'invest_kodate', 'invest_apartment', 'investmentbuilding'
     ]
-    per_type_limit = max(100, limit // len(all_types))
+    per_type_limit = max(500, limit // len(all_types))
     combined_candidates = []
     seen_ids = set()
 
@@ -1642,13 +1688,22 @@ def _select_balanced_recommendations(
     selected.sort(key=lambda x: x[0], reverse=True)
     return selected
 
-def send_recommendations():
+def _matches_target_categories(eval_rec, prop, target_categories: set[str]) -> bool:
+    """target_categories 指定時に候補が対象カテゴリに該当するか判定する (Issue #2316)。"""
+    cat = _get_property_category(getattr(eval_rec, "property_type", None), eval_rec=eval_rec, prop=prop)
+    if cat == "investment":
+        return _classify_investment_subchannel(eval_rec, prop) in target_categories
+    return cat in target_categories
+
+
+def send_recommendations(target_categories: set[str] | None = None):
     close_old_connections()
     connections.close_all()
     bound_mysql_timeouts()
     metrics = BatchMetrics(job_name="Slack Recommendation")
-    logger.info("Scanning for new hot recommendation properties to send via Slack...")
-    _notify_status("🔍 【お宝物件スクリーニング開始】 未通知の割安物件・高利回り優良物件の抽出を開始します...")
+    cat_label = f" (対象カテゴリ: {', '.join(sorted(target_categories))})" if target_categories else ""
+    logger.info("Scanning for new hot recommendation properties to send via Slack...%s", cat_label)
+    _notify_status(f"🔍 【お宝物件スクリーニング開始】 未通知の割安物件・高利回り優良物件の抽出を開始します...{cat_label}")
 
     ensure_station_cache()
     candidates = _fetch_recommendation_candidates()
@@ -1660,6 +1715,8 @@ def send_recommendations():
     for eval_rec in candidates:
         prop = prop_lookup.get(eval_rec.property_url) or get_property_record(eval_rec)
         if not prop:
+            continue
+        if target_categories and not _matches_target_categories(eval_rec, prop, target_categories):
             continue
         is_rec, reason, priority = _evaluate_candidate(eval_rec, prop)
         if is_rec:
@@ -1698,10 +1755,21 @@ def send_recommendations():
         logger.info("\n" + banner)
         return
 
+    effective_stage1_quotas = (
+        {k: (v if k in target_categories else 0) for k, v in STAGE1_CATEGORY_QUOTAS.items()}
+        if target_categories
+        else STAGE1_CATEGORY_QUOTAS
+    )
+    effective_stage2_quotas = (
+        {k: (v if k in target_categories else 0) for k, v in STAGE2_CATEGORY_QUOTAS.items()}
+        if target_categories
+        else STAGE2_CATEGORY_QUOTAS
+    )
+
     # Stage 1: レポート作成済み物件を除外し、種別別ピックアップ上限（投資アパート70件・投資戸建70件・その他各10件）で抽出 (Issue #1311, #1327, #1343, #2279, #2302)
     candidates_by_category = _select_stage1_candidates(
         matched_candidates,
-        category_quotas=STAGE1_CATEGORY_QUOTAS,
+        category_quotas=effective_stage1_quotas,
     )
 
     stage1_total = sum(len(v) for v in candidates_by_category.values())
@@ -1714,7 +1782,7 @@ def send_recommendations():
     # 二次スクリーニング：投資アパート5件・投資戸建5件・その他各1件の種別別配信枠で選抜 (Issue #1327, #2279)
     top_candidates = _select_two_stage_recommendations(
         candidates_by_category,
-        category_quotas=STAGE2_CATEGORY_QUOTAS,
+        category_quotas=effective_stage2_quotas,
     )
     logger.info(f"Stage 2 screening: Selected final {len(top_candidates)} recommendation properties.")
     _notify_status(
@@ -1796,7 +1864,7 @@ def send_recommendations():
         if _dispatch_single_recommendation(eval_rec, prop, reason, report_data=cached_rep):
             sent_count += 1
             metrics.record_processed(1)
-            if is_investment_type(eval_rec.property_type):
+            if is_investment_type(eval_rec.property_type) or is_kenbiya_invest_kodate(eval_rec, prop):
                 ptype_key = _classify_investment_subchannel(eval_rec, prop)
             else:
                 ptype_key = eval_rec.property_type.lower().replace("_", "")
@@ -1855,9 +1923,22 @@ def send_recommendations():
         ]
     )
     logger.info("\n" + banner)
- 
-def main():
-    send_recommendations()
- 
+
+
+def main(argv: list[str] | None = None):
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Send bargain property recommendations to Slack.")
+    parser.add_argument(
+        "--categories",
+        type=str,
+        default="",
+        help="Comma-separated target categories (e.g. invest_kodate,invest_apartment,mansion,kodate,tochi)",
+    )
+    args = parser.parse_args(argv)
+    target_categories = {c.strip() for c in args.categories.split(",") if c.strip()} or None
+    send_recommendations(target_categories=target_categories)
+
+
 if __name__ == "__main__":
     main()
