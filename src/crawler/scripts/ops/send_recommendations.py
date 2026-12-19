@@ -1705,7 +1705,19 @@ def send_recommendations(target_categories: set[str] | None = None):
     logger.info("Scanning for new hot recommendation properties to send via Slack...%s", cat_label)
     _notify_status(f"🔍 【お宝物件スクリーニング開始】 未通知の割安物件・高利回り優良物件の抽出を開始します...{cat_label}")
 
-    ensure_station_cache()
+    if ensure_station_cache() is False:
+        close_old_connections()
+        connections.close_all()
+        bound_mysql_timeouts()
+        if ensure_station_cache(force_refresh=True) is False:
+            err_msg = (
+                "🚨 *【割安物件通知 異常中断】* `StationPotential`（駅乗降客数マスタ）のロードに失敗しました。"
+                "空キャッシュのまま全主要駅が過疎駅扱いになる誤除外を防ぐため処理を中断します。"
+            )
+            _notify_recommendation_alert(err_msg)
+            raise RuntimeError(
+                "Failed to load StationPotential cache; aborting recommendation screening."
+            )
     candidates = _fetch_recommendation_candidates()
     metrics.total_count = len(candidates)
     matched_candidates = []

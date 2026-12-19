@@ -188,6 +188,7 @@ def test_send_recommendations_lazy_report_generation_and_timeout():
     with patch.object(sr_module, "close_old_connections"), \
          patch.object(sr_module, "bound_mysql_timeouts"), \
          patch.object(sr_module, "_notify_status"), \
+         patch.object(sr_module, "ensure_station_cache", return_value=True), \
          patch.object(sr_module, "_fetch_recommendation_candidates", return_value=mock_candidates), \
          patch.object(sr_module, "batch_resolve_properties", return_value={rec.property_url: mock_prop for rec in mock_candidates}), \
          patch.object(sr_module, "_evaluate_candidate", return_value=(True, "割安", 30.0)), \
@@ -204,6 +205,7 @@ def test_send_recommendations_lazy_report_generation_and_timeout():
     with patch.object(sr_module, "close_old_connections"), \
          patch.object(sr_module, "bound_mysql_timeouts"), \
          patch.object(sr_module, "_notify_status"), \
+         patch.object(sr_module, "ensure_station_cache", return_value=True), \
          patch.object(sr_module, "_fetch_recommendation_candidates", return_value=mock_candidates), \
          patch.object(sr_module, "batch_resolve_properties", return_value={rec.property_url: mock_prop for rec in mock_candidates}), \
          patch.object(sr_module, "_evaluate_candidate", return_value=(True, "割安", 30.0)), \
