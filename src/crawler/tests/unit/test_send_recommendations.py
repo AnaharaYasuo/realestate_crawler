@@ -26,7 +26,8 @@ def test_send_recommendations_query_syntax():
 @pytest.mark.django_db
 def test_send_recommendations_execution(monkeypatch):
     """send_recommendations() が例外なく完走することを検証"""
-    with patch("scripts.ops.send_recommendations.send_slack_message", return_value=True):
+    with patch("scripts.ops.send_recommendations.send_slack_message", return_value=True), \
+         patch("scripts.ops.send_recommendations.ensure_station_cache", return_value=True):
         try:
             send_recommendations()
         except Exception as e:

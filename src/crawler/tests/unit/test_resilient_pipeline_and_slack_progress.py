@@ -160,6 +160,7 @@ def test_send_recommendations_slack_notifications_with_candidates():
     dummy_prop = MagicMock()
 
     with patch("scripts.ops.send_recommendations.send_dev_report", side_effect=fake_send_dev_report), \
+         patch("scripts.ops.send_recommendations.ensure_station_cache", return_value=True), \
          patch("scripts.ops.send_recommendations._fetch_recommendation_candidates", return_value=[dummy_eval]), \
          patch("scripts.ops.send_recommendations.get_property_record", return_value=dummy_prop), \
          patch("scripts.ops.send_recommendations._evaluate_candidate", return_value=(True, "テスト割安", 90.0)), \
@@ -185,6 +186,7 @@ def test_send_recommendations_slack_notifications_no_candidates():
         return True
 
     with patch("scripts.ops.send_recommendations.send_dev_report", side_effect=fake_send_dev_report), \
+         patch("scripts.ops.send_recommendations.ensure_station_cache", return_value=True), \
          patch("scripts.ops.send_recommendations._fetch_recommendation_candidates", return_value=[]):
 
         send_recommendations()
