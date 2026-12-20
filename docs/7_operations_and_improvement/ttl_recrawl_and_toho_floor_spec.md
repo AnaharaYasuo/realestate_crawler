@@ -164,4 +164,17 @@ Issue #2220 / #2232 で純 Python の GCE REST API / IAP WebSocket v4 トンネ�
 - **`SumifuParser._check_sumifu_url_guard()` & `OdakyuInvestmentParser` (`sumifuParser.py`, `odakyuParser.py`)**:
   - クロスタイプ URL 拒否（`SumifuParser._check_sumifu_url_guard`）および `OdakyuInvestmentParser` での利回り/賃料欠損スキップに `permanent=True` を付与し、非対象レコードの永久除外（`delisted` 遷移）とサーキットブレーカー誤カウント防止を徹底する。
 
+---
+
+## 追記 (2026-12-20 / Issue #2338): Athome / Mizuho の非対象・異常データ除外スキップへの `permanent=True` 統一適用
+
+### 1. 背景
+14日TTL経過物件の本番日次再クロールにおいて、`AthomeInvestmentApartmentParser._athome_reject_residential_shumoku()` が `permanent=False` で 10 連続 `SkipPropertyException` を送出した結果、`www.athome.co.jp` に対して `[CIRCUIT_BREAKER_OPEN]` が誤発動し、残り約 1,100 件の正常な物件が巻き添えスキップされた。また、`AthomeMansionParser` / `AthomeKodateParser` / `AthomeTochiParser` の面積欠損・異常低価格・タウンハウス除外および `MizuhoKodateParser`（事業用事務所/店舗・`/investors/` URL）・`MizuhoInvestmentParser`（利回り/賃料欠損）も `permanent=False` のため `transient_skipped` に残留していた。
+
+### 2. 仕様
+- **`src/crawler/package/parser/athomeParser.py`**:
+  - データ品質・種別非対象に基づくすべての `SkipPropertyException`（`AthomeMansionParser` の面積/所在階/低価格/タウンハウス、`AthomeKodateParser` の `buy_other` 面積欠損、`AthomeInvestmentApartmentParser` の居住用混在/両面積欠損、`AthomeTochiParser` の土地面積欠損）に `permanent=True` を統一付与する。
+- **`src/crawler/package/parser/mizuhoParser.py`**:
+  - `MizuhoKodateParser` の `/investors/` URL 拒否および事業用キーワード（事務所・店舗・工場・倉庫・ビル・アパート等）拒否、ならびに `MizuhoInvestmentParser` の利回り/賃料欠損スキップに `permanent=True` を統一付与する。
+
 
