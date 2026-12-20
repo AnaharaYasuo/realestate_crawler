@@ -1203,45 +1203,52 @@ class NomuraInvestmentParser(NomuraParser, InvestmentParserBase):
     
     def _parseGrossYield(self, response, specs=None):
         target_specs = specs if specs is not None else self._get_specs(response)
-        yield_val = (
-            target_specs.get("想定利回り")
-            or target_specs.get("表面利回り")
-            or target_specs.get("利回り")
-            or target_specs.get("現行利回り")
-            or ""
-        )
-        if not yield_val:
-            for k, v in target_specs.items():
-                if "利回" in str(k) and v:
-                    yield_val = v
-                    break
-        text = str(yield_val).replace("%", "").replace("％", "").strip()
-        if not text:
-            return Decimal(0)
-        m = re.search(r"(\d+(?:\.\d+)?)", text)
-        if not m:
-            return Decimal(0)
-        try:
-            return Decimal(m.group(1))
-        except (InvalidOperation, ValueError, TypeError):
-            return Decimal(0)
+        candidates = [
+            target_specs.get("想定利回り"),
+            target_specs.get("表面利回り"),
+            target_specs.get("利回り"),
+            target_specs.get("現行利回り"),
+        ]
+        for k, v in target_specs.items():
+            if "利回" in str(k) and v:
+                candidates.append(v)
+        for yield_val in candidates:
+            if not yield_val:
+                continue
+            text = str(yield_val).replace("%", "").replace("％", "").strip()
+            m = re.search(r"(\d+(?:\.\d+)?)", text)
+            if not m:
+                continue
+            try:
+                parsed = Decimal(m.group(1))
+                if parsed > Decimal(0):
+                    return parsed
+            except (InvalidOperation, ValueError, TypeError):
+                continue
+        return Decimal(0)
 
     def _parseAnnualRent(self, response, specs=None):
         target_specs = specs if specs is not None else self._get_specs(response)
-        rent_val = (
-            target_specs.get("想定年間収入")
-            or target_specs.get("想定年商")
-            or target_specs.get("満室時想定年収")
-            or target_specs.get("満室時年収")
-            or target_specs.get("想定年収")
-            or ""
-        )
-        if not rent_val:
-            for k, v in target_specs.items():
-                if any(x in str(k) for x in ("年間収入", "想定年収", "想定年商")) and v:
-                    rent_val = v
-                    break
-        return converter.parse_price(str(rent_val)) if rent_val else 0
+        candidates = [
+            target_specs.get("想定年間収入"),
+            target_specs.get("想定年商"),
+            target_specs.get("満室時想定年収"),
+            target_specs.get("満室時年収"),
+            target_specs.get("想定年収"),
+            target_specs.get("現行年間収入"),
+            target_specs.get("現行年収"),
+            target_specs.get("年間収入"),
+        ]
+        for k, v in target_specs.items():
+            if any(x in str(k) for x in ("年間収入", "想定年収", "想定年商", "現行年収")) and v:
+                candidates.append(v)
+        for rent_val in candidates:
+            if not rent_val:
+                continue
+            parsed = converter.parse_price(str(rent_val))
+            if parsed and parsed > 0:
+                return parsed
+        return 0
 
     def _parseMonthlyRent(self, response, _specs=None):
         annual_rent = self._parseAnnualRent(response)

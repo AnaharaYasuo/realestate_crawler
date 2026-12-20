@@ -719,42 +719,46 @@ if __name__ == "__main__":
             if not os.path.exists(touch_file_path):
                 touch_crawler_progress(company, prop_type)
 
-            def _start_self_hang_dump_watchdog(comp_name: str, ptype_name: str) -> None:
+            self_watchdog_stop = threading.Event()
+
+            def _start_self_hang_dump_watchdog(comp_name: str, ptype_name: str, stop_event: threading.Event) -> None:
                 if HANG_THRESHOLD_SEC <= 0:
                     return
                 dump_threshold = max(5.0, min(max(5.0, float(HANG_THRESHOLD_SEC) - 10.0), float(HANG_THRESHOLD_SEC) * 0.75))
 
+                def _try_dump(silent_sec: float) -> None:
+                    try:
+                        logger.error(
+                            "[SelfWatchdog] %s_%s silent for %.1fs (threshold %.1fs); capturing in-process thread stacks & diagnostics before parent kill",
+                            comp_name,
+                            ptype_name,
+                            silent_sec,
+                            dump_threshold,
+                        )
+                        save_hang_diagnostic_snapshot(
+                            comp_name,
+                            ptype_name,
+                            in_process=True,
+                            reason=f"PreWatchdogSelfDump(silent={int(silent_sec)}s)",
+                        )
+                    except Exception as wd_err:
+                        logger.warning("SelfWatchdog diagnostic dump failed: %s", wd_err)
+
                 def _watch():
                     dumped_for_mtime = 0.0
                     start_watch_ts = time.time()
-                    while True:
-                        time.sleep(10.0)
+                    while not stop_event.wait(10.0):
                         mtime = get_progress_file_mtime(comp_name, ptype_name)
                         ref_ts = mtime if mtime > 0 else start_watch_ts
                         silent_sec = time.time() - ref_ts
                         if silent_sec >= dump_threshold and ref_ts != dumped_for_mtime:
                             dumped_for_mtime = ref_ts
-                            try:
-                                logger.error(
-                                    "[SelfWatchdog] %s_%s silent for %.1fs (threshold %.1fs); capturing in-process thread stacks & diagnostics before parent kill",
-                                    comp_name,
-                                    ptype_name,
-                                    silent_sec,
-                                    dump_threshold,
-                                )
-                                save_hang_diagnostic_snapshot(
-                                    comp_name,
-                                    ptype_name,
-                                    in_process=True,
-                                    reason=f"PreWatchdogSelfDump(silent={int(silent_sec)}s)",
-                                )
-                            except Exception as wd_err:
-                                logger.warning("SelfWatchdog diagnostic dump failed: %s", wd_err)
+                            _try_dump(silent_sec)
 
                 t = threading.Thread(target=_watch, name="crawler-self-watchdog", daemon=True)
                 t.start()
 
-            _start_self_hang_dump_watchdog(company, prop_type)
+            _start_self_hang_dump_watchdog(company, prop_type, self_watchdog_stop)
             stop_time_obj = parse_stop_time(stop_time_raw)
             if stop_time_obj is not None:
                 stop_deadline = compute_stop_deadline(stop_time_obj)
@@ -821,6 +825,7 @@ if __name__ == "__main__":
                     export_job_metrics(company, prop_type, is_empty_result=True)
                 except Exception:
                     pass
+                self_watchdog_stop.set()
                 cleanup_crawler_progress(company, prop_type)
                 sys.exit(0)
             except Exception as e:
@@ -845,6 +850,7 @@ if __name__ == "__main__":
 
                     unregister_list_crawl_active()
                 _release_kenbiya_pppoe_if_last_process(company)
+            self_watchdog_stop.set()
             _shutdown_local_worker_executor_nonblocking()
             try:
                 export_job_metrics(company, prop_type)
