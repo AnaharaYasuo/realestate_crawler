@@ -537,13 +537,15 @@ class MizuhoKodateParser(MizuhoParser, KodateParserBase):
         page_url = getattr(item, "url", "") or getattr(self, "_last_url", "") or ""
         if "/investors/" in page_url:
             raise SkipPropertyException(
-                f"MizuhoKodateParser rejected investor URL: {page_url}"
+                f"MizuhoKodateParser rejected investor URL: {page_url}",
+                permanent=True,
             )
         item = super()._parsePropertyDetailPage(item, response)
         prop_name = getattr(item, "propertyName", "") or ""
         if any(kw in prop_name for kw in ("一棟", "工場", "倉庫", "アパート", "ビル", "事務所", "店舗")):
             raise SkipPropertyException(
-                f"MizuhoKodateParser rejected non-kodate property: {prop_name}"
+                f"MizuhoKodateParser rejected non-kodate property: {prop_name}",
+                permanent=True,
             )
         specs = self._get_specs(response)
 
@@ -790,7 +792,8 @@ class MizuhoInvestmentParser(MizuhoParser, InvestmentParserBase):
 
         if not item.grossYield and not getattr(item, "annualRent", None):
             raise SkipPropertyException(
-                f"Mizuho investment listing missing yield/rent: {(item.propertyName or '')[:60]}"
+                f"Mizuho investment listing missing yield/rent: {(item.propertyName or '')[:60]}",
+                permanent=True,
             )
 
         return item

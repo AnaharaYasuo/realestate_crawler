@@ -1026,7 +1026,10 @@ class AthomeMansionParser(AthomeParser, MansionParserBase):
             or specs_peek.get("面積", "")
         )
         if not tochi_raw or str(tochi_raw).strip() in ("", "-", "－", "―"):
-            raise SkipPropertyException(f"Athome buy_other without land area skipped: {page_url}")
+            raise SkipPropertyException(
+                f"Athome buy_other without land area skipped: {page_url}",
+                permanent=True,
+            )
 
     @staticmethod
     def _ensure_mansion_located_floor(item, response: BeautifulSoup, page_url: str, specs: dict | None = None) -> None:
@@ -1036,7 +1039,8 @@ class AthomeMansionParser(AthomeParser, MansionParserBase):
         shumoku = str(specs.get("物件種目", ""))
         if any(term in shumoku for term in ("タウンハウス", "テラスハウス")):
             raise SkipPropertyException(
-                f"Athome mansion townhouse/terrace house without located floor skipped: {page_url} ({shumoku})"
+                f"Athome mansion townhouse/terrace house without located floor skipped: {page_url} ({shumoku})",
+                permanent=True,
             )
         title_str = response.title.get_text() if response and response.title else ""
         search_txt = f"{getattr(item, 'propertyName', '')} {title_str}"
@@ -1046,7 +1050,8 @@ class AthomeMansionParser(AthomeParser, MansionParserBase):
             item.kaisuStr = f"{item.kaisuStr} / {fl}" if item.kaisuStr else fl
             return
         raise SkipPropertyException(
-            f"Athome mansion missing/undisclosed located floor skipped: {page_url} (kaisuStr={item.kaisuStr!r})"
+            f"Athome mansion missing/undisclosed located floor skipped: {page_url} (kaisuStr={item.kaisuStr!r})",
+            permanent=True,
         )
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
@@ -1077,9 +1082,15 @@ class AthomeMansionParser(AthomeParser, MansionParserBase):
         )
         self._ensure_mansion_located_floor(item, response, page_url, specs=specs)
         if not item.senyuMenseki or float(item.senyuMenseki) <= 10.0:
-            raise SkipPropertyException(f"Athome mansion invalid senyuMenseki ({item.senyuMenseki}) skipped: {page_url}")
+            raise SkipPropertyException(
+                f"Athome mansion invalid senyuMenseki ({item.senyuMenseki}) skipped: {page_url}",
+                permanent=True,
+            )
         if getattr(item, "price", None) is not None and 0 < float(item.price) < 1_000_000:
-            raise SkipPropertyException(f"Athome mansion anomalous low price ({item.price}) skipped: {page_url}")
+            raise SkipPropertyException(
+                f"Athome mansion anomalous low price ({item.price}) skipped: {page_url}",
+                permanent=True,
+            )
         item.saikou = specs.get("主要採光面", "")
         item.soukosuStr = specs.get("総戸数", "")
         item.soukosu = converter.parse_number(item.soukosuStr)
@@ -1154,11 +1165,13 @@ class AthomeKodateParser(AthomeParser, KodateParserBase):
             return
         if not item.tatemonoMenseki or float(item.tatemonoMenseki) <= 5.0:
             raise SkipPropertyException(
-                f"Athome kodate buy_other invalid/missing tatemonoMenseki ({item.tatemonoMenseki}) skipped: {page_url}"
+                f"Athome kodate buy_other invalid/missing tatemonoMenseki ({item.tatemonoMenseki}) skipped: {page_url}",
+                permanent=True,
             )
         if not item.tochiMenseki or float(item.tochiMenseki) <= 5.0:
             raise SkipPropertyException(
-                f"Athome kodate buy_other invalid/missing tochiMenseki ({item.tochiMenseki}) skipped: {page_url}"
+                f"Athome kodate buy_other invalid/missing tochiMenseki ({item.tochiMenseki}) skipped: {page_url}",
+                permanent=True,
             )
 
     @staticmethod
@@ -1313,7 +1326,8 @@ class AthomeInvestmentApartmentParser(AthomeParser, InvestmentParserBase):
         # 投資一覧に居住用が混在 — 利回り無しの区分/戸建/土地は次URLへ
         if "マンション" in shumoku and "一棟" not in shumoku:
             raise SkipPropertyException(
-                f"Athome invest list mixed residential mansion: {shumoku}"
+                f"Athome invest list mixed residential mansion: {shumoku}",
+                permanent=True,
             )
         if (
             ("戸建" in shumoku or "テラス" in shumoku)
@@ -1321,11 +1335,13 @@ class AthomeInvestmentApartmentParser(AthomeParser, InvestmentParserBase):
             and "収益" not in shumoku
         ):
             raise SkipPropertyException(
-                f"Athome invest list mixed residential kodate: {shumoku}"
+                f"Athome invest list mixed residential kodate: {shumoku}",
+                permanent=True,
             )
         if "土地" in shumoku and "一棟" not in shumoku:
             raise SkipPropertyException(
-                f"Athome invest list mixed residential tochi: {shumoku}"
+                f"Athome invest list mixed residential tochi: {shumoku}",
+                permanent=True,
             )
 
     def _athome_parse_yield_str(self, specs: dict, biko: str) -> str:
@@ -1424,7 +1440,8 @@ class AthomeInvestmentApartmentParser(AthomeParser, InvestmentParserBase):
             not item.tatemonoMenseki or float(item.tatemonoMenseki) <= 0
         ):
             raise SkipPropertyException(
-                f"Athome investment listing missing both land and building area: {getattr(item, 'pageUrl', '')}"
+                f"Athome investment listing missing both land and building area: {getattr(item, 'pageUrl', '')}",
+                permanent=True,
             )
         item.setsudou = self._parseSetsudou(response, specs)
         item.chimoku = self._parseChimoku(response, specs)
@@ -1533,7 +1550,10 @@ class AthomeTochiParser(AthomeParser, TochiParserBase):
         if item.tochiMensekiStr:
             item.tochiMenseki = converter.parse_menseki(item.tochiMensekiStr)
         if not item.tochiMenseki or float(item.tochiMenseki) <= 0:
-            raise SkipPropertyException(f"AthomeTochi missing land area skipped: {getattr(item, 'pageUrl', '')}")
+            raise SkipPropertyException(
+                f"AthomeTochi missing land area skipped: {getattr(item, 'pageUrl', '')}",
+                permanent=True,
+            )
 
         # 用途地域・建容
         item.youtoChiiki = self._parseYoutoChiiki(response, specs)
