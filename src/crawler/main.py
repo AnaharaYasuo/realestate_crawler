@@ -726,33 +726,34 @@ if __name__ == "__main__":
                     return
                 dump_threshold = max(5.0, min(max(5.0, float(HANG_THRESHOLD_SEC) - 10.0), float(HANG_THRESHOLD_SEC) * 0.75))
 
+                def _try_dump(silent_sec: float) -> None:
+                    try:
+                        logger.error(
+                            "[SelfWatchdog] %s_%s silent for %.1fs (threshold %.1fs); capturing in-process thread stacks & diagnostics before parent kill",
+                            comp_name,
+                            ptype_name,
+                            silent_sec,
+                            dump_threshold,
+                        )
+                        save_hang_diagnostic_snapshot(
+                            comp_name,
+                            ptype_name,
+                            in_process=True,
+                            reason=f"PreWatchdogSelfDump(silent={int(silent_sec)}s)",
+                        )
+                    except Exception as wd_err:
+                        logger.warning("SelfWatchdog diagnostic dump failed: %s", wd_err)
+
                 def _watch():
                     dumped_for_mtime = 0.0
                     start_watch_ts = time.time()
                     while not stop_event.wait(10.0):
-                        if stop_event.is_set():
-                            break
                         mtime = get_progress_file_mtime(comp_name, ptype_name)
                         ref_ts = mtime if mtime > 0 else start_watch_ts
                         silent_sec = time.time() - ref_ts
                         if silent_sec >= dump_threshold and ref_ts != dumped_for_mtime:
                             dumped_for_mtime = ref_ts
-                            try:
-                                logger.error(
-                                    "[SelfWatchdog] %s_%s silent for %.1fs (threshold %.1fs); capturing in-process thread stacks & diagnostics before parent kill",
-                                    comp_name,
-                                    ptype_name,
-                                    silent_sec,
-                                    dump_threshold,
-                                )
-                                save_hang_diagnostic_snapshot(
-                                    comp_name,
-                                    ptype_name,
-                                    in_process=True,
-                                    reason=f"PreWatchdogSelfDump(silent={int(silent_sec)}s)",
-                                )
-                            except Exception as wd_err:
-                                logger.warning("SelfWatchdog diagnostic dump failed: %s", wd_err)
+                            _try_dump(silent_sec)
 
                 t = threading.Thread(target=_watch, name="crawler-self-watchdog", daemon=True)
                 t.start()
