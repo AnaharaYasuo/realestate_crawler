@@ -405,9 +405,13 @@ class OdakyuMansionParser(OdakyuParser, MansionParserBase):
         return OdakyuMansion()
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
+        page_url = getattr(item, "pageUrl", "") or getattr(self, "_last_url", "") or ""
+        host = (urllib.parse.urlparse(page_url).hostname or "").lower()
         title_text = response.title.get_text(" ", strip=True) if response.title else ""
-        if any(kw in title_text for kw in ("売店舗", "売り店舗", "売事務所", "売り事務所", "一棟", "売ビル")):
-            raise SkipPropertyException(f"Non-mansion commercial property on Odakyu mansion parser: {title_text}")
+        if host == "ls1.odakyu-chukai.com" or any(
+            kw in title_text for kw in ("売店舗", "売り店舗", "売事務所", "売り事務所", "一棟", "売ビル")
+        ):
+            raise SkipPropertyException(f"Non-mansion commercial/LS1 property on Odakyu mansion parser: {title_text or page_url}")
         item = super()._parsePropertyDetailPage(item, response)
         specs = self._get_specs(response)
 
@@ -816,13 +820,26 @@ class OdakyuInvestmentParser(OdakyuParser, InvestmentParserBase):
     def _apply_invest_card_field(self, item, dt_text: str, dd_text: str) -> None:
         if not dt_text or not dd_text:
             return
-        if ("専有面積" in dt_text or "建物面積" in dt_text) and not getattr(item, "tatemonoMenseki", None):
-            item.tatemonoMensekiStr = dd_text
-            item.tatemonoMenseki = converter.parse_menseki(dd_text)
-        elif "土地面積" in dt_text and not getattr(item, "tochiMenseki", None):
-            item.tochiMensekiStr = dd_text
-            item.tochiMenseki = converter.parse_menseki(dd_text)
-        elif "交通" in dt_text and not getattr(item, "traffic", None):
+        if self._apply_invest_card_area_field(item, dt_text, dd_text):
+            return
+        self._apply_invest_card_meta_field(item, dt_text, dd_text)
+
+    @staticmethod
+    def _apply_invest_card_area_field(item, dt_text: str, dd_text: str) -> bool:
+        if "専有面積" in dt_text or "建物面積" in dt_text:
+            if not getattr(item, "tatemonoMenseki", None):
+                item.tatemonoMensekiStr = dd_text
+                item.tatemonoMenseki = converter.parse_menseki(dd_text)
+            return True
+        if "土地面積" in dt_text:
+            if not getattr(item, "tochiMenseki", None):
+                item.tochiMensekiStr = dd_text
+                item.tochiMenseki = converter.parse_menseki(dd_text)
+            return True
+        return False
+
+    def _apply_invest_card_meta_field(self, item, dt_text: str, dd_text: str) -> None:
+        if "交通" in dt_text and not getattr(item, "traffic", None):
             self._apply_invest_card_traffic(item, dd_text)
         elif "間取り" in dt_text and not getattr(item, "madori", None):
             item.madori = dd_text
