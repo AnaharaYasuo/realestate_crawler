@@ -1169,6 +1169,7 @@ class NomuraInvestmentParser(NomuraParser, InvestmentParserBase):
         item.grossYield = self._parseGrossYield(response)
         item.annualRent = self._parseAnnualRent(response)
         item.monthlyRent = self._parseMonthlyRent(response)
+        self._derive_annual_rent_from_yield(item)
         self._require_invest_yield_and_rent(item)
         
         item.currentStatus = self._parseCurrentStatus(response)
@@ -1187,6 +1188,22 @@ class NomuraInvestmentParser(NomuraParser, InvestmentParserBase):
         NomuraParser._apply_setsudou_road_fields(item)
             
         return item
+
+    @staticmethod
+    def _derive_annual_rent_from_yield(item) -> None:
+        """利回りのみ記載で年間収入が未掲載の場合、価格×利回りから逆算する (#2345)。"""
+        if getattr(item, "annualRent", None) or not getattr(item, "grossYield", None) or not getattr(item, "price", None):
+            return
+        try:
+            gy = float(item.grossYield)
+            if gy <= 0:
+                return
+            rent_val = int(float(item.price) * gy / 100.0)
+            if rent_val > 0:
+                item.annualRent = rent_val
+                item.monthlyRent = rent_val // 12
+        except (TypeError, ValueError):
+            pass
 
     @staticmethod
     def _require_invest_yield_and_rent(item) -> None:

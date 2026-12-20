@@ -405,9 +405,12 @@ class OdakyuMansionParser(OdakyuParser, MansionParserBase):
         return OdakyuMansion()
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
+        page_url = getattr(item, "pageUrl", "") or getattr(self, "_last_url", "") or ""
         title_text = response.title.get_text(" ", strip=True) if response.title else ""
-        if any(kw in title_text for kw in ("売店舗", "売り店舗", "売事務所", "売り事務所", "一棟", "売ビル")):
-            raise SkipPropertyException(f"Non-mansion commercial property on Odakyu mansion parser: {title_text}")
+        if "ls1.odakyu-chukai.com" in page_url or any(
+            kw in title_text for kw in ("売店舗", "売り店舗", "売事務所", "売り事務所", "一棟", "売ビル")
+        ):
+            raise SkipPropertyException(f"Non-mansion commercial/LS1 property on Odakyu mansion parser: {title_text or page_url}")
         item = super()._parsePropertyDetailPage(item, response)
         specs = self._get_specs(response)
 
