@@ -549,6 +549,7 @@ async def test_kenbiya_503_triggers_pppoe_recovery_and_resumes_in_place(
     monkeypatch.setenv("KENBIYA_LONG_PAUSE_EVERY", "0")
     monkeypatch.setenv("KENBIYA_PPPOE_ROTATE_WAIT_SEC", "1200")
     monkeypatch.setenv("KENBIYA_RATE_LIMIT_STATE_FILE", str(state_file))
+    monkeypatch.setenv("GL_ROUTER_PASSWORD", "test-router-pass")
 
     parser = ConcreteKenbiyaParser()
     call_count = 0
@@ -709,6 +710,7 @@ def test_503_pppoe_rotation_repeats_until_ip_changes(tmp_path, monkeypatch):
     monkeypatch.setenv("KENBIYA_CROSS_PROCESS_LOCK_DISABLED", "false")
     monkeypatch.setenv("KENBIYA_503_PPPOE_RECOVERY_DISABLED", "false")
     monkeypatch.setenv("KENBIYA_RATE_LIMIT_STATE_FILE", str(state_file))
+    monkeypatch.setenv("GL_ROUTER_PASSWORD", "test-router-pass")
     monkeypatch.delenv("KENBIYA_PPPOE_ROTATE_WAIT_SEC", raising=False)
 
     ssh_cmds = []

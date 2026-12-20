@@ -501,7 +501,10 @@ class SumifuParser(ParserBase):
         combined = f"{shintai} {title_txt}"
         if any(k in combined for k in expected_keywords):
             return
-        raise SkipPropertyException(f"Cross-type URL rejected in {self.__class__.__name__}: {page_url}")
+        raise SkipPropertyException(
+            f"Cross-type URL rejected in {self.__class__.__name__}: {page_url}",
+            permanent=True,
+        )
     _KAISU_SPEC_KEYS = ("階数", "所在階", "所在階構造", "所在階 / 階建", "所在階/階建", "所在階・階数")
 
     @staticmethod

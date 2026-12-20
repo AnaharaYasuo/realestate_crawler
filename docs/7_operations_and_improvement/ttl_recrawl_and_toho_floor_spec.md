@@ -142,4 +142,26 @@ Issue #2220 / #2232 で純 Python の GCE REST API / IAP WebSocket v4 トンネ�
 - **アーキテクチャ・ハーネスによる再発防止**:
   - `src/crawler/tests/unit/test_architecture_harness.py` に、`src/crawler/` 配下の実行コード（`tests/` 除く）で `gcloud` / `gsutil` / `bq` CLI をサブプロセス呼び出しするコードが混入していないことを AST 静的検査で常時検証するゲートを追加する。
 
+---
+
+## 追記 (2026-12-20 / Issue #2335): Kenbiya ルーター未設定時 PPPoE スリープ抑止・`TtlDirectDetailProc` サーキットブレーカー適用・クロスパス/投資売地パーサー修正
+
+### 1. 背景
+14日TTL経過物件の本番日次再クロールにおいて以下のコード・パーサー起因の障害が発生した：
+1. **Kenbiya 503 PPPoE スリープ連鎖 (`kenbiyaParser.py`)**: ルーターパスワード未設定のリモートVM/クラウド環境で HTTP 503 を受信した際、`_handle_503_with_pppoe_recovery()` がルーター認証情報の有無を確認せず無操作の `disconnect_wan_pppoe()` 後に 600 秒スリープし、`Hard timeout (180s)` を毎 URL 踏んで Playwright プール（2ワーカー）を閉塞させていた。
+2. **`TtlDirectDetailProc` のサーキットブレーカー未参照 (`run_ttl_expired_recrawl.py`)**: 共有 `ClientSession` 経由の `_execute_single_detail_fetch()` で `_detail_circuit_breaker.is_open(host)` 判定が抜けており、`CIRCUIT_BREAKER_OPEN` 後も `toushi.homes.co.jp` や `re-guide.jp`（Playwright）へリクエストし続けていた。また `ServerBusyException` 受信時にホスト単位ブレーカーへ記録されず、グローバル `_server_busy_abort_event` で他社へ波及するリスクがあった。
+3. **`MitsuiTochiParser` / `MitsuiKodateParser` クロスパス直接再クロール誤拒否 (`mitsuiParser.py`)**: 初回クロール時に `PropertyTypeSwitch` により正しいモデルテーブルへ保存されたクロスパス物件（例: `/buy/kodate/` の土地、`/buy/tochi/` の戸建）を直接再クロールした際、`_switched_from_property_type` 未設定のため URL パスだけで `SkipPropertyException` を送出し、誤サーキットブレーカー発動を引き起こしていた。
+4. **Sumifu / Odakyu 投資用売地の永久除外漏れ (`sumifuParser.py`, `odakyuParser.py`)**: オーナーチェンジ/想定賃料記載の売地が投資パーサーへスイッチされた際に `permanent=False` の `SkipPropertyException` となり、`transient_skipped` として毎回残留していた。
+
+### 2. 仕様
+- **`KenbiyaParserBase._handle_503_with_pppoe_recovery()` (`src/crawler/package/parser/kenbiyaParser.py`)**:
+  - `get_router_host()` および `get_router_password()` のいずれかが未設定の場合は PPPoE ローテーション不能環境とみなし、スリープ・ロック取得を行わず即座に `False` を返す。
+- **`TtlDirectDetailProc` (`src/crawler/scripts/ops/run_ttl_expired_recrawl.py`)**:
+  - `_execute_single_detail_fetch()` の先頭で `_detail_circuit_breaker.is_open(host)` を検証し、オープン中のホストは即座に `None` を返してスキップする。取得成功時は `_detail_circuit_breaker.record_success(host)` を呼ぶ。
+  - `_classify_fetch_exception()` をオーバーライドし、`ServerBusyException` 受信時はグローバル `_server_busy_abort_event` を発火せず、当該ホストに対して `_detail_circuit_breaker.record_skip(host)` を記録して `(None, False, None)` を返す。
+- **`MitsuiTochiParser` / `MitsuiKodateParser` (`src/crawler/package/parser/mitsuiParser.py`)**:
+  - URL パスガードで弾く前に、HTML のタイトル・本文・スペックから `PropertyTypeDetector.detect(url="", ...)` が自パーサーの `property_type`（`tochi` / `kodate`）と一致するか確認し、一致する場合は正当なクロスパス物件としてパースを許可する。
+- **`SumifuParser._check_sumifu_url_guard()` & `OdakyuInvestmentParser` (`sumifuParser.py`, `odakyuParser.py`)**:
+  - クロスタイプ URL 拒否（`SumifuParser._check_sumifu_url_guard`）および `OdakyuInvestmentParser` での利回り/賃料欠損スキップに `permanent=True` を付与し、非対象レコードの永久除外（`delisted` 遷移）とサーキットブレーカー誤カウント防止を徹底する。
+
 

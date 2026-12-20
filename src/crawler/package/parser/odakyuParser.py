@@ -892,7 +892,8 @@ class OdakyuInvestmentParser(OdakyuParser, InvestmentParserBase):
 
         if not item.grossYield or not getattr(item, "annualRent", None):
             raise SkipPropertyException(
-                f"Odakyu investment listing missing yield/rent: {(item.propertyName or '')[:60]}"
+                f"Odakyu investment listing missing yield/rent: {(item.propertyName or '')[:60]}",
+                permanent=True,
             )
         return item
 
