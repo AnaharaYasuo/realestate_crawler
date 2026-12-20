@@ -462,6 +462,10 @@ class KenbiyaParserBase(ParserBase):
             return False
         if env_bool("KENBIYA_503_PPPOE_RECOVERY_DISABLED", False):
             return False
+        from package.utils.kenbiya_config import get_router_host, get_router_password
+
+        if not (get_router_host() and get_router_password()):
+            return False
         iface = route.interface if route is not None else cls._resolve_pppoe_interface_for_url(url)
         wait_sec = route.rotate_wait_sec if route is not None else cls._resolve_pppoe_rotate_wait_sec(url)
         state_url = url if iface == get_detail_pppoe_interface() else ""
