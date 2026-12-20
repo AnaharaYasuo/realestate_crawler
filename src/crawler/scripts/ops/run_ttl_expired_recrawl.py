@@ -43,6 +43,7 @@ import threading
 import time
 from types import TracebackType
 from typing import Any, Self
+from urllib.parse import urlparse
 
 import aiohttp
 
@@ -60,10 +61,10 @@ from django.db import DatabaseError, InterfaceError, OperationalError, close_old
 from django.utils import timezone  # noqa: E402
 
 from package.api.adaptive_concurrency import AdaptiveConcurrencyController  # noqa: E402
-from package.api.api import ParseDetailPageAsyncBase  # noqa: E402
+from package.api.api import ParseDetailPageAsyncBase, _detail_circuit_breaker  # noqa: E402
 from package.api.differential import _is_ttl_expired  # noqa: E402
 from package.models.evaluation import PropertyEvaluation, PropertyPriceHistory  # noqa: E402
-from package.parser.baseParser import SkipPropertyException  # noqa: E402
+from package.parser.baseParser import ServerBusyException, SkipPropertyException  # noqa: E402
 from package.site_registry import SiteRegistry  # noqa: E402
 from package.utils.crawler_diagnostics import record_thread_activity  # noqa: E402
 from package.utils.data_validator import PropertyDataValidator, apply_integrity_transition  # noqa: E402
@@ -1513,7 +1514,25 @@ class TtlDirectDetailProc(ParseDetailPageAsyncBase):
             return await self._db_runner.run(fn, *args)
         return await sync_to_async(fn, thread_sensitive=False)(*args)
 
+    def _classify_fetch_exception(self, exc: Exception, is_retry: bool = False):
+        if isinstance(exc, ServerBusyException):
+            suffix = " on retry" if is_retry else ""
+            host = urlparse(str(self.url)).netloc.lower()
+            _detail_circuit_breaker.record_skip(host)
+            logger.warning(
+                "ServerBusy detected%s (%s for URL: %s); recorded on per-host circuit breaker (%s).",
+                suffix,
+                type(exc).__name__,
+                self.url,
+                host,
+            )
+            return None, False, None
+        return super()._classify_fetch_exception(exc, is_retry=is_retry)
+
     async def _execute_single_detail_fetch(self) -> Any:
+        host = urlparse(str(self.url)).netloc.lower()
+        if _detail_circuit_breaker.is_open(host):
+            return None
         shared = self._shared_session
         if shared is None or shared.closed:
             return await super()._execute_single_detail_fetch()
@@ -1524,7 +1543,10 @@ class TtlDirectDetailProc(ParseDetailPageAsyncBase):
             record_thread_activity("detail_page_fetch", current_url=str(self.url))
             self._touch_watchdog_progress()
             try:
-                return await self.parser.parsePropertyDetailPage(session=shared, url=self.url)
+                item = await self.parser.parsePropertyDetailPage(session=shared, url=self.url)
+                if item is not None:
+                    _detail_circuit_breaker.record_success(host)
+                return item
             except SkipPropertyException:
                 raise
             except Exception:

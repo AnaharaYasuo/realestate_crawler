@@ -24,6 +24,7 @@ from package.parser.baseParser import (
 )
 from package.utils import converter
 from package.utils import logging_config  # noqa: F401
+from package.utils.property_type_detector import PropertyTypeDetector
 from package.utils.selector_loader import SelectorLoader
 
 REGEX_DECIMAL = r'[\d\.]+'
@@ -38,6 +39,25 @@ _TRANSIT_SPLIT_PATTERN = re.compile(
 
 
 class MitsuiParser(ParserBase):
+
+    def _is_matching_html_property_type(
+        self, response: BeautifulSoup | None, expected_type: str
+    ) -> bool:
+        """HTML のタイトル・本文・スペックから判定した種別が自パーサーの種別と一致するか確認する。"""
+        if response is None or not expected_type:
+            return False
+        title = (response.title.get_text(" ", strip=True) if response.title else "") or ""
+        specs = self._get_specs(response)
+        html_text = response.get_text(" ", strip=True)[:2000]
+        if not title and not specs and not html_text:
+            return False
+        detected = PropertyTypeDetector.detect(
+            url="",
+            title=title,
+            html_text=html_text,
+            specs=specs,
+        )
+        return detected == expected_type
 
     def _parseCurrentStatus(self, response, specs=None):
         target_specs = specs or self._get_specs(response)
@@ -973,7 +993,11 @@ class MitsuiTochiParser(MitsuiParser, TochiParserBase):
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         page_url = str(getattr(item, "pageUrl", "") or "").lower()
-        if not getattr(item, "_switched_from_property_type", None) and any(p in page_url for p in (self._MITSUI_MANSION_PATH, self._MITSUI_KODATE_PATH)):
+        if (
+            not getattr(item, "_switched_from_property_type", None)
+            and any(p in page_url for p in (self._MITSUI_MANSION_PATH, self._MITSUI_KODATE_PATH))
+            and not self._is_matching_html_property_type(response, self.property_type)
+        ):
             raise SkipPropertyException(f"Non-tochi URL in MitsuiTochiParser: {page_url}")
         item = super()._parsePropertyDetailPage(item, response)
 
@@ -1204,7 +1228,11 @@ class MitsuiKodateParser(MitsuiParser, KodateParserBase):
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         page_url = str(getattr(item, "pageUrl", "") or "").lower().split("?", 1)[0]
-        if not getattr(item, "_switched_from_property_type", None) and any(p in page_url for p in (self._MITSUI_MANSION_PATH, self._MITSUI_TOCHI_PATH)):
+        if (
+            not getattr(item, "_switched_from_property_type", None)
+            and any(p in page_url for p in (self._MITSUI_MANSION_PATH, self._MITSUI_TOCHI_PATH))
+            and not self._is_matching_html_property_type(response, self.property_type)
+        ):
             raise SkipPropertyException(f"Non-kodate URL in MitsuiKodateParser: {page_url}")
         item = super()._parsePropertyDetailPage(item, response)
 
