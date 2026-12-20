@@ -108,17 +108,19 @@ class NomuraParser(InvestmentParser):
 
     def _scrape_dl_specs(self, response: BeautifulSoup, specs: dict) -> None:
         for dl in response.select("dl"):
-            if self._is_inside_modal(dl):
-                continue
-            current_key = None
-            for child in dl.find_all(["dt", "dd"], recursive=False):
-                if child.name == "dt":
-                    current_key = self._clean_key_text(child, "dt")
-                elif child.name == "dd" and current_key:
-                    val = child.get_text(strip=True).replace("\xa0", " ")
-                    if len(val) < 300:  # Exclude long explanation footnotes
-                        specs[current_key] = val
-                    current_key = None
+            if not self._is_inside_modal(dl):
+                self._scrape_single_dl(dl, specs)
+
+    def _scrape_single_dl(self, dl, specs: dict) -> None:
+        current_key = None
+        for child in dl.find_all(["dt", "dd"], recursive=False):
+            if child.name == "dt":
+                current_key = self._clean_key_text(child, "dt")
+            elif child.name == "dd" and current_key:
+                val = child.get_text(strip=True).replace("\xa0", " ")
+                if len(val) < 300:  # Exclude long explanation footnotes
+                    specs[current_key] = val
+                current_key = None
 
     def _parse_table_element(self, table, specs: dict, force: bool = False) -> None:
         if self._is_inside_modal(table):
