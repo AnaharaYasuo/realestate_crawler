@@ -411,7 +411,10 @@ class OdakyuMansionParser(OdakyuParser, MansionParserBase):
         if host == "ls1.odakyu-chukai.com" or any(
             kw in title_text for kw in ("売店舗", "売り店舗", "売事務所", "売り事務所", "一棟", "売ビル")
         ):
-            raise SkipPropertyException(f"Non-mansion commercial/LS1 property on Odakyu mansion parser: {title_text or page_url}")
+            raise SkipPropertyException(
+                f"Non-mansion commercial/LS1 property on Odakyu mansion parser: {title_text or page_url}",
+                permanent=True,
+            )
         item = super()._parsePropertyDetailPage(item, response)
         specs = self._get_specs(response)
 

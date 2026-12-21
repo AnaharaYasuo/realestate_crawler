@@ -90,4 +90,4 @@
 
 ## 2026-12-20 Auto-Heal 仕様更新 (#2325)
 - `OdakyuParser._parsePropertyName` は LS1 ページの空ロゴ `<h1>` をスキップし、非空テキストを持つ最初の `<h1>` を物件名として抽出する。
-- `OdakyuMansionParser._parsePropertyDetailPage` は、LS1 投資物件ページ（`ls1.odakyu-chukai.com` / `投資物件詳細`）またはタイトルに非マンション商業種別（`売店舗` / `売り店舗` / `売事務所` / `売り事務所` / `一棟` / `売ビル`）を含む物件を `SkipPropertyException` でスキップする。
+- `OdakyuMansionParser._parsePropertyDetailPage` は、LS1 投資物件ページ（`ls1.odakyu-chukai.com` / `投資物件詳細`）またはタイトルに非マンション商業種別（`売店舗` / `売り店舗` / `売事務所` / `売り事務所` / `一棟` / `売ビル`）を含む物件を `SkipPropertyException(..., permanent=True)` で恒久スキップし、再クロール時に既存誤登録レコードを自動論理削除（delist）する（Issue #2325）。
