@@ -373,14 +373,22 @@ def build_features(property_obj, property_type, base_date=None, mkt_comparison_m
             )
         )
     )
+    return _finalize_build_features(feats)
+
+
+def _apply_gis_zone_overrides(feats: dict) -> None:
     if feats.get("gis_is_urbanization_control_area", 0.0) >= 0.5:
         feats["is_shigaika_chousei"] = 1.0
-    if feats.get("gis_landslide_hazard_level", 0.0) >= 2.0:
+    gis_h = float(feats.get("gis_landslide_hazard_level", 0.0))
+    if gis_h >= 2.0:
         feats["red_zone_landslide_flag"] = 1.0
         feats["landslide_risk_level"] = max(float(feats.get("landslide_risk_level", 0.0)), 3.0)
-    elif feats.get("gis_landslide_hazard_level", 0.0) >= 1.0:
+    elif gis_h >= 1.0:
         feats["landslide_risk_level"] = max(float(feats.get("landslide_risk_level", 0.0)), 2.0)
 
+
+def _finalize_build_features(feats: dict) -> dict:
+    _apply_gis_zone_overrides(feats)
     return feats
 
 

@@ -166,42 +166,46 @@ def _classify_feature_properties(props: dict[str, Any], filename_hint: str) -> t
     return is_chousei, hazard_level
 
 
+def _parse_geojson_file(path: Path) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Failed to load GIS GeoJSON %s: %s", path, e)
+        return entries
+
+    for feat in data.get("features", []):
+        geom = feat.get("geometry")
+        bbox = _compute_geometry_bbox(geom) if isinstance(geom, dict) else None
+        if bbox is None:
+            continue
+        is_chousei, h_level = _classify_feature_properties(feat.get("properties") or {}, path.name)
+        if not is_chousei and h_level == 0:
+            continue
+        entries.append(
+            {
+                "bbox": bbox,
+                "geometry": geom,
+                "is_chousei": is_chousei,
+                "hazard_level": h_level,
+            }
+        )
+    return entries
+
+
 def load_geojson_polygons(gis_dir: Path | None = None) -> int:
     """`src/crawler/data/gis/*.geojson` からポリゴンインデックスをロードする。"""
     global _POLYGONS_LOADED
     target_dir = gis_dir or _DEFAULT_GIS_DIR
-    loaded_count = 0
     entries: list[dict[str, Any]] = []
     if target_dir.exists():
         for path in sorted(target_dir.glob("*.geojson")):
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                for feat in data.get("features", []):
-                    geom = feat.get("geometry")
-                    if not isinstance(geom, dict):
-                        continue
-                    bbox = _compute_geometry_bbox(geom)
-                    if bbox is None:
-                        continue
-                    is_chousei, h_level = _classify_feature_properties(feat.get("properties") or {}, path.name)
-                    if not is_chousei and h_level == 0:
-                        continue
-                    entries.append(
-                        {
-                            "bbox": bbox,
-                            "geometry": geom,
-                            "is_chousei": is_chousei,
-                            "hazard_level": h_level,
-                        }
-                    )
-                    loaded_count += 1
-            except Exception as e:  # noqa: BLE001
-                logger.warning("Failed to load GIS GeoJSON %s: %s", path, e)
+            entries.extend(_parse_geojson_file(path))
 
     with _CACHE_LOCK:
         _POLYGON_LAYERS[str(target_dir)] = entries
         _POLYGONS_LOADED = True
-    return loaded_count
+    return len(entries)
 
 
 def evaluate_polygons(lat: float, lon: float, gis_dir: Path | None = None) -> GisZoneAssessment | None:
@@ -287,6 +291,15 @@ def fetch_gsi_hazard_tile_level(lat: float, lon: float, timeout: float = 4.0) ->
     return max_level
 
 
+def _parse_zone_cache_json(raw: object) -> None:
+    if not isinstance(raw, dict):
+        return
+    for k, v in raw.items():
+        if isinstance(v, list) and len(v) >= 2:
+            src = str(v[2]) if len(v) >= 3 else "cache"
+            _ZONE_CACHE[str(k)] = (bool(v[0]), int(v[1]), src)
+
+
 def _ensure_disk_cache_loaded(cache_path: Path) -> None:
     global _DISK_LOADED
     if _DISK_LOADED:
@@ -297,11 +310,7 @@ def _ensure_disk_cache_loaded(cache_path: Path) -> None:
         ensure_local_cache_from_storage(cache_path, MLIT_GIS_ZONES_CACHE_FILENAME)
         if cache_path.exists():
             try:
-                raw = json.loads(cache_path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    for k, v in raw.items():
-                        if isinstance(v, list) and len(v) >= 2:
-                            _ZONE_CACHE[str(k)] = (bool(v[0]), int(v[1]), str(v[2]) if len(v) >= 3 else "cache")
+                _parse_zone_cache_json(json.loads(cache_path.read_text(encoding="utf-8")))
             except Exception as e:  # noqa: BLE001
                 logger.warning("Failed to load MLIT GIS zones cache from %s: %s", cache_path, e)
         _DISK_LOADED = True

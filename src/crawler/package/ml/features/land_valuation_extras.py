@@ -558,6 +558,19 @@ def _resolve_bldg_component_man(ctx: LandValuationContext, demolish_man: float) 
     return round(max(0.0, float(ctx.cost_approach_value) - unadj_land), 2)
 
 
+def _resolve_lot_bldg_ratio(ctx: LandValuationContext, denom_sqm: float) -> float:
+    if ctx.property_type == "mansion":
+        return 0.20
+    return round(max(0.0, ctx.effective_tochi_area) / denom_sqm, 4)
+
+
+def _resolve_effective_land_mult(ctx: LandValuationContext, is_gis_chousei: bool) -> float | None:
+    eff = ctx.effective_land_price_multiplier
+    if is_gis_chousei and (eff is None or eff > 0.55):
+        return 0.50 if ctx.property_type != "tochi" else 0.35
+    return eff
+
+
 def extract_land_valuation_extras(ctx: LandValuationContext) -> dict[str, float]:
     """全物件種別に共通および土地構成要素（土地・戸建て・アパート・マンション敷地権）の評価特徴量を一括生成する。"""
     norm_text = unicodedata.normalize("NFKC", ctx.combined_text or "")
@@ -565,18 +578,12 @@ def extract_land_valuation_extras(ctx: LandValuationContext) -> dict[str, float]
     gis_zone = lookup_gis_zone_assessment(ctx.latitude, ctx.longitude)
     tx_hit = lookup_transaction_benchmark(ctx.address1, ctx.address2, ctx.chome_group, ctx.property_type)
 
-    effective_is_shigaika = max(
-        float(ctx.is_shigaika_chousei),
-        1.0 if gis_zone.is_urbanization_control_area else 0.0,
-    )
+    effective_is_shigaika = max(float(ctx.is_shigaika_chousei), float(gis_zone.is_urbanization_control_area))
     station_elev_diff = compute_station_elevation_diff(
-        dem_feat.dem_elevation_m,
-        ctx.station_name,
-        prefecture=ctx.address1,
-        city=ctx.address2,
+        dem_feat.dem_elevation_m, ctx.station_name, prefecture=ctx.address1, city=ctx.address2
     )
     slope_adj_walk_min = round(float(ctx.walk_min or 0.0) + station_elev_diff * 0.15, 2)
-    has_stair_or_car_inaccessible = 1.0 if any(k in norm_text for k in _STAIR_CAR_INACCESSIBLE_KW) else 0.0
+    has_stair_or_car_inaccessible = float(any(k in norm_text for k in _STAIR_CAR_INACCESSIBLE_KW))
 
     infra_score, infra_cost = _evaluate_infra_connection(norm_text, ctx.chome_infra_score)
     elev_m = _extract_elevation_diff_m(
@@ -598,17 +605,14 @@ def extract_land_valuation_extras(ctx: LandValuationContext) -> dict[str, float]
         ctx.building_depreciation_ratio,
     )
     if ctx.property_type == "mansion":
-        infra_cost = 0.0
-        wall_cost = 0.0
+        infra_cost, wall_cost = 0.0, 0.0
 
     fixed_total = round(demolish_man + infra_cost + wall_cost, 2)
-    denom_sqm = max(1.0, float(ctx.gross_area if ctx.gross_area > 0 else max(10.0, ctx.effective_tochi_area)))
+    denom_sqm = max(1.0, float(ctx.gross_area or max(10.0, ctx.effective_tochi_area)))
     fixed_per_sqm = round(fixed_total / max(10.0, denom_sqm), 4) if fixed_total > 0 else 0.0
 
-    is_measured = (
-        1.0 if (any(k in norm_text for k in _MEASURED_BOUNDARY_KW) and "境界非明示" not in norm_text) else 0.0
-    )
-    is_cul_de_sac = 1.0 if any(k in norm_text for k in _CUL_DE_SAC_KW) else 0.0
+    is_measured = float(any(k in norm_text for k in _MEASURED_BOUNDARY_KW) and "境界非明示" not in norm_text)
+    is_cul_de_sac = float(any(k in norm_text for k in _CUL_DE_SAC_KW))
     is_special_share = _detect_special_sale_share(norm_text)
     effective_rights_ratio = min(ctx.rights_ratio, 0.40) if is_special_share >= 0.5 else ctx.rights_ratio
 
@@ -643,16 +647,8 @@ def extract_land_valuation_extras(ctx: LandValuationContext) -> dict[str, float]
     )
 
     bldg_comp_man = _resolve_bldg_component_man(ctx, demolish_man)
-    if ctx.property_type == "mansion":
-        lot_bldg_ratio = 0.20
-    elif ctx.property_type == "tochi":
-        lot_bldg_ratio = round(max(0.0, ctx.effective_tochi_area) / denom_sqm, 4)
-    else:
-        lot_bldg_ratio = round(max(0.0, ctx.effective_tochi_area) / denom_sqm, 4)
-
-    eff_land_mult = ctx.effective_land_price_multiplier
-    if gis_zone.is_urbanization_control_area and (eff_land_mult is None or eff_land_mult > 0.55):
-        eff_land_mult = 0.50 if ctx.property_type != "tochi" else 0.35
+    lot_bldg_ratio = _resolve_lot_bldg_ratio(ctx, denom_sqm)
+    eff_land_mult = _resolve_effective_land_mult(ctx, gis_zone.is_urbanization_control_area)
 
     anchor_inp = AnchorPricingInput(
         property_type=ctx.property_type,

@@ -378,7 +378,8 @@ def lookup_station_elevation_m(
         if coords is None:
             return None
         st_dem = lookup_cached_dem_features(coords[0], coords[1], allow_ondemand=allow_ondemand)
-        elev = st_dem.dem_elevation_m if (st_dem.dem_elevation_m != 0.0 or st_dem.dem_slope_deg > 0.0) else None
+        has_valid_dem = (not math.isclose(st_dem.dem_elevation_m, 0.0, abs_tol=1e-6)) or st_dem.dem_slope_deg > 0.0
+        elev = st_dem.dem_elevation_m if has_valid_dem else None
     except Exception:  # noqa: BLE001
         elev = None
 
@@ -396,7 +397,7 @@ def compute_station_elevation_diff(
     allow_ondemand: bool | None = None,
 ) -> float:
     """物件標高と最寄り駅標高の絶対差 (m) を算出する (Issue #2352)。解決不能時は 0.0。"""
-    if prop_elevation_m == 0.0 or not station_name:
+    if math.isclose(float(prop_elevation_m), 0.0, abs_tol=1e-6) or not station_name:
         return 0.0
     st_elev = lookup_station_elevation_m(station_name, prefecture, city, allow_ondemand=allow_ondemand)
     if st_elev is None:
