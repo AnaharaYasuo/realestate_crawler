@@ -45,3 +45,7 @@
 
 ## 2026-12-20 Auto-Heal 仕様更新 (#2295, #2296, #2297, #2298)
 - 一覧ページ URL（`/search/` または `/list`）取得時に Playwright バイパスが WAF ブロック（`RuntimeError`）となった場合、即座にジョブ失敗とせず空 HTML を返却して `parseRootPage` の公式サイトマップフォールバック（`get_mizuho_links_from_sitemap`）へ遷移させる。
+
+## 2026-12-22 Auto-Heal 仕様更新 (#2295, #2296, #2297, #2298)
+- `www.mizuho-re.co.jp` は AkamaiGHost (Akamai Bot Manager) の TLS/JA3 フィンガープリント検査により、標準 `aiohttp` や headless Chromium (`Playwright`) からのアクセスに対して `sitemap_detail_*.xml` および一覧・詳細ページで HTTP 403 を返却する。
+- そのため、`mizuho_bypass.py` の `_fetch_sitemap_text()` および詳細ページフォールバック `get_mizuho_page_html()` において、`curl_cffi` (`impersonate="chrome124"`) によるブラウザ TLS 偽装取得を最優先で実行し、失敗時のみ従来の `aiohttp` / Playwright へフォールバックする。
