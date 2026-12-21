@@ -12,8 +12,25 @@ def _extract_legal_risks(raw: str) -> dict[str, bool]:
         and not re.search(r'免責[：:\s]*(?:なし|無|しない|除外)', raw)
     )
     is_boundary_unspecified = bool(re.search(r'境界非明示|公簿売買|境界未確定|筆界未確定|境界確定なし|確定測量なし', raw))
-    is_unbuildable = bool(re.search(r'再建築[^\n]{0,10}不可|建築不可|既存不適格|43条但書|43条2項|接道義務違反|連棟|テラスハウス', raw))
-    is_urbanization_control_area = bool(re.search(r'市街化調整区域|調整区域につき', raw))
+    cleaned_unbuildable = re.sub(
+        r"(?:再?建築不可|位置指定(?:道路)?(?:なし|無し|無))(?:では|じゃ)?(?:ない|ありません|対象外)",
+        "",
+        raw,
+    )
+    is_unbuildable = bool(
+        re.search(
+            r"再建築[^\n]{0,10}不可|建築不可|既存不適格|43条但書|43条2項|接道義務違反|連棟|テラスハウス|"
+            r"位置指定(?:道路)?(?:の)?(?:なし|無し|無)|法外道路|非道路|42条非該当|"
+            r"建築基準法(?:上)?の道路(?:ではない|に該当しない)|協定通路",
+            cleaned_unbuildable,
+        )
+    )
+    cleaned_chousei = re.sub(
+        r"(?:市街化)?調整区域(?:では|じゃ)?(?:ない|ありません|外|以外|対象外)",
+        "",
+        raw,
+    )
+    is_urbanization_control_area = bool(re.search(r"市街化調整区域|調整区域(?:につき|内|のため)?", cleaned_chousei))
     has_private_road_burden = bool(
         re.search(r'持分なし|通行掘削承諾[^\n]{0,20}なし|私道持分[^\n]{0,20}なし', raw)
         or (re.search(r'私道負担', raw) and not re.search(r'私道負担[：:\s]*(?:無|なし|ありませ)', raw))

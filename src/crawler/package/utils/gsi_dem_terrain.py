@@ -35,7 +35,8 @@ _TWO_POW_24 = 16777216
 _DEFAULT_CACHE_PATH = Path(__file__).resolve().parents[2] / "data" / "gsi_dem_terrain_cache.json"
 
 _CACHE_LOCK = threading.Lock()
-_TERRAIN_CACHE: dict[str, tuple[float, float, float, float]] = {}
+_TERRAIN_CACHE: dict[str, tuple[float, float, float, float, float, float]] = {}
+_STATION_ELEV_CACHE: dict[str, float | None] = {}
 _TILE_ARRAY_CACHE: dict[tuple[str, int, int, int], np.ndarray | None] = {}
 _DISK_LOADED = False
 
@@ -48,6 +49,8 @@ class DemTerrainFeatures:
     dem_slope_deg: float = 0.0
     dem_south_aspect_score: float = 0.0
     dem_depression_depth_m: float = 0.0
+    dem_local_relief_30m: float = 0.0
+    dem_max_slope_30m: float = 0.0
 
 
 DEFAULT_DEM_FEATURES = DemTerrainFeatures()
@@ -62,8 +65,10 @@ def _parse_terrain_json(raw: object) -> None:
     if not isinstance(raw, dict):
         return
     for k, v in raw.items():
-        if isinstance(v, list) and len(v) == 4:
-            _TERRAIN_CACHE[str(k)] = (float(v[0]), float(v[1]), float(v[2]), float(v[3]))
+        if isinstance(v, list) and len(v) >= 4:
+            relief = float(v[4]) if len(v) >= 5 else 0.0
+            max_slope = float(v[5]) if len(v) >= 6 else float(v[1])
+            _TERRAIN_CACHE[str(k)] = (float(v[0]), float(v[1]), float(v[2]), float(v[3]), relief, max_slope)
 
 
 def _ensure_disk_cache_loaded(cache_path: Path) -> None:
@@ -158,6 +163,34 @@ def _fetch_tile_array(layer: str, zoom: int, xtile: int, ytile: int, timeout: fl
     return arr
 
 
+def _compute_30m_window_metrics(
+    grid: np.ndarray,
+    px: int,
+    py: int,
+    z_c: float,
+    meters_per_px: float,
+) -> tuple[float, float]:
+    """半径約30mウィンドウ内の最大高低差 (m) と局所最大傾斜角 (deg) を算出する。"""
+    radius_px = max(2, min(10, round(30.0 / max(1.0, meters_per_px))))
+    y_min, y_max = max(0, py - radius_px), min(grid.shape[0] - 1, py + radius_px)
+    x_min, x_max = max(0, px - radius_px), min(grid.shape[1] - 1, px + radius_px)
+    window = grid[y_min : y_max + 1, x_min : x_max + 1]
+    valid = window[~np.isnan(window)]
+    if valid.size < 2:
+        return 0.0, 0.0
+    relief_m = float(np.max(valid) - np.min(valid))
+
+    filled = np.where(np.isnan(window), z_c, window)
+    if filled.shape[0] >= 2 and filled.shape[1] >= 2:
+        gy = np.diff(filled, axis=0) / max(1.0, meters_per_px)
+        gx = np.diff(filled, axis=1) / max(1.0, meters_per_px)
+        max_grad = max(float(np.max(np.abs(gy))), float(np.max(np.abs(gx))))
+        max_slope_deg = math.degrees(math.atan(max_grad))
+    else:
+        max_slope_deg = 0.0
+    return round(max(0.0, relief_m), 2), round(max(0.0, max_slope_deg), 2)
+
+
 def compute_terrain_from_grid(
     grid: np.ndarray,
     px: int,
@@ -166,7 +199,7 @@ def compute_terrain_from_grid(
     zoom: int,
     step_px: int = 2,
 ) -> DemTerrainFeatures | None:
-    """256x256 標高グリッド内の `(px, py)` と8近傍から傾斜角・南ひな段スコア・窪地深さを計算する。"""
+    """256x256 標高グリッド内の `(px, py)` と近傍から傾斜角・南ひな段スコア・窪地深さ・周辺30m高低差/最大傾斜を計算する。"""
     if grid is None or grid.shape[0] < 3 or grid.shape[1] < 3:
         return None
     z_c = float(grid[py, px])
@@ -197,11 +230,26 @@ def compute_terrain_from_grid(
     mean_neighbors = (z_nw + z_n + z_ne + z_w + z_e + z_sw + z_s + z_se) / 8.0
     depression_m = mean_neighbors - z_c
 
+    relief_30m, max_slope_30m = _compute_30m_window_metrics(grid, px, py, z_c, meters_per_px)
+
     return DemTerrainFeatures(
         dem_elevation_m=round(z_c, 2),
         dem_slope_deg=round(max(0.0, slope_deg), 2),
         dem_south_aspect_score=round(south_aspect, 3),
         dem_depression_depth_m=round(depression_m, 2),
+        dem_local_relief_30m=relief_30m,
+        dem_max_slope_30m=max(round(max(0.0, slope_deg), 2), max_slope_30m),
+    )
+
+
+def _feat_to_tuple(feat: DemTerrainFeatures) -> tuple[float, float, float, float, float, float]:
+    return (
+        feat.dem_elevation_m,
+        feat.dem_slope_deg,
+        feat.dem_south_aspect_score,
+        feat.dem_depression_depth_m,
+        feat.dem_local_relief_30m,
+        feat.dem_max_slope_30m,
     )
 
 
@@ -231,12 +279,7 @@ def fetch_and_compute_dem_features(
 
     final = res or DEFAULT_DEM_FEATURES
     with _CACHE_LOCK:
-        _TERRAIN_CACHE[key] = (
-            final.dem_elevation_m,
-            final.dem_slope_deg,
-            final.dem_south_aspect_score,
-            final.dem_depression_depth_m,
-        )
+        _TERRAIN_CACHE[key] = _feat_to_tuple(final)
         if persist_cache:
             _persist_terrain_cache(target_path)
     return final
@@ -245,10 +288,10 @@ def fetch_and_compute_dem_features(
 def _process_tile_group(
     zoom15_tile: tuple[int, int],
     pts: list[tuple[str, float, float]],
-) -> dict[str, tuple[float, float, float, float]]:
+) -> dict[str, tuple[float, float, float, float, float, float]]:
     xt15, yt15 = zoom15_tile
     arr15 = _fetch_tile_array("dem5a", 15, xt15, yt15)
-    out: dict[str, tuple[float, float, float, float]] = {}
+    out: dict[str, tuple[float, float, float, float, float, float]] = {}
     for key, lat, lon in pts:
         _, _, px15, py15 = latlon_to_tile_pixel(lat, lon, 15)
         feat = compute_terrain_from_grid(arr15, px15, py15, lat, 15, step_px=2) if arr15 is not None else None
@@ -257,12 +300,7 @@ def _process_tile_group(
             arr14 = _fetch_tile_array("dem10b", 14, xt14, yt14)
             feat = compute_terrain_from_grid(arr14, px14, py14, lat, 14, step_px=1) if arr14 is not None else None
         resolved = feat or DEFAULT_DEM_FEATURES
-        out[key] = (
-            resolved.dem_elevation_m,
-            resolved.dem_slope_deg,
-            resolved.dem_south_aspect_score,
-            resolved.dem_depression_depth_m,
-        )
+        out[key] = _feat_to_tuple(resolved)
     return out
 
 
@@ -303,6 +341,83 @@ def batch_warm_dem_cache(
     return computed
 
 
+def _normalize_station_key(station_name: str, prefecture: str = "", city: str = "") -> str:
+    st = str(station_name or "").strip()
+    if not st or st in ("-", "不明", "unknown", "None"):
+        return ""
+    if not st.endswith("駅"):
+        st = f"{st}駅"
+    prefix = f"{str(prefecture or '').strip()}{str(city or '').strip()}".strip()
+    return f"{prefix}{st}" if prefix else st
+
+
+def lookup_station_elevation_m(
+    station_name: str,
+    prefecture: str = "",
+    city: str = "",
+    *,
+    allow_ondemand: bool | None = None,
+) -> float | None:
+    """最寄り駅名からGSIジオコーダ＋DEM経由で駅標高(m)を解決する (Issue #2352)。"""
+    key = _normalize_station_key(station_name, prefecture, city)
+    if not key:
+        return None
+    short_key = _normalize_station_key(station_name)
+    with _CACHE_LOCK:
+        if key in _STATION_ELEV_CACHE:
+            return _STATION_ELEV_CACHE[key]
+        if short_key in _STATION_ELEV_CACHE:
+            return _STATION_ELEV_CACHE[short_key]
+
+    try:
+        from package.utils.gsi_geocoder import lookup_cached_coordinates
+
+        coords = lookup_cached_coordinates(key, allow_ondemand=allow_ondemand)
+        if coords is None and short_key != key:
+            coords = lookup_cached_coordinates(short_key, allow_ondemand=allow_ondemand)
+        if coords is None:
+            return None
+        st_dem = lookup_cached_dem_features(coords[0], coords[1], allow_ondemand=allow_ondemand)
+        has_valid_dem = (not math.isclose(st_dem.dem_elevation_m, 0.0, abs_tol=1e-6)) or st_dem.dem_slope_deg > 0.0
+        elev = st_dem.dem_elevation_m if has_valid_dem else None
+    except Exception:  # noqa: BLE001
+        elev = None
+
+    with _CACHE_LOCK:
+        _STATION_ELEV_CACHE[key] = elev
+    return elev
+
+
+def compute_station_elevation_diff(
+    prop_elevation_m: float,
+    station_name: str,
+    prefecture: str = "",
+    city: str = "",
+    *,
+    allow_ondemand: bool | None = None,
+) -> float:
+    """物件標高と最寄り駅標高の絶対差 (m) を算出する (Issue #2352)。解決不能時は 0.0。"""
+    if math.isclose(float(prop_elevation_m), 0.0, abs_tol=1e-6) or not station_name:
+        return 0.0
+    st_elev = lookup_station_elevation_m(station_name, prefecture, city, allow_ondemand=allow_ondemand)
+    if st_elev is None:
+        return 0.0
+    return round(abs(float(prop_elevation_m) - float(st_elev)), 2)
+
+
+def seed_station_elevation_cache(
+    station_name: str,
+    elevation_m: float,
+    prefecture: str = "",
+    city: str = "",
+) -> None:
+    """テスト用: 最寄り駅の標高をメモリキャッシュへ直接登録する。"""
+    key = _normalize_station_key(station_name, prefecture, city)
+    if key:
+        with _CACHE_LOCK:
+            _STATION_ELEV_CACHE[key] = float(elevation_m)
+
+
 def seed_dem_cache_entry(
     lat: float,
     lon: float,
@@ -313,12 +428,7 @@ def seed_dem_cache_entry(
     target_path = cache_path or _DEFAULT_CACHE_PATH
     _ensure_disk_cache_loaded(target_path)
     with _CACHE_LOCK:
-        _TERRAIN_CACHE[coord_cache_key(lat, lon)] = (
-            feat.dem_elevation_m,
-            feat.dem_slope_deg,
-            feat.dem_south_aspect_score,
-            feat.dem_depression_depth_m,
-        )
+        _TERRAIN_CACHE[coord_cache_key(lat, lon)] = _feat_to_tuple(feat)
 
 
 def reset_dem_cache() -> None:
@@ -326,5 +436,6 @@ def reset_dem_cache() -> None:
     global _DISK_LOADED
     with _CACHE_LOCK:
         _TERRAIN_CACHE.clear()
+        _STATION_ELEV_CACHE.clear()
         _TILE_ARRAY_CACHE.clear()
         _DISK_LOADED = False
