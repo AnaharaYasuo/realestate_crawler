@@ -36,19 +36,12 @@ def _extract_from_booster(model: Any) -> list[str] | None:
     return None
 
 
-def extract_expected_feature_names(model: Any) -> list[str] | None:
-    """モデルから期待される特徴量列名を抽出（モデルオブジェクト ID 単位でキャッシュ）"""
-    m_id = id(model)
-    if m_id in _FEATURE_NAMES_CACHE:
-        return _FEATURE_NAMES_CACHE[m_id]
-
+def _extract_from_attributes(model: Any) -> list[str] | None:
     for attr in ("feature_names_in_", "feature_names_", "feature_name_", "feature_names"):
         val = getattr(model, attr, None)
         if val is not None:
             try:
-                names = list(val)
-                _FEATURE_NAMES_CACHE[m_id] = names
-                return names
+                return list(val)
             except Exception:
                 pass
     fn = getattr(model, "feature_name", None)
@@ -56,18 +49,27 @@ def extract_expected_feature_names(model: Any) -> list[str] | None:
         try:
             res = fn()
             if isinstance(res, (list, tuple)):
-                names = list(res)
-                _FEATURE_NAMES_CACHE[m_id] = names
-                return names
+                return list(res)
         except Exception:
             pass
-
-    from_b = _extract_from_booster(model)
-    if from_b is not None:
-        _FEATURE_NAMES_CACHE[m_id] = from_b
-        return from_b
-
     return None
+
+
+def extract_expected_feature_names(model: Any) -> list[str] | None:
+    """モデルから期待される特徴量列名を抽出（モデルオブジェクト ID 単位でキャッシュ）"""
+    m_id = id(model)
+    if m_id in _FEATURE_NAMES_CACHE:
+        return _FEATURE_NAMES_CACHE[m_id]
+
+    names = _extract_from_attributes(model) or _extract_from_booster(model)
+    if names is None:
+        base_estimator = getattr(model, "base_estimator", None)
+        if base_estimator is not None and base_estimator is not model:
+            names = extract_expected_feature_names(base_estimator)
+
+    if names is not None:
+        _FEATURE_NAMES_CACHE[m_id] = names
+    return names
 
 
 def align_features(df: pd.DataFrame, model: Any) -> pd.DataFrame:
