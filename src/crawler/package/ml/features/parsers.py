@@ -59,29 +59,46 @@ def parse_road_direction_features(direction_str: str) -> dict[str, float]:
     }
 
 
+_NON_DESIGNATED_ROAD_RE = re.compile(
+    r"位置指定(?:道路)?(?:の)?(?:なし|無し|無|未指定|なしのため|無のため)|"
+    r"法外道路|非道路|42条非該当|建築基準法(?:上)?の道路(?:ではない|に該当しない)|協定通路|通路のみ"
+)
+
+
 def parse_road_type_features(type_str: str) -> dict[str, float]:
-    """道路種別の数値化（公道・私道・位置指定スコア）"""
+    """道路種別の数値化（公道・私道・位置指定・非道路/位置指定なしスコア）(Issue #2352)"""
     t = str(type_str or "")
-    if "公道" in t:
+    sanitized = re.sub(r"位置指定(?:道路)?(?:なし|無し|無)(?:では|じゃ)(?:ない|ありません)", "", t)
+    if _NON_DESIGNATED_ROAD_RE.search(sanitized):
+        score = 0.45
+        is_pub = 0.0
+        is_pri = 1.0
+        is_non_desig = 1.0
+    elif "公道" in t:
         score = 1.00
         is_pub = 1.0
         is_pri = 0.0
+        is_non_desig = 0.0
     elif "位置指定" in t:
         score = 0.95
         is_pub = 0.0
         is_pri = 1.0
+        is_non_desig = 0.0
     elif "私道" in t:
         score = 0.90
         is_pub = 0.0
         is_pri = 1.0
+        is_non_desig = 0.0
     else:
         score = 0.90
         is_pub = 0.0
         is_pri = 0.0
+        is_non_desig = 0.0
     return {
         "road_type_score": score,
         "is_public_road": is_pub,
-        "is_private_road": is_pri
+        "is_private_road": is_pri,
+        "is_non_designated_road": is_non_desig,
     }
 
 

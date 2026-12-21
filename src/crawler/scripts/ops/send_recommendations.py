@@ -781,14 +781,30 @@ _LEASEHOLD_NEGATION_RE = re.compile(
 _NON_REBUILDABLE_RE = re.compile(
     r"再建築不可|建築不可|建替不可|建て替え不可|建替え不可|"
     r"再建築は?できません|無道路地|未接道|"
-    r"接道義務.{0,6}(?:満たさ|不適合|なし)|43条(?:但し書き|ただし書き|2項)"
+    r"接道義務.{0,6}(?:満たさ|不適合|なし)|43条(?:但し書き|ただし書き|2項)|"
+    r"位置指定(?:道路)?(?:の)?(?:なし|無し|無)|法外道路|非道路|42条非該当|"
+    r"建築基準法(?:上)?の道路(?:ではない|に該当しない)|協定通路"
+)
+_NON_REBUILDABLE_NEGATION_RE = re.compile(
+    r"(?:再?建築不可|位置指定(?:道路)?(?:なし|無し|無))(?:では|じゃ)?(?:ない|ありません|対象外)"
 )
 _RETAINING_WALL_RE = re.compile(
     r"擁壁|よう壁|間知ブロック|間知石|玉石積|大谷石(?:擁壁|積)|"
-    r"石積(?:擁壁)?|二段擁壁|空積み|増積み|がけ条例|崖条例"
+    r"石積(?:擁壁)?|二段擁壁|空積み|増積み|がけ条例|崖条例|"
+    r"がけ上|がけ下|崖上|崖下|急傾斜|法面|のり面"
 )
 _RETAINING_WALL_NEGATION_RE = re.compile(
-    r"(?:擁壁|よう壁)(?:は)?(?:なし|無し|不要|ありません|ではありません|ではない|対象外|含まず)"
+    r"(?:擁壁|よう壁|急傾斜|法面|のり面)(?:は)?(?:なし|無し|不要|ありません|ではありません|ではない|対象外|含まず)"
+)
+_URBANIZATION_CONTROL_RE = re.compile(r"市街化調整区域|調整区域(?:につき|内|のため)?")
+_URBANIZATION_CONTROL_NEGATION_RE = re.compile(
+    r"(?:市街化)?調整区域(?:では|じゃ)?(?:ない|ありません|外|以外|対象外)"
+)
+_SEVERE_TERRAIN_HAZARD_RE = re.compile(
+    r"土砂災害特別警戒区域|レッドゾーン|急傾斜地崩壊危険区域|階段のみ|車両進入不可|車進入不可|車両通行不可|車通行不可"
+)
+_SEVERE_TERRAIN_HAZARD_NEGATION_RE = re.compile(
+    r"(?:土砂災害特別警戒区域|レッドゾーン|急傾斜地崩壊危険区域)(?:では|じゃ)?(?:ない|ありません|外|以外|対象外)"
 )
 _MISSING_ROAD_PLACEHOLDERS: frozenset[str] = frozenset(
     {
@@ -877,15 +893,49 @@ def _get_saved_ai_exclusion_reason(eval_rec) -> str | None:
     cleaned_wall = _RETAINING_WALL_NEGATION_RE.sub("", summary)
     if _RETAINING_WALL_RE.search(cleaned_wall):
         return "既保存AI評価サマリーに擁壁の記載あり"
+    cleaned_non_reb = _NON_REBUILDABLE_NEGATION_RE.sub("", summary)
+    if _NON_REBUILDABLE_RE.search(cleaned_non_reb):
+        return "既保存AI評価サマリーに再建築不可・位置指定なしの記載あり"
+    cleaned_chousei = _URBANIZATION_CONTROL_NEGATION_RE.sub("", summary)
+    if _URBANIZATION_CONTROL_RE.search(cleaned_chousei):
+        return "既保存AI評価サマリーに市街化調整区域の記載あり"
+    cleaned_hazard = _SEVERE_TERRAIN_HAZARD_NEGATION_RE.sub("", summary)
+    if _SEVERE_TERRAIN_HAZARD_RE.search(cleaned_hazard):
+        return "既保存AI評価サマリーに土砂災害特別警戒区域・車両進入不可の記載あり"
+    return None
+
+
+def _extract_valid_lat_lon(prop, eval_rec=None) -> tuple[float, float] | None:
+    """物件または評価レコードから有効な (lat, lon) 数値ペアを取得する（Mock/未設定は None）。"""
+    mock_names = ("MagicMock", "AsyncMock", "Mock")
+    for obj in (prop, eval_rec):
+        if obj is None:
+            continue
+        lat = getattr(obj, "latitude", None)
+        lon = getattr(obj, "longitude", None)
+        if type(lat).__name__ in mock_names or type(lon).__name__ in mock_names:
+            continue
+        if (
+            isinstance(lat, (int, float, Decimal))
+            and isinstance(lon, (int, float, Decimal))
+            and not isinstance(lat, bool)
+            and not isinstance(lon, bool)
+        ):
+            lat_f, lon_f = float(lat), float(lon)
+            if 20.0 <= lat_f <= 46.5 and 122.0 <= lon_f <= 154.5:
+                return lat_f, lon_f
     return None
 
 
 def is_non_rebuildable_property(prop) -> bool:
-    """再建築不可・無道路地・未接道・43条但し書き等の物件を判定する (Issue #1941)。"""
+    """再建築不可・無道路地・未接道・43条但し書き・位置指定なし等の物件を判定する (Issue #1941, #2352)。"""
     texts = _collect_property_texts(
         prop,
         (
             "setsudou",
+            "roadType",
+            "roadStructure",
+            "douro",
             "saikenchiku",
             "title",
             "name",
@@ -899,7 +949,95 @@ def is_non_rebuildable_property(prop) -> bool:
             "hourei",
         ),
     )
-    return any(_NON_REBUILDABLE_RE.search(text) for text in texts)
+    for text in texts:
+        cleaned = _NON_REBUILDABLE_NEGATION_RE.sub("", text)
+        if _NON_REBUILDABLE_RE.search(cleaned):
+            return True
+    return False
+
+
+def is_urbanization_control_area_property(prop, eval_rec=None) -> bool:
+    """市街化調整区域の物件を判定する（評価レコード・物件テキスト・GIS座標の3重チェック, Issue #2352）。"""
+    if eval_rec is not None and getattr(eval_rec, "is_urbanization_control_area", False) is True:
+        return True
+
+    texts = _collect_property_texts(
+        prop,
+        (
+            "kuiki",
+            "urbanPlanning",
+            "cityPlanning",
+            "toshiKeikaku",
+            "youtoChiiki",
+            "chiikiChiku",
+            "hourei",
+            "biko",
+            "other",
+            "comment",
+            "remarks",
+            "propertyName",
+            "title",
+            "name",
+            "bukkenName",
+        ),
+    )
+    for text in texts:
+        cleaned = _URBANIZATION_CONTROL_NEGATION_RE.sub("", text)
+        if _URBANIZATION_CONTROL_RE.search(cleaned):
+            return True
+
+    coords = _extract_valid_lat_lon(prop, eval_rec)
+    if coords is not None:
+        from package.utils.mlit_gis_zones import lookup_gis_zone_assessment
+
+        gis_res = lookup_gis_zone_assessment(coords[0], coords[1])
+        if gis_res.is_urbanization_control_area:
+            return True
+    return False
+
+
+def is_severe_cliff_or_hazard_property(prop, eval_rec=None, property_type: str | None = None) -> bool:
+    """土砂災害特別警戒区域（レッドゾーン）・階段のみ/車進入不可・極端な崖地を判定する (Issue #2352)。"""
+    texts = _collect_property_texts(
+        prop,
+        (
+            "setsudou",
+            "roadStructure",
+            "chisei",
+            "chimokuChisei",
+            "hourei",
+            "biko",
+            "other",
+            "comment",
+            "remarks",
+            "catchCopy",
+            "appealPoint",
+            "propertyName",
+            "title",
+            "name",
+            "bukkenName",
+        ),
+    )
+    for text in texts:
+        cleaned = _SEVERE_TERRAIN_HAZARD_NEGATION_RE.sub("", text)
+        if _SEVERE_TERRAIN_HAZARD_RE.search(cleaned):
+            return True
+
+    coords = _extract_valid_lat_lon(prop, eval_rec)
+    if coords is not None:
+        from package.utils.mlit_gis_zones import lookup_gis_zone_assessment
+
+        gis_res = lookup_gis_zone_assessment(coords[0], coords[1])
+        if gis_res.is_red_zone_landslide:
+            return True
+
+        if _get_property_category(property_type) != "mansion":
+            from package.utils.gsi_dem_terrain import lookup_cached_dem_features
+
+            dem = lookup_cached_dem_features(coords[0], coords[1])
+            if dem.dem_local_relief_30m >= 8.0 and dem.dem_slope_deg >= 15.0:
+                return True
+    return False
 
 
 def is_missing_road_frontage(prop, property_type: str | None = None) -> bool:
@@ -1100,6 +1238,18 @@ def _evaluate_candidate(eval_rec, prop) -> tuple:
     # 擁壁がある物件はピックアップ対象外 (Issue #2279)
     if is_retaining_wall_property(prop, eval_rec=eval_rec):
         logger.info(f"Skipping alert (retaining wall property): {getattr(prop, 'pageUrl', '')}")
+        return False, "", 0.0
+
+    # 市街化調整区域の物件はピックアップ対象外 (Issue #2352)
+    if is_urbanization_control_area_property(prop, eval_rec=eval_rec):
+        logger.info(f"Skipping alert (urbanization control area): {getattr(prop, 'pageUrl', '')}")
+        return False, "", 0.0
+
+    # 土砂災害特別警戒区域・極端な崖地・階段のみ/車進入不可の物件はピックアップ対象外 (Issue #2352)
+    if is_severe_cliff_or_hazard_property(
+        prop, eval_rec=eval_rec, property_type=getattr(eval_rec, "property_type", None)
+    ):
+        logger.info(f"Skipping alert (severe cliff or landslide hazard): {getattr(prop, 'pageUrl', '')}")
         return False, "", 0.0
 
     # 関西エリア（2府4県）の物件はピックアップ対象外 (Issue #2064)
@@ -1588,6 +1738,7 @@ def _fetch_recommendation_candidates(limit: int = 8000):
             | Q(ai_evaluation_summary__gt="")
             | Q(investment_rating__gt="")
             | Q(is_unbuildable=True)
+            | Q(is_urbanization_control_area=True)
             | Q(monthly_land_rent__gt=0)
             | Q(retaining_wall_risk__in=["rc_legal", "stone_masonry", "two_tier_illegal"])
         )

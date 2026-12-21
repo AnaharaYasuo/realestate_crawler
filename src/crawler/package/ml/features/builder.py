@@ -365,12 +365,21 @@ def build_features(property_obj, property_type, base_date=None, mkt_comparison_m
                 chome_group=chome_group,
                 latitude=lat_val,
                 longitude=lon_val,
+                station_name=station1,
+                walk_min=float(walk_min or 0.0),
                 mkt_comparison_value=float(feats["mkt_comparison_value"]),
                 building_depreciation_ratio=float(feats["building_depreciation_ratio"]),
                 demolition_cost_discount=float(feats["demolition_cost_discount"]),
             )
         )
     )
+    if feats.get("gis_is_urbanization_control_area", 0.0) >= 0.5:
+        feats["is_shigaika_chousei"] = 1.0
+    if feats.get("gis_landslide_hazard_level", 0.0) >= 2.0:
+        feats["red_zone_landslide_flag"] = 1.0
+        feats["landslide_risk_level"] = max(float(feats.get("landslide_risk_level", 0.0)), 3.0)
+    elif feats.get("gis_landslide_hazard_level", 0.0) >= 1.0:
+        feats["landslide_risk_level"] = max(float(feats.get("landslide_risk_level", 0.0)), 2.0)
 
     return feats
 

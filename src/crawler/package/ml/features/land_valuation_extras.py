@@ -19,7 +19,8 @@ import numpy as np
 import pandas as pd
 
 from package.ml.features.parsers import _get_attr, safe_float
-from package.utils.gsi_dem_terrain import lookup_cached_dem_features
+from package.utils.gsi_dem_terrain import compute_station_elevation_diff, lookup_cached_dem_features
+from package.utils.mlit_gis_zones import lookup_gis_zone_assessment
 from package.utils.mlit_transaction_data import lookup_transaction_benchmark
 
 _ELEVATION_PREFIX_RE = re.compile(
@@ -38,8 +39,21 @@ _SEWER_UNCONNECTED_KW = ("浄化槽", "汲取", "汲み取り", "下水引込無
 _SEWER_CONNECTED_KW = ("公共下水", "本下水", "下水引込済")
 _GAS_PROPANE_KW = ("プロパン", "LPガス", "ＬＰガス", "個別プロパン", "都市ガス引込無")
 _UNSAFE_WALL_KW = ("間知石", "玉石", "大谷石", "空積み", "増積み", "がけ条例", "崖条例", "擁壁要", "擁壁やり替え")
-_GENERAL_WALL_KW = ("擁壁", "法面", "のり面", "急傾斜")
+_GENERAL_WALL_KW = ("擁壁", "法面", "のり面", "急傾斜", "がけ上", "がけ下", "崖上", "崖下")
 _SAFE_WALL_KW = ("検査済証有", "新設擁壁", "RC擁壁築造済")
+_STAIR_CAR_INACCESSIBLE_KW = (
+    "階段アプローチ",
+    "階段のみ",
+    "車両進入不可",
+    "車進入不可",
+    "車両通行不可",
+    "車通行不可",
+    "軽自動車のみ",
+    "軽自動車可",
+    "車横付不可",
+    "階段あり",
+    "階段を上る",
+)
 _MEASURED_BOUNDARY_KW = ("確定測量済", "確定測量渡", "確定測量後", "境界明示", "実測売買", "実測取引")
 _CUL_DE_SAC_KW = ("行き止まり", "行止り", "行止まり", "袋小路", "ドン突き")
 _SPECIAL_SHARE_KW = (
@@ -81,6 +95,11 @@ class AnchorPricingInput:
     mlit_tx_unit_price_man: float = 0.0
     dem_south_aspect_score: float = 0.0
     dem_depression_depth_m: float = 0.0
+    dem_slope_deg: float = 0.0
+    dem_local_relief_30m: float = 0.0
+    station_to_prop_elev_diff_m: float = 0.0
+    gis_landslide_hazard_level: int = 0
+    has_stair_or_car_inaccessible: float = 0.0
     effective_land_price_multiplier: float | None = None
     is_rentou: float = 0.0
 
@@ -117,6 +136,8 @@ class LandValuationContext:
     chome_group: str = ""
     latitude: float | None = None
     longitude: float | None = None
+    station_name: str = ""
+    walk_min: float = 0.0
     mkt_comparison_value: float = 0.0
     building_depreciation_ratio: float = 0.5
     demolition_cost_discount: float = 0.0
@@ -145,7 +166,13 @@ def _evaluate_infra_connection(norm_text: str, chome_infra_score: float) -> tupl
     return score, round(w_cost + s_cost + g_cost, 2)
 
 
-def _extract_elevation_diff_m(property_obj: Any, norm_text: str, dem_slope_deg: float = 0.0) -> float:
+def _extract_elevation_diff_m(
+    property_obj: Any,
+    norm_text: str,
+    dem_slope_deg: float = 0.0,
+    dem_local_relief_30m: float = 0.0,
+    dem_max_slope_30m: float = 0.0,
+) -> float:
     attr_val = safe_float(_get_attr(property_obj, "ground_elevation_diff_m", None), None)
     if attr_val is not None and attr_val > 0:
         return round(float(attr_val), 2)
@@ -153,13 +180,19 @@ def _extract_elevation_diff_m(property_obj: Any, norm_text: str, dem_slope_deg: 
         m = pattern.search(norm_text)
         if m:
             return round(safe_float(m.group(1), 0.0), 2)
-    if any(k in norm_text for k in ("急傾斜", "がけ条例", "崖条例")):
+    if any(k in norm_text for k in ("急傾斜", "がけ条例", "崖条例", "がけ上", "がけ下", "崖上", "崖下")):
         return 2.5
     if any(k in norm_text for k in ("ひな段", "雛段", "高台", "傾斜地", "法面")):
         return 1.5
-    if dem_slope_deg >= 10.0:
-        return round(math.tan(math.radians(min(35.0, dem_slope_deg))) * 3.5, 2)
-    return 0.0
+    # 周辺30m圏内の段差（造成済み宅地でも隣地擁壁・崖を検出）または急傾斜から推定
+    dem_est = 0.0
+    if dem_slope_deg >= 8.0:
+        dem_est = max(dem_est, math.tan(math.radians(min(35.0, dem_slope_deg))) * 4.0)
+    if dem_local_relief_30m >= 3.0:
+        dem_est = max(dem_est, min(5.0, dem_local_relief_30m * 0.35))
+    if dem_max_slope_30m >= 15.0:
+        dem_est = max(dem_est, min(4.0, math.tan(math.radians(min(38.0, dem_max_slope_30m))) * 3.0))
+    return round(dem_est, 2)
 
 
 def _estimate_retaining_wall_cost(norm_text: str, elevation_diff_m: float, gross_area: float) -> float:
@@ -256,9 +289,34 @@ def _resolve_legal_land_multipliers(
     return saiken_m, shigaika_m
 
 
-def _dem_terrain_multiplier(south_aspect: float, depression_m: float) -> float:
+def _dem_terrain_multiplier(
+    south_aspect: float,
+    depression_m: float,
+    dem_slope_deg: float = 0.0,
+    dem_local_relief_30m: float = 0.0,
+    station_to_prop_elev_diff_m: float = 0.0,
+    gis_landslide_hazard_level: int = 0,
+    has_stair_or_car_inaccessible: float = 0.0,
+) -> float:
     adj = 1.0 + 0.035 * float(south_aspect) - 0.025 * max(0.0, float(depression_m) - 0.8)
-    return min(1.05, max(0.88, adj))
+    # 急傾斜（6度超）による土地利用・造成リスク減価
+    if float(dem_slope_deg) > 6.0:
+        adj -= min(0.18, (float(dem_slope_deg) - 6.0) * 0.012)
+    # 周辺30m圏内の高低差（造成済み平坦宅地でも隣地擁壁・崖を反映）
+    if float(dem_local_relief_30m) > 3.5:
+        adj -= min(0.15, (float(dem_local_relief_30m) - 3.5) * 0.020)
+    # 最寄り駅（谷底等）から物件（丘上）への標高差ペナルティ（15m超から減価）
+    if float(station_to_prop_elev_diff_m) > 15.0:
+        adj -= min(0.14, (float(station_to_prop_elev_diff_m) - 15.0) * 0.004)
+    # GIS土砂災害警戒区域（イエロー: -12%, レッド: -25%）
+    if int(gis_landslide_hazard_level) >= 2:
+        adj -= 0.25
+    elif int(gis_landslide_hazard_level) >= 1:
+        adj -= 0.12
+    # 階段アプローチ・車両進入不可ペナルティ
+    if float(has_stair_or_car_inaccessible) >= 0.5:
+        adj -= 0.12
+    return round(min(1.05, max(0.55, adj)), 4)
 
 
 def _compute_net_land_from_input(inp: AnchorPricingInput) -> float:
@@ -270,7 +328,15 @@ def _compute_net_land_from_input(inp: AnchorPricingInput) -> float:
         inp.is_shigaika_chousei,
         inp.effective_land_price_multiplier,
     )
-    dem_m = _dem_terrain_multiplier(inp.dem_south_aspect_score, inp.dem_depression_depth_m)
+    dem_m = _dem_terrain_multiplier(
+        inp.dem_south_aspect_score,
+        inp.dem_depression_depth_m,
+        dem_slope_deg=inp.dem_slope_deg,
+        dem_local_relief_30m=inp.dem_local_relief_30m,
+        station_to_prop_elev_diff_m=inp.station_to_prop_elev_diff_m,
+        gis_landslide_hazard_level=inp.gis_landslide_hazard_level,
+        has_stair_or_car_inaccessible=inp.has_stair_or_car_inaccessible,
+    )
     rentou_m = 0.65 if inp.is_rentou >= 0.5 else 1.0
     if inp.property_type == "mansion":
         return max(0.0, (denom * 0.20) * micro_man * float(inp.rights_ratio) * shigaika_m)
@@ -496,10 +562,30 @@ def extract_land_valuation_extras(ctx: LandValuationContext) -> dict[str, float]
     """全物件種別に共通および土地構成要素（土地・戸建て・アパート・マンション敷地権）の評価特徴量を一括生成する。"""
     norm_text = unicodedata.normalize("NFKC", ctx.combined_text or "")
     dem_feat = lookup_cached_dem_features(ctx.latitude, ctx.longitude)
+    gis_zone = lookup_gis_zone_assessment(ctx.latitude, ctx.longitude)
     tx_hit = lookup_transaction_benchmark(ctx.address1, ctx.address2, ctx.chome_group, ctx.property_type)
 
+    effective_is_shigaika = max(
+        float(ctx.is_shigaika_chousei),
+        1.0 if gis_zone.is_urbanization_control_area else 0.0,
+    )
+    station_elev_diff = compute_station_elevation_diff(
+        dem_feat.dem_elevation_m,
+        ctx.station_name,
+        prefecture=ctx.address1,
+        city=ctx.address2,
+    )
+    slope_adj_walk_min = round(float(ctx.walk_min or 0.0) + station_elev_diff * 0.15, 2)
+    has_stair_or_car_inaccessible = 1.0 if any(k in norm_text for k in _STAIR_CAR_INACCESSIBLE_KW) else 0.0
+
     infra_score, infra_cost = _evaluate_infra_connection(norm_text, ctx.chome_infra_score)
-    elev_m = _extract_elevation_diff_m(ctx.property_obj, norm_text, dem_slope_deg=dem_feat.dem_slope_deg)
+    elev_m = _extract_elevation_diff_m(
+        ctx.property_obj,
+        norm_text,
+        dem_slope_deg=dem_feat.dem_slope_deg,
+        dem_local_relief_30m=dem_feat.dem_local_relief_30m,
+        dem_max_slope_30m=dem_feat.dem_max_slope_30m,
+    )
     wall_ref_area = ctx.gross_area if ctx.property_type == "tochi" else ctx.effective_tochi_area
     wall_cost = _estimate_retaining_wall_cost(norm_text, elev_m, wall_ref_area)
 
@@ -533,7 +619,7 @@ def extract_land_valuation_extras(ctx: LandValuationContext) -> dict[str, float]
             ctx.maguchi_val,
             ctx.road_width_val,
             ctx.is_saikenchiku_fuka,
-            ctx.is_shigaika_chousei,
+            effective_is_shigaika,
         )
         if has_land_component
         else 0.0
@@ -564,6 +650,10 @@ def extract_land_valuation_extras(ctx: LandValuationContext) -> dict[str, float]
     else:
         lot_bldg_ratio = round(max(0.0, ctx.effective_tochi_area) / denom_sqm, 4)
 
+    eff_land_mult = ctx.effective_land_price_multiplier
+    if gis_zone.is_urbanization_control_area and (eff_land_mult is None or eff_land_mult > 0.55):
+        eff_land_mult = 0.50 if ctx.property_type != "tochi" else 0.35
+
     anchor_inp = AnchorPricingInput(
         property_type=ctx.property_type,
         gross_area=denom_sqm,
@@ -575,7 +665,7 @@ def extract_land_valuation_extras(ctx: LandValuationContext) -> dict[str, float]
         plot_shape_penalty=ctx.plot_shape_penalty,
         rights_ratio=effective_rights_ratio,
         is_saikenchiku_fuka=ctx.is_saikenchiku_fuka,
-        is_shigaika_chousei=ctx.is_shigaika_chousei,
+        is_shigaika_chousei=effective_is_shigaika,
         fixed_cost_per_sqm=fixed_per_sqm,
         cost_approach_value=ctx.cost_approach_value,
         income_approach_value=ctx.income_approach_value,
@@ -586,7 +676,12 @@ def extract_land_valuation_extras(ctx: LandValuationContext) -> dict[str, float]
         mlit_tx_unit_price_man=tx_hit.tx_unit_price_man,
         dem_south_aspect_score=dem_feat.dem_south_aspect_score,
         dem_depression_depth_m=dem_feat.dem_depression_depth_m,
-        effective_land_price_multiplier=ctx.effective_land_price_multiplier,
+        dem_slope_deg=dem_feat.dem_slope_deg,
+        dem_local_relief_30m=dem_feat.dem_local_relief_30m,
+        station_to_prop_elev_diff_m=station_elev_diff,
+        gis_landslide_hazard_level=gis_zone.landslide_hazard_level,
+        has_stair_or_car_inaccessible=has_stair_or_car_inaccessible,
+        effective_land_price_multiplier=eff_land_mult,
         is_rentou=ctx.is_rentou,
     )
     net_land_man = round(_compute_net_land_from_input(anchor_inp), 2)
@@ -606,6 +701,13 @@ def extract_land_valuation_extras(ctx: LandValuationContext) -> dict[str, float]
         "dem_slope_deg": dem_feat.dem_slope_deg,
         "dem_south_aspect_score": dem_feat.dem_south_aspect_score,
         "dem_depression_depth_m": dem_feat.dem_depression_depth_m,
+        "dem_local_relief_30m": dem_feat.dem_local_relief_30m,
+        "dem_max_slope_30m": dem_feat.dem_max_slope_30m,
+        "station_to_prop_elev_diff_m": station_elev_diff,
+        "slope_adjusted_walk_min": slope_adj_walk_min,
+        "gis_is_urbanization_control_area": 1.0 if gis_zone.is_urbanization_control_area else 0.0,
+        "gis_landslide_hazard_level": float(gis_zone.landslide_hazard_level),
+        "has_stair_or_car_inaccessible": has_stair_or_car_inaccessible,
         "mlit_tx_unit_price_man": tx_hit.tx_unit_price_man,
         "asking_to_tx_spread_ratio": tx_hit.asking_to_tx_spread_ratio,
         "lot_to_building_ratio": lot_bldg_ratio,
