@@ -67,6 +67,13 @@ def extract_expected_feature_names(model: Any) -> list[str] | None:
         _FEATURE_NAMES_CACHE[m_id] = from_b
         return from_b
 
+    base_estimator = getattr(model, "base_estimator", None)
+    if base_estimator is not None and base_estimator is not model:
+        from_base = extract_expected_feature_names(base_estimator)
+        if from_base is not None:
+            _FEATURE_NAMES_CACHE[m_id] = from_base
+            return from_base
+
     return None
 
 
