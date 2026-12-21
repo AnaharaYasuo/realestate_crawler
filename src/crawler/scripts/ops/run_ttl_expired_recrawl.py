@@ -104,6 +104,7 @@ STRONG_STATIC_COMPANIES: frozenset[str] = frozenset(
 SINGLE_CONCURRENCY_COMPANIES: frozenset[str] = frozenset(
     {"ietan"}
 )
+DEFAULT_LOCAL_ONLY_COMPANIES: frozenset[str] = frozenset({"kenbiya"})
 _EXCLUDED_NON_PROPERTY_URL_SEGMENTS: tuple[str, ...] = (
     "/jigyo/",
     "/buyers/business/",
@@ -2259,6 +2260,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional comma-separated company exclusion list (e.g. ietan).",
     )
     parser.add_argument(
+        "--include-kenbiya",
+        action="store_true",
+        default=False,
+        help="Include kenbiya in full-company TTL recrawl (excluded by default because kenbiya runs locally via run_kenbiya_ttl_recrawl.py).",
+    )
+    parser.add_argument(
         "--skip-portals",
         action="store_true",
         default=False,
@@ -2365,6 +2372,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_effective_exclude_company(
+    company: str | None,
+    exclude_company: str | None,
+    include_kenbiya: bool = False,
+) -> str | None:
+    """Exclude local-only companies (kenbiya) by default unless explicitly targeted or opted in."""
+    if company or include_kenbiya:
+        return exclude_company
+    excluded = _parse_csv_company_set(exclude_company) or set()
+    excluded.update(DEFAULT_LOCAL_ONLY_COMPANIES)
+    return ",".join(sorted(excluded))
+
+
 def _run_job_body(args: argparse.Namespace) -> dict[str, Any]:
     # Fail-fast DB connectivity check per AGENTS.md Principle 1.1 even without --ensure-local-prod-infra
     verify_db_select_one()
@@ -2386,11 +2406,16 @@ def _run_job_body(args: argparse.Namespace) -> dict[str, Any]:
         "company_quota": getattr(args, "company_quota", None),
         "company_ratio_quota": getattr(args, "company_ratio_quota", None),
     }
-    if getattr(args, "exclude_company", None):
+    effective_exclude = _resolve_effective_exclude_company(
+        company=args.company,
+        exclude_company=getattr(args, "exclude_company", None),
+        include_kenbiya=bool(getattr(args, "include_kenbiya", False)),
+    )
+    if effective_exclude:
         collect_kwargs.update(
             _accepted_optional_kwargs(
                 collect_ttl_expired_targets,
-                {"exclude_company": args.exclude_company},
+                {"exclude_company": effective_exclude},
             )
         )
     targets = collect_ttl_expired_targets(**collect_kwargs)

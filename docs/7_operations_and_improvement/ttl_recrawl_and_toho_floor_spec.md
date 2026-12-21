@@ -177,4 +177,23 @@ Issue #2220 / #2232 で純 Python の GCE REST API / IAP WebSocket v4 トンネ�
 - **`src/crawler/package/parser/mizuhoParser.py`**:
   - `MizuhoKodateParser` の `/investors/` URL 拒否および事業用キーワード（事務所・店舗・工場・倉庫・ビル・アパート等）拒否、ならびに `MizuhoInvestmentParser` の利回り/賃料欠損スキップに `permanent=True` を統一付与する。
 
+---
+
+## 追記 (2026-12-21 / Issue #2349): 健美家（`kenbiya`）TTL再クロールのローカル専用独立化
+
+### 1. 背景
+健美家（`kenbiya`）はクラウド環境からのアクセス時に HTTP 503 を返すため、ローカル環境のルーター PPPoE ローテーション経由で実行する必要がある。従来の全社共通 `run_ttl_expired_recrawl.py` に健美家が混在していると、クラウド日次TTL再クロール時に無駄な 503 スキップ・Playwright ワーカー消費が発生し、ローカル側でも健美家単体の独立スケジュール管理ができない。
+
+### 2. 仕様
+- **全社／クラウド用ランナー (`src/crawler/scripts/ops/run_ttl_expired_recrawl.py`)**:
+  - `DEFAULT_LOCAL_ONLY_COMPANIES = frozenset({"kenbiya"})` を定義し、`--company` 未指定（全社実行）かつ `--include-kenbiya` 未指定時はデフォルトで `kenbiya` を除外リスト（`exclude_company`）へ自動合流させる。
+  - `--company kenbiya` 明示時、または `--include-kenbiya` 指定時は従来どおり `kenbiya` を対象に含める（後方互換維持）。
+- **健美家専用ローカル独立ランナー (`src/crawler/scripts/ops/run_kenbiya_ttl_recrawl.py`)**:
+  - `run_ttl_expired_recrawl` の共通エンジン（`LocalProdInfraContext` / `_run_job_body`）を再利用し、対象会社を `kenbiya` 固定、並列度をレートリミット耐性のある `1` 固定デフォルト（`concurrency=1`, `domain_concurrency=1`, `weak_domain_concurrency=1`, `playwright_concurrency=1`）、日次平準化デフォルト `--ttl-days 14 --company-ratio-quota 14` で実行する。
+  - `--dry-run` および `--no-router-pppoe` 以外の実クロール時は、開始前に `ensure_router_pppoe_reconnected()`、終了時（`finally`）に `ensure_router_pppoe_disconnected()` を安全に実行する。
+- **ローカル定期実行タスク登録 (`src/crawler/scripts/ops/setup_daily_kenbiya_ttl_recrawl_task.ps1`)**:
+  - Windows タスクスケジューラに `RealEstateCrawler_DailyKenbiyaTtlRecrawl` として健美家専用 TTL 再クロールをヘッドレス独立登録する。
+  - 既存の `setup_daily_ttl_recrawl_task.ps1` にも `--exclude-company kenbiya` を明示する。
+
+
 
