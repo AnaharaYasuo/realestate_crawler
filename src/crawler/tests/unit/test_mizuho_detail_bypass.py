@@ -14,6 +14,15 @@ from package.parser.baseParser import (
 from package.parser.mizuhoParser import MizuhoTochiParser
 
 
+@pytest.fixture(autouse=True)
+def _disable_curl_cffi_for_playwright_fallback_tests():
+    with patch(
+        "package.utils.mizuho_bypass.fetch_mizuho_via_curl_cffi",
+        new=AsyncMock(return_value=(None, "")),
+    ):
+        yield
+
+
 def _session_with_status(status: int, body: bytes = b"ok") -> AsyncMock:
     session = AsyncMock()
     resp = AsyncMock()
