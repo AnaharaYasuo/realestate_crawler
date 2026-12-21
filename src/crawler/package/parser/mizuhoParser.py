@@ -18,6 +18,9 @@ from package.api.differential import ListItem
 import asyncio
 import aiohttp
 
+_HTTP_STATUS_ERR_PREFIX = "Property page returned HTTP status"
+
+
 def _first_spec(specs: dict, *keys: str) -> str:
     for k in keys:
         v = specs.get(k)
@@ -62,7 +65,7 @@ class MizuhoParser(ParserBase):
             raise LoadPropertyPageException(str(cause)) from cause
         if status in (404, 410):
             raise ListingEndedException(
-                f"Property page returned HTTP status {status}: {url}"
+                f"{_HTTP_STATUS_ERR_PREFIX} {status}: {url}"
             )
         raise LoadPropertyPageException(
             f"Mizuho Playwright bypass returned empty for HTTP {status}: {url}"
@@ -73,7 +76,19 @@ class MizuhoParser(ParserBase):
         return "/search/" in url or url.rstrip("/").endswith("/list")
 
     async def _playwright_bypass_or_raise(self, url: str, status: int) -> bytes:
-        from package.utils.mizuho_bypass import get_mizuho_page_html
+        from package.utils.mizuho_bypass import (
+            fetch_mizuho_via_curl_cffi,
+            get_mizuho_page_html,
+        )
+
+        cffi_status, cffi_text = await fetch_mizuho_via_curl_cffi(url, timeout=15)
+        if cffi_status == 200 and cffi_text:
+            self.consecutive_timeouts = 0
+            return cffi_text.encode("utf-8", errors="replace")
+        if cffi_status in (404, 410) and "403" not in cffi_text[:500]:
+            raise ListingEndedException(
+                f"{_HTTP_STATUS_ERR_PREFIX} {cffi_status}: {url}"
+            )
 
         try:
             html = await get_mizuho_page_html(url)
@@ -109,7 +124,7 @@ class MizuhoParser(ParserBase):
             return await self._playwright_bypass_or_raise(url, status)
         if status in (500, 502, 503, 504):
             raise ServerBusyException(
-                f"Property page returned HTTP status {status}: {url}"
+                f"{_HTTP_STATUS_ERR_PREFIX} {status}: {url}"
             )
         raise LoadPropertyPageException(f"HTTP Status {status}: {url}")
 

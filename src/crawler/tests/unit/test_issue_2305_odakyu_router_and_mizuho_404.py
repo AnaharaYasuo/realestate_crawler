@@ -90,10 +90,16 @@ async def test_mizuho_403_then_playwright_404_raises_listing_ended():
 async def test_mizuho_403_then_playwright_empty_still_raises_load_error():
     parser = MizuhoMansionParser()
     session = _session_with_status(403)
-    with patch(
-        "package.utils.mizuho_bypass.get_mizuho_page_html",
-        new_callable=AsyncMock,
-        return_value=b"",
+    with (
+        patch(
+            "package.utils.mizuho_bypass.fetch_mizuho_via_curl_cffi",
+            new=AsyncMock(return_value=(None, "")),
+        ),
+        patch(
+            "package.utils.mizuho_bypass.get_mizuho_page_html",
+            new_callable=AsyncMock,
+            return_value=b"",
+        ),
     ):
         with pytest.raises(LoadPropertyPageException):
             await parser._getContent(

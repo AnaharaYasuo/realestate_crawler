@@ -35,9 +35,15 @@ async def test_mizuho_list_waf_block_falls_back_to_empty_html_for_sitemap():
     """#2295-#2298: List URL WAF block should return empty HTML so parseRootPage runs sitemap fallback."""
     parser = MizuhoInvestmentParser()
     list_url = "https://www.mizuho-re.co.jp/investors/search/area/all_apartment/pref_13/list/"
-    with patch(
-        "package.utils.mizuho_bypass.get_mizuho_page_html",
-        new=AsyncMock(side_effect=RuntimeError("MizuhoBypass: WAF blocked detail (200)")),
+    with (
+        patch(
+            "package.utils.mizuho_bypass.fetch_mizuho_via_curl_cffi",
+            new=AsyncMock(return_value=(None, "")),
+        ),
+        patch(
+            "package.utils.mizuho_bypass.get_mizuho_page_html",
+            new=AsyncMock(side_effect=RuntimeError("MizuhoBypass: WAF blocked detail (200)")),
+        ),
     ):
         html = await parser._playwright_bypass_or_raise(list_url, 403)
     assert html == b"<html><body></body></html>"
