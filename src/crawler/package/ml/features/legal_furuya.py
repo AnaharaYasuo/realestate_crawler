@@ -431,7 +431,7 @@ def extract_legal_and_furuya_features(
 ) -> dict[str, float]:
     combined_text_lower = combined_text.lower()
     sanitized_unbuildable_text = re.sub(
-        r"再?建築不可(?:(?:では|じゃ)(?:ない|ありません|ございません)|に該当しない)",
+        r"(?:再?建築不可|位置指定(?:道路)?(?:なし|無し|無))(?:(?:では|じゃ)(?:ない|ありません|ございません)|に該当しない)",
         "",
         combined_text,
     )
@@ -442,8 +442,20 @@ def extract_legal_and_furuya_features(
         "43条2項",
         "接道義務違反",
         "建築基準法に定める道路に接していない",
+        "建築基準法上の道路ではない",
+        "建築基準法上の道路に該当しない",
         "再建築時には建築審査会の同意",
         "建築審査会の同意を得て",
+        "位置指定なし",
+        "位置指定無し",
+        "位置指定無",
+        "位置指定道路なし",
+        "位置指定道路無し",
+        "位置指定道路無",
+        "法外道路",
+        "非道路",
+        "42条非該当",
+        "協定通路",
     )
     is_saikenchiku_fuka = 1.0 if any(k in sanitized_unbuildable_text for k in unbuildable_keywords) else 0.0
     sanitized_rentou_text = re.sub(

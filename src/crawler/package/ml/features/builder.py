@@ -218,7 +218,7 @@ def build_features(property_obj, property_type, base_date=None, mkt_comparison_m
     )
 
     target_area = area if property_type in ('mansion', 'tochi') else tatemono_area
-    narrow_penalty = 0.80 if (float(road_width_val) > 0 and float(road_width_val) < 4.0) or float(setback_ratio) > 0 else 1.0
+    narrow_penalty = _compute_narrow_road_penalty(road_width_val, setback_ratio)
 
     feats = {
         "area": target_area,
@@ -365,13 +365,37 @@ def build_features(property_obj, property_type, base_date=None, mkt_comparison_m
                 chome_group=chome_group,
                 latitude=lat_val,
                 longitude=lon_val,
+                station_name=station1,
+                walk_min=safe_float(walk_min, 0.0),
                 mkt_comparison_value=float(feats["mkt_comparison_value"]),
                 building_depreciation_ratio=float(feats["building_depreciation_ratio"]),
                 demolition_cost_discount=float(feats["demolition_cost_discount"]),
             )
         )
     )
+    return _finalize_build_features(feats)
 
+
+def _compute_narrow_road_penalty(road_width_val: float, setback_ratio: float) -> float:
+    rw = float(road_width_val)
+    if (0.0 < rw < 4.0) or float(setback_ratio) > 0.0:
+        return 0.80
+    return 1.0
+
+
+def _apply_gis_zone_overrides(feats: dict) -> None:
+    if feats.get("gis_is_urbanization_control_area", 0.0) >= 0.5:
+        feats["is_shigaika_chousei"] = 1.0
+    gis_h = float(feats.get("gis_landslide_hazard_level", 0.0))
+    if gis_h >= 2.0:
+        feats["red_zone_landslide_flag"] = 1.0
+        feats["landslide_risk_level"] = max(float(feats.get("landslide_risk_level", 0.0)), 3.0)
+    elif gis_h >= 1.0:
+        feats["landslide_risk_level"] = max(float(feats.get("landslide_risk_level", 0.0)), 2.0)
+
+
+def _finalize_build_features(feats: dict) -> dict:
+    _apply_gis_zone_overrides(feats)
     return feats
 
 
