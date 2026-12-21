@@ -6,6 +6,7 @@ from typing import Optional
 import aiohttp
 
 _CURL_CFFI_IMPERSONATE = "chrome124"
+_CURL_CFFI_TIMEOUT_SEC = 15
 
 
 def async_playwright():
@@ -72,24 +73,26 @@ def parse_mizuho_sitemap_locs(xml_text: str) -> list[str]:
     return out
 
 
-def _sync_curl_cffi_get(url: str, timeout: int = 15) -> tuple[int, str]:
+def _sync_curl_cffi_get(url: str) -> tuple[int, str]:
     from curl_cffi import requests as curl_requests
 
-    resp = curl_requests.get(url, impersonate=_CURL_CFFI_IMPERSONATE, timeout=timeout)
+    resp = curl_requests.get(
+        url, impersonate=_CURL_CFFI_IMPERSONATE, timeout=_CURL_CFFI_TIMEOUT_SEC
+    )
     return int(resp.status_code), resp.text
 
 
-async def fetch_mizuho_via_curl_cffi(url: str, timeout: int = 15) -> tuple[int | None, str]:
+async def fetch_mizuho_via_curl_cffi(url: str) -> tuple[int | None, str]:
     """Fetch a Mizuho URL using curl_cffi browser TLS impersonation (Akamai bypass)."""
     try:
-        return await asyncio.to_thread(_sync_curl_cffi_get, url, timeout)
+        return await asyncio.to_thread(_sync_curl_cffi_get, url)
     except Exception as exc:  # noqa: BLE001
         logger.warning("MizuhoBypass: curl_cffi fetch failed %s: %s", url, exc)
         return None, ""
 
 
 async def _fetch_sitemap_text(session: aiohttp.ClientSession, sm_url: str) -> str | None:
-    status, text = await fetch_mizuho_via_curl_cffi(sm_url, timeout=15)
+    status, text = await fetch_mizuho_via_curl_cffi(sm_url)
     if status == 200 and text:
         return text
     if status is not None:

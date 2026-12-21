@@ -81,7 +81,7 @@ class MizuhoParser(ParserBase):
             get_mizuho_page_html,
         )
 
-        cffi_status, cffi_text = await fetch_mizuho_via_curl_cffi(url, timeout=15)
+        cffi_status, cffi_text = await fetch_mizuho_via_curl_cffi(url)
         if cffi_status == 200 and cffi_text:
             self.consecutive_timeouts = 0
             return cffi_text.encode("utf-8", errors="replace")
