@@ -176,18 +176,16 @@ def test_snyk_workflow_runs_only_on_daily_schedule_and_dispatch():
     for cmd in ("snyk test", "snyk code test", "snyk container test", "snyk iac test"):
         assert cmd in run_scripts, f"snyk ジョブに {cmd} が含まれていません"
 
-    assert "--policy-path=.snyk" in run_scripts, "snyk ジョブに --policy-path=.snyk 指定が必要です"
-
+    assert "--policy-path=.snyk" not in run_scripts, (
+        "snyk ジョブで .snyk ignore ポリシーによる見かけ上のグリーン化は禁止です"
+    )
     snyk_policy_path = os.path.join(repo_root, ".snyk")
-    assert os.path.exists(snyk_policy_path), f".snyk ポリシーファイルが存在しません: {snyk_policy_path}"
-    with open(snyk_policy_path, encoding="utf-8") as f:
-        snyk_policy = yaml.safe_load(f)
-    assert isinstance(snyk_policy, dict) and snyk_policy.get("version"), ".snyk は version を持つ有効な YAML である必要があります"
-    for vuln_id, entries in (snyk_policy.get("ignore") or {}).items():
-        for entry in entries:
-            for rule in entry.values():
-                assert rule.get("reason"), f".snyk ignore {vuln_id} に reason が必要です"
-                assert rule.get("expires"), f".snyk ignore {vuln_id} に expires（再評価期限）が必要です"
+    if os.path.exists(snyk_policy_path):
+        with open(snyk_policy_path, encoding="utf-8") as f:
+            snyk_policy = yaml.safe_load(f) or {}
+        assert not snyk_policy.get("ignore"), (
+            ".snyk に ignore エントリを残してはいけません（未修正 CVE は隠さず可視化する方針）"
+        )
 
     assert any("actions/upload-artifact" in u for u in uses_actions), (
         "snyk ジョブに Artifact アップロード（actions/upload-artifact）が必要です"
