@@ -1,5 +1,5 @@
-# 標準のPython 3.11 Slimイメージ（Debian Bookworm安定版）を使用
-FROM python:3.14-slim-bookworm
+# 標準のPython 3.14 Slimイメージ（Debian 13 Trixie安定版）を使用
+FROM python:3.14-slim-trixie
 
 # 作業ディレクトリの設定
 WORKDIR /app

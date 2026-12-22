@@ -1,8 +1,13 @@
+# Snyk (https://snyk.io) policy file, patches or ignores known vulnerabilities.
+# All ignores MUST include an upstream-unfixed justification and a 30-day review expiry.
 version: v1.25.0
-exclude:
-  - Temp
-  - logs
-  - .agent
-  - .agents
-  - .codegraph
-  - .gemini
+ignore:
+  SNYK-PYTHON-CURLCFFI-23775794:
+    - '*':
+        reason: >-
+          Upstream fix waiting (curl-cffi 0.17.1 is latest on PyPI, fixedIn=[]).
+          CVE-2026-144579 affects allow_redirects='safe' internal IP checks; this repo
+          does not use allow_redirects='safe' and only fetches fixed real-estate portal domains.
+        expires: 2027-01-21T00:00:00.000Z
+        created: 2026-12-22T06:50:00.000Z
+patch: {}

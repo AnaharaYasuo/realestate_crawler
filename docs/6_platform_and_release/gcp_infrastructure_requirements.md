@@ -189,5 +189,5 @@
 
 ## Python ランタイムバージョン仕様 (Issue #1948)
 
-- **標準ランタイム**: Python 3.14（`Dockerfile`: `python:3.14-slim-bookworm`、GitHub Actions CI: `python-version: '3.14'`）
+- **標準ランタイム**: Python 3.14（`Dockerfile`: `python:3.14-slim-trixie`（Debian 13 安定版）、GitHub Actions CI: `python-version: '3.14'`）
 - **Django LTS 固定**: 本番 Cloud SQL が MySQL 8.0.46 であるため、Django 6.1（MySQL 8.4 以上必須）への自動引き上げを抑止し、`src/crawler/requirements.txt` にて `django==5.2.19`（LTS / MySQL 8.0 互換）を Python 3.14 でも適用する。

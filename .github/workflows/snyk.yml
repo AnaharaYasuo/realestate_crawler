@@ -91,6 +91,7 @@ jobs:
           esac
           set +e
           snyk test --file=src/crawler/requirements.txt --skip-unresolved \
+            --policy-path=.snyk \
             --severity-threshold="$SEV" \
             --sarif-file-output=snyk-reports/snyk-oss.sarif \
             --json-file-output=snyk-reports/snyk-oss.json
@@ -103,15 +104,20 @@ jobs:
         continue-on-error: true
         run: |
           case "$SEVERITY_THRESHOLD" in
-            low|medium|high|critical) SEV="$SEVERITY_THRESHOLD" ;;
+            low|medium|high) SEV="$SEVERITY_THRESHOLD" ;;
             *) SEV="high" ;;
           esac
+          SNYK_ORG=$(python3 -c 'import json; from pathlib import Path; p=Path("snyk-reports/snyk-oss.json"); d=json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}; print(d.get("org") or "")' 2>/dev/null || true)
+          ORG_ARGS=()
+          if [ -n "$SNYK_ORG" ]; then
+            ORG_ARGS=(--org="$SNYK_ORG")
+          fi
           set +e
-          snyk code test \
+          snyk code test "${ORG_ARGS[@]}" \
             --severity-threshold="$SEV" \
             --sarif-file-output=snyk-reports/snyk-code.sarif \
-            --json-file-output=snyk-reports/snyk-code.json
-          EC=$?
+            2>&1 | tee snyk-reports/snyk-code.log
+          EC=${PIPESTATUS[0]}
           echo "exit_code=$EC" >> "$GITHUB_OUTPUT"
           exit $EC
 
@@ -131,6 +137,7 @@ jobs:
           esac
           set +e
           snyk container test realestate-crawler:snyk-scan --file=Dockerfile \
+            --policy-path=.snyk \
             --severity-threshold="$SEV" \
             --exclude-base-image-vulns \
             --sarif-file-output=snyk-reports/snyk-container.sarif \
@@ -184,24 +191,30 @@ jobs:
               "docker_build_outcome": os.environ.get("DOCKER_OUTCOME", "unknown"),
               "scans": {},
               "total_findings": 0,
+              "total_suppressed": 0,
               "scan_errors": 0,
           }
 
           lines = [
               "## Snyk Daily Security Scan Summary",
               "",
-              "| Scan | Exit Code | Findings | Status |",
-              "| --- | ---: | ---: | --- |",
+              "| Scan | Exit Code | Findings | Suppressed | Status |",
+              "| --- | ---: | ---: | ---: | --- |",
           ]
 
           for name, meta in scans.items():
               sarif_path = reports_dir / meta["sarif"]
               findings = 0
+              suppressed = 0
               if sarif_path.exists() and sarif_path.stat().st_size > 0:
                   try:
                       data = json.loads(sarif_path.read_text(encoding="utf-8"))
                       for run in data.get("runs", []):
-                          findings += len(run.get("results", []))
+                          for res in run.get("results", []):
+                              if res.get("suppressions"):
+                                  suppressed += 1
+                              else:
+                                  findings += 1
                   except Exception:
                       findings = -1
               exit_code = meta["exit_code"]
@@ -215,13 +228,15 @@ jobs:
 
               if findings > 0:
                   summary["total_findings"] += findings
+              summary["total_suppressed"] += suppressed
 
               summary["scans"][name] = {
                   "exit_code": exit_code,
                   "findings": findings,
+                  "suppressed": suppressed,
                   "status": status,
               }
-              lines.append(f"| {name} | {exit_code} | {findings} | {status} |")
+              lines.append(f"| {name} | {exit_code} | {findings} | {suppressed} | {status} |")
 
           (reports_dir / "summary.json").write_text(
               json.dumps(summary, indent=2, ensure_ascii=False) + "\n",
