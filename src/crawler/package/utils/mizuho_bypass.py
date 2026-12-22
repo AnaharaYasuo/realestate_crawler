@@ -248,6 +248,33 @@ async def get_mizuho_links(url: str, limit: Optional[int] = None) -> list:
     return links
 
 
+async def _safe_close_playwright(context, browser) -> None:
+    if context:
+        try:
+            await context.close()
+        except Exception as close_error:  # noqa: BLE001
+            logger.debug(
+                "MizuhoBypass: Failed to close context: %s",
+                close_error,
+                exc_info=True,
+            )
+    if browser:
+        try:
+            await browser.close()
+        except Exception as close_error:  # noqa: BLE001
+            logger.debug(
+                "MizuhoBypass: Failed to close browser: %s",
+                close_error,
+                exc_info=True,
+            )
+
+
+async def _is_page_waf_blocked(page, response) -> bool:
+    final_title = await page.title()
+    final_status = response.status if response else None
+    return final_status == 403 or "403" in (final_title or "")
+
+
 async def _get_mizuho_links_once(url: str, limit: int | None = None) -> list:
     links = []
     waf_blocked = False
@@ -364,29 +391,9 @@ async def _get_mizuho_links_once(url: str, limit: int | None = None) -> list:
                     await page.wait_for_timeout(800)
                     links = await _extract_links_from_page(page, response)
                 if not links:
-                    final_title = await page.title()
-                    final_status = response.status if response else None
-                    if final_status == 403 or "403" in (final_title or ""):
-                        waf_blocked = True
+                    waf_blocked = await _is_page_waf_blocked(page, response)
             finally:
-                if context:
-                    try:
-                        await context.close()
-                    except Exception as close_error:  # noqa: BLE001
-                        logger.debug(
-                            "MizuhoBypass: Failed to close context: %s",
-                            close_error,
-                            exc_info=True,
-                        )
-                if browser:
-                    try:
-                        await browser.close()
-                    except Exception as close_error:  # noqa: BLE001
-                        logger.debug(
-                            "MizuhoBypass: Failed to close browser: %s",
-                            close_error,
-                            exc_info=True,
-                        )
+                await _safe_close_playwright(context, browser)
     except Exception as e:  # noqa: BLE001
         from package.parser.baseParser import ServerBusyException
         if isinstance(e, ServerBusyException):
