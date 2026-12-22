@@ -201,7 +201,7 @@ class ObjectStorageManager:
             logger.exception("Failed to upload file '%s' to storage key '%s'", local_path, key)
             raise
 
-    def download_file(self, key: str, local_path: str) -> None:
+    def download_file(self, key: str, local_path: str, ignore_not_found: bool = False) -> None:
         """
         ストレージ上のオブジェクトをローカルファイルにダウンロードします。
         """
@@ -209,6 +209,9 @@ class ObjectStorageManager:
         if self.is_gcs:
             try:
                 blob = self.gcs_bucket.blob(key)
+                if ignore_not_found and not blob.exists():
+                    logger.debug("Optional GCS file '%s' does not exist; skipping download.", key)
+                    return
                 blob.download_to_filename(local_path)
                 logger.info("Successfully downloaded GCS '%s' to '%s'", key, local_path)
                 return
@@ -218,7 +221,10 @@ class ObjectStorageManager:
         try:
             self.s3_client.download_file(self.bucket_name, key, local_path)
             logger.info("Successfully downloaded storage '%s' to '%s'", key, local_path)
-        except Exception:
+        except Exception as exc:
+            if ignore_not_found and ("404" in str(exc) or "NoSuchKey" in str(exc)):
+                logger.debug("Optional storage file '%s' does not exist; skipping download.", key)
+                return
             logger.exception("Failed to download storage file '%s' to '%s'", key, local_path)
             raise
 
