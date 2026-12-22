@@ -444,6 +444,43 @@ def test_resolve_kenbiya_route_switches_detail_to_wan_pp2_when_no_list_active(mo
     assert route_after_list.rotate_wait_sec == 15.0
 
 
+def test_is_any_list_crawl_active_cleans_stale_reused_pid_markers(monkeypatch, tmp_path):
+    """Issue #2384: Non-python or mismatched create_time markers must be treated as stale."""
+    import json
+    from package.utils import kenbiya_config as kc
+
+    monkeypatch.setattr(kc, "_LIST_ACTIVE_MARKER_DIR", tmp_path)
+    monkeypatch.setattr(kc, "_is_pid_alive", lambda pid: True)
+
+    # Case 1: Legacy plain-PID marker whose PID was reused by a non-python process (e.g. Antigravity.exe)
+    non_py_marker = tmp_path / f"{kc._LIST_ACTIVE_MARKER_PREFIX}988.marker"
+    non_py_marker.write_text("988", encoding="utf-8")
+    monkeypatch.setattr(kc, "_get_process_identity", lambda pid: ("antigravity.exe", 1700000000.0))
+
+    assert kc.is_any_list_crawl_active() is False
+    assert not non_py_marker.exists()
+
+    # Case 2: JSON marker whose PID was reused by another python process with a different create_time
+    reused_py_marker = tmp_path / f"{kc._LIST_ACTIVE_MARKER_PREFIX}1234.marker"
+    reused_py_marker.write_text(
+        json.dumps({"pid": 1234, "name": "python.exe", "create_time": 1700000000.0}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(kc, "_get_process_identity", lambda pid: ("python.exe", 1700009999.0))
+
+    assert kc.is_any_list_crawl_active() is False
+    assert not reused_py_marker.exists()
+
+    # Case 3: Matching python process & create_time stays active
+    valid_marker = tmp_path / f"{kc._LIST_ACTIVE_MARKER_PREFIX}5678.marker"
+    valid_marker.write_text(
+        json.dumps({"pid": 5678, "name": "python.exe", "create_time": 1700009999.0}),
+        encoding="utf-8",
+    )
+    assert kc.is_any_list_crawl_active() is True
+    assert valid_marker.exists()
+
+
 def test_is_pid_alive_does_not_call_os_kill_on_windows(monkeypatch):
     import os
     from unittest.mock import patch

@@ -196,12 +196,74 @@ def _is_pid_alive(pid: int) -> bool:
         return False
 
 
+def _get_process_identity(pid: int) -> tuple[str | None, float | None]:
+    """Return ``(process_name_lower, create_time)`` for ``pid`` via psutil if available.
+
+    Returns ``(None, None)`` when psutil is unavailable or access is denied so callers
+    can fall back gracefully, and ``("", -1.0)`` when the process does not exist.
+    """
+    try:
+        import psutil  # noqa: PLC0415
+    except ImportError:
+        return (None, None)
+    try:
+        proc = psutil.Process(pid)
+        return (proc.name().lower(), float(proc.create_time()))
+    except psutil.NoSuchProcess:
+        return ("", -1.0)
+    except Exception:
+        return (None, None)
+
+
+def _is_marker_process_valid(pid: int, marker: Path) -> bool:
+    """Verify ``pid`` is still the same live Python process that wrote ``marker``."""
+    if not _is_pid_alive(pid):
+        return False
+
+    proc_name, proc_create_time = _get_process_identity(pid)
+    if proc_name == "" and proc_create_time == -1.0:
+        return False
+    if proc_name is not None and "python" not in proc_name:
+        return False
+
+    try:
+        raw = marker.read_text(encoding="utf-8").strip()
+    except OSError:
+        return False
+
+    expected_create_time: float | None = None
+    if raw.startswith("{"):
+        try:
+            import json  # noqa: PLC0415
+
+            payload = json.loads(raw)
+            ct = payload.get("create_time")
+            if isinstance(ct, (int, float)):
+                expected_create_time = float(ct)
+        except Exception:
+            pass
+
+    if expected_create_time is not None and proc_create_time is not None:
+        if abs(proc_create_time - expected_create_time) > 2.0:
+            return False
+
+    return True
+
+
 def register_list_crawl_active(pid: int | None = None) -> Path:
     """Register a marker file indicating this process is actively running a Kenbiya list crawl."""
+    import json  # noqa: PLC0415
+
     target_pid = pid if pid is not None else os.getpid()
     _LIST_ACTIVE_MARKER_DIR.mkdir(parents=True, exist_ok=True)
     marker = _LIST_ACTIVE_MARKER_DIR / f"{_LIST_ACTIVE_MARKER_PREFIX}{target_pid}.marker"
-    marker.write_text(str(target_pid), encoding="utf-8")
+    proc_name, proc_create_time = _get_process_identity(target_pid)
+    payload: dict[str, object] = {"pid": target_pid}
+    if proc_name:
+        payload["name"] = proc_name
+    if proc_create_time is not None and proc_create_time > 0:
+        payload["create_time"] = proc_create_time
+    marker.write_text(json.dumps(payload), encoding="utf-8")
     return marker
 
 
@@ -227,7 +289,7 @@ def is_any_list_crawl_active() -> bool:
         except ValueError:
             marker.unlink(missing_ok=True)
             continue
-        if _is_pid_alive(pid):
+        if _is_marker_process_valid(pid, marker):
             return True
         try:
             marker.unlink(missing_ok=True)
