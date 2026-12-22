@@ -5,9 +5,9 @@ def _repo_root() -> Path:
     return Path(__file__).resolve().parents[4]
 
 
-def test_dockerfile_uses_python_314_slim_bookworm():
+def test_dockerfile_uses_python_314_slim_trixie():
     dockerfile = (_repo_root() / "Dockerfile").read_text(encoding="utf-8")
-    assert "FROM python:3.14-slim-bookworm" in dockerfile
+    assert "FROM python:3.14-slim-trixie" in dockerfile
 
 
 def test_requirements_allows_django_6_on_python_314_for_mysql_84():
