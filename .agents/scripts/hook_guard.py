@@ -266,6 +266,14 @@ def _evaluate_run_command(cmd: str) -> dict | None:
                     "(no active Cloud Run jobs, <1MB network traffic in 10m, and zero external DB active connections)."
                 ),
             }
+        if re.search(r"\bgcloud(?:\.cmd)?\b", cmd, re.IGNORECASE):
+            return {
+                "decision": "deny",
+                "reason": (
+                    "Principle 1.1 violation: Direct execution of 'gcloud' CLI is strictly forbidden in this environment. "
+                    "Do not rely on gcloud commands. Use Pure-Python GCP SDKs/APIs or 'python3 src/crawler/scripts/ops/check_proxysql_status.py'."
+                ),
+            }
     if re.search(r"gh\s+pr\s+checks\b.*--watch\b", cmd):
         return {
             "decision": "deny",

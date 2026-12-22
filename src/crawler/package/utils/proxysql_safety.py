@@ -21,6 +21,8 @@ SYSTEM_DB_USERS: frozenset[str] = frozenset(
 
 DEFAULT_TRAFFIC_THRESHOLD_BYTES: int = 1_048_576  # 1MB
 DEFAULT_TRAFFIC_WINDOW_SEC: float = 600.0  # 10 minutes
+DEFAULT_ZONE: str = "asia-northeast1-a"
+DEFAULT_INSTANCE_NAME: str = "proxysql-instance-prod"
 
 
 @dataclass

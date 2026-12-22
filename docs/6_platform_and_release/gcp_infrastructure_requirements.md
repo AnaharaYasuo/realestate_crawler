@@ -72,8 +72,8 @@
   - オートスケーラー管理下 MIG に対する直接 resize 禁止（GCP API 制約）を回避するため、スケールイン/アウトはオートスケーラー設定（`min_replicas`/`max_replicas`）を介して安全に行うこと。
   - ProxySQL VM の初期化・パッケージ導入・ヘルスチェック通過までの所要時間を考慮し、ヘルスチェック待機時間は最低 240 秒のタイムアウトを確保すること。
   - バックエンド Cloud SQL インスタンスの稼働状態（`RUNNABLE`）を事前に確認し、未起動時の原因究明を迅速化すること。
-  - **共有インフラ保護の機械的強制ゲート（Issue #2372）**:
-    ProxySQL インスタンスの直接停止コマンド（`gcloud compute instances stop`、GCE REST API、Python 等）は PreToolUse フックで機械的に全面拒否すること。停止検証は必ず `ensure_resources_stopped.py` 経由とし、(1) Cloud Run ジョブ不在、(2) 直近10分間受信トラフィック1MB未満、(3) DB外部アクティブ接続不在（`SHOW PROCESSLIST` 検証）の3条件すべてが成立した場合のみ停止を実行し、他処理が少しでも検知された場合は安全に停止をスキップ（稼働維持）すること。
+  - **共有インフラ保護の機械的強制ゲート ＆ gcloud CLI 依存全面禁止（Issue #2372）**:
+    ProxySQL インスタンスの直接停止コマンド（`gcloud compute instances stop`、GCE REST API、Python 等）および `gcloud` CLI コマンドの直接実行は PreToolUse フックで機械的に全面拒否すること。状態確認は `scripts/ops/check_proxysql_status.py`（Pure-Python）、停止検証は必ず共通モジュール `package.utils.proxysql_safety` / `ensure_resources_stopped.py` 経由とし、(1) Cloud Run ジョブ不在、(2) 直近10分間受信トラフィック1MB未満、(3) DB外部アクティブ接続不在（`SHOW PROCESSLIST` 検証）の3条件すべてが成立した場合のみ停止を実行し、他処理が少しでも検知された場合は安全に停止をスキップ（稼働維持）すること。
 - **Direct VPC Egress への統合 & Connector 廃止**:
   - Serverless VPC Access Connector の常時稼働インスタンス（e2-micro 2台、月額約2,110円）を完全廃止し、Cloud Run の Direct VPC Egress 機能 (`network_interfaces`) を用いて VPC サブネットへ直接接続し、常時固定費を $0 化すること。
 - **ILB 撤廃 & ProxySQL 単一インスタンス・スケールアップ対応**:
