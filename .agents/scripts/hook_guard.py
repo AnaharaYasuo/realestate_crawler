@@ -86,7 +86,7 @@ def _check_push_cognitive_complexity(cmd: str) -> dict | None:
             timeout=5,
             stderr=subprocess.DEVNULL,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     py_files = [
         os.path.join(cwd, f.strip())
@@ -109,7 +109,7 @@ def _check_push_cognitive_complexity(cmd: str) -> dict | None:
                 "decision": "deny",
                 "reason": "SonarCloud S3776 cognitive complexity guard (>15) blocked git push:\n" + "\n".join(violations[:5]),
             }
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     return None
 
@@ -246,11 +246,26 @@ def _evaluate_run_command(cmd: str) -> dict | None:
             "decision": "deny",
             "reason": "Principle 6 violation: Direct push to 'production' is forbidden. Use a release PR from 'master' to 'production'.",
         }
-    if re.search(r"gcloud(?:\.cmd)?[\"']?\s+compute\s+instances\s+stop\b.*proxysql", cmd, re.IGNORECASE) and not is_search_cmd:
-        return {
-            "decision": "deny",
-            "reason": "ProxySQL protection: Direct 'gcloud compute instances stop ... proxysql' is forbidden. Stop all DB-connected processes first and verify zero active DB connections before stopping ProxySQL.",
-        }
+    # ProxySQL direct stop protection (Issue #2372: gcloud, REST API, or Python one-liner)
+    is_safe_script = bool(re.search(r"ensure_resources_stopped\.py\b", cmd))
+    is_test_run = bool(re.search(r"\bpytest\b", cmd))
+    if not is_search_cmd and not is_safe_script and not is_test_run:
+        gcloud_stop = bool(re.search(r"gcloud(?:\.cmd)?[\"']?\s+compute\s+instances\s+stop\b.*proxysql", cmd, re.IGNORECASE))
+        rest_stop = bool(re.search(r"(?:compute\.googleapis\.com|/compute/v1).*/instances/[^/]*proxysql[^/]*/stop", cmd, re.IGNORECASE))
+        python_stop = bool(
+            re.search(r"stop_proxysql_instance\s*\(", cmd)
+            or (re.search(r"stop_instance\b", cmd) and re.search(r"proxysql", cmd, re.IGNORECASE))
+            or (re.search(r"/instances/.*(?:\{name\}|proxysql).*/stop", cmd, re.IGNORECASE) and re.search(r"\.post\(", cmd))
+        )
+        if gcloud_stop or rest_stop or python_stop:
+            return {
+                "decision": "deny",
+                "reason": (
+                    "ProxySQL protection (Issue #2372): Direct stopping of ProxySQL via gcloud, REST API, or Python is strictly forbidden. "
+                    "Stopping ProxySQL must exclusively be performed through 'ensure_resources_stopped.py' which enforces the 3-condition safety gate "
+                    "(no active Cloud Run jobs, <1MB network traffic in 10m, and zero external DB active connections)."
+                ),
+            }
     if re.search(r"gh\s+pr\s+checks\b.*--watch\b", cmd):
         return {
             "decision": "deny",

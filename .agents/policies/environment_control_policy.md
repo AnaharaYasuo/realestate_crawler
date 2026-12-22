@@ -17,8 +17,15 @@
 - 具象手順: [docker_daemon_management.md](../../docs/runbooks/docker_daemon_management.md)
 
 ### 2.3. 共有インフラ保護原則 (Shared Infrastructure Protection)
-- 複数セッションや本番定期パイプラインで共有されるインフラリソース（ProxySQL VM `proxysql-instance-prod`、Cloud SQL、VPC等）を、エージェントの自律判断で直接停止コマンド（`gcloud compute instances stop` 等）を発行して停止することを全面禁止とする。
-- 停止が必要な場合は、必ず稼働中ジョブを検証する安全停止スクリプト（`src/crawler/scripts/ensure_resources_stopped.py`）を経由させること。
+- **直接停止の全面禁止（機械的フック遮断）**:
+  複数セッションや本番定期パイプラインで共有されるインフラリソース（ProxySQL VM `proxysql-instance-prod`、Cloud SQL、VPC等）を、エージェントやスクリプトが直接コマンド（`gcloud compute instances stop`、GCE REST API による直接停止 `POST .../stop`、Python ワンライナーによる停止等）を発行して停止することを全面禁止とする（`.agents/scripts/hook_guard.py` により機械的 Deny される）。
+- **停止検証スクリプト（`ensure_resources_stopped.py`）経由の義務付け**:
+  インフラ停止が必要な場合は、必ず安全停止スクリプト（`src/crawler/scripts/ensure_resources_stopped.py`）を経由させなければならない。
+- **他処理優先・停止スキップの3大必須条件（完全検証）**:
+  ProxySQL インスタンスの停止は、以下の3大条件が**すべて成立している場合のみ**実行を許可し、1つでも条件を満たさない（他処理が稼働中・通信中）場合は**即座に停止をスキップして稼働を安全に維持**しなければならない：
+  1. **Cloud Run ジョブ不在**: `realestate-crawler-pipeline`, `realestate-ml-pipeline`, `realestate-migrate` 等の稼働中ジョブが 0 件であること。
+  2. **直近10分間の受信トラフィック 1MB 未満**: Cloud Monitoring の受信トラフィックが 1,048,576 バイト（1MB）未満であること（外部アクティブ通信なし）。
+  3. **DB 外部アクティブ接続不在**: MySQL `SHOW PROCESSLIST` において、システム監視アカウント（`root`, `cloudsqladmin`, `event_scheduler`, `monitor` 等）以外の外部クライアント接続（`sumifu` 等）が存在しないこと。
 
 ### 2.4. 実行環境の一貫性とパス解決原則 (Host & Container Execution Consistency)
 - `.env` の設定（`EXECUTION_ENV=host` および `PYTHON_PATH`）に従い、ホスト上の Python 環境での直接実行および Docker コンテナ内実行の双方をサポートする（`AGENTS.md` 原則 1.1 準拠）。Docker コンテナ起動に無駄に固執してはならない。
