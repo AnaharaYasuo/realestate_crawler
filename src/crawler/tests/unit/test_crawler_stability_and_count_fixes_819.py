@@ -55,12 +55,13 @@ class TestSmtrcWafSmallPayloadRetry:
 
         # base _getContent が 144 bytes（WAF/空応答）を返すケース
         with patch("package.parser.baseParser.ParserBase._getContent", return_value=b"short 144 bytes") as mock_base_get:
-            with patch.object(
-                parser,
-                "_smtrc_fetch_with_playwright",
-                side_effect=[b"short 144 bytes", b"<html>" + b"x" * 2000 + b"</html>"]
-            ) as mock_fetch:
-                content = await parser._getContent(session, url)
-                assert len(content) > 1000
-                assert mock_fetch.call_count >= 1
-                mock_base_get.assert_called()
+            with patch.object(parser, "_smtrc_fetch_with_curl_cffi", new=AsyncMock(return_value=b"")):
+                with patch.object(
+                    parser,
+                    "_smtrc_fetch_with_playwright",
+                    side_effect=[b"short 144 bytes", b"<html>" + b"x" * 2000 + b"</html>"]
+                ) as mock_fetch:
+                    content = await parser._getContent(session, url)
+                    assert len(content) > 1000
+                    assert mock_fetch.call_count >= 1
+                    mock_base_get.assert_called()

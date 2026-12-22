@@ -107,6 +107,11 @@ async def test_smtrc_waf_small_content_raises_server_busy_without_chained_access
         ),
         patch.object(
             parser,
+            "_smtrc_fetch_with_curl_cffi",
+            new=AsyncMock(return_value=b""),
+        ),
+        patch.object(
+            parser,
             "_smtrc_fetch_with_playwright",
             new=AsyncMock(return_value=b"<html>blocked</html>"),
         ),
