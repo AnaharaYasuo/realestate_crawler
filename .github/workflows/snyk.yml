@@ -91,7 +91,6 @@ jobs:
           esac
           set +e
           snyk test --file=src/crawler/requirements.txt --skip-unresolved \
-            --policy-path=.snyk \
             --severity-threshold="$SEV" \
             --sarif-file-output=snyk-reports/snyk-oss.sarif \
             --json-file-output=snyk-reports/snyk-oss.json
@@ -137,7 +136,6 @@ jobs:
           esac
           set +e
           snyk container test realestate-crawler:snyk-scan --file=Dockerfile \
-            --policy-path=.snyk \
             --severity-threshold="$SEV" \
             --exclude-base-image-vulns \
             --sarif-file-output=snyk-reports/snyk-container.sarif \
