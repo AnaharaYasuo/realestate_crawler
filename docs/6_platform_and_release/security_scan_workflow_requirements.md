@@ -42,7 +42,7 @@
 - `.github/workflows/snyk.yml` に日次 `schedule`（毎日 09:00 JST / `0 0 * * *` UTC）および `workflow_dispatch` トリガーを定義すること。
 - `snyk` ジョブは `github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'` の条件付きで実行し、PR 作成・更新時（`pull_request`）には Snyk スキャンを実行しないこと（Free プランの月間上限：Open Source 200回 / Code 100回 / Container 100回 / IaC 300回を超過させないため）。
 - Snyk Open Source（Python 依存関係）、Snyk Code（SAST）、Snyk Container（Docker イメージ）、Snyk IaC（Terraform）の4種スキャンを `high` 以上（`--severity-threshold=high`）で実行し、JSON/SARIF レポートおよび集計サマリー（`summary.json`）を GitHub Actions Artifact（`snyk-daily-reports`）と GitHub Code Scanning へ出力すること。
-- 上流修正版が未リリース（`fixedIn: []`）かつ攻撃面が無いことが確認されたアドバイザリに限り、根拠と 30 日以内の再評価期限（`expires`）を明記した `.snyk` ポリシーファイルで管理し、`--policy-path=.snyk` により適用すること。
+- `.snyk` ポリシーファイルによる ignore 除外で未修正脆弱性を見かけ上グリーンにすることは禁止とし、上流修正版が未リリースの CVE はそのまま検出・可視化した状態を維持すること（代替ライブラリへの置換が必要な場合は、機能比較・劣後点・対策案を提示した上で実施する）。
 - 検出結果の自動対処（Issue 起票・修正・テスト・PR 作成・`master` / `production` マージ・再スキャン確認）は日次スケジュールタスクから `snyk-daily-reports` Artifact を参照して自律実行する。
 
 ### FR-SEC-008: Dependabot 連携
