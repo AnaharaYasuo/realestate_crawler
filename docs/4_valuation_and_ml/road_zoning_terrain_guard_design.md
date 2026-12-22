@@ -63,3 +63,26 @@
 - GSI DEM 周辺30m高低差・最大傾斜角・駅間標高差・坂道補正徒歩分数・アンカー減価のテスト
 - `mlit_gis_zones.py` の GeoJSON ポリゴン判定・ハザードPNGタイルRGBA復号・キャッシュ同期テスト
 - 既存ML/推薦ユニットテストおよび `test_architecture_harness.py` の全件通過確認
+
+---
+
+## 4. 前面道路幅員 3.0m 未満（狭小道路）物件の一次フィルタ事前除外 (Issue #2386)
+
+### 背景
+前面道路幅員が 3.0m 未満の狭小道路物件（例: 東側 1.80m 公道の一棟アパート等）は、建築基準法上のセットバック・再建築制約・車両進入制限・金融機関の担保評価低下により、表面上の積算乖離や理論予測価格との差が大きく見えても実戦上の割安ピックアップ対象として不適格である。また、高コストな AI 鑑定レポート生成（Stage 2）まで進ませず、**可能な限り最初のフィルタ段階で確実に除外**する必要がある。
+
+### 多層早期除外仕様
+- **閾値**: `MIN_RECOMMEND_ROAD_WIDTH_M = 3.0`（`0 < width < 3.0` を除外、`3.0m` 以上は通過）。区分マンション（`mansion`）は敷地全体の接道構造が異なるため対象外。
+- **第0層：DB 事前ハードフィルタ (`send_recommendations.py:_build_base_qs`)**:
+  - `PropertyEvaluation.objects.filter(...).exclude(...)` に `(~Q(property_type="mansion") & Q(road_width_est__gt=0, road_width_est__lt=MIN_RECOMMEND_ROAD_WIDTH_M))` を追加し、SQL 取得時点で狭小道路推定済みレコードを即座に除外する。
+- **第1層：Stage 1 一次フィルタ (`send_recommendations.py:_evaluate_candidate` / `is_narrow_road_property`)**:
+  - `_evaluate_candidate()` の最初期ハードフィルタ群（`is_missing_road_frontage` の直後）で実行する。
+  - 物件属性（数値: `roadWidth`, `douroHaba` / 文字列: `roadWidthStr`, `douroHabaStr` / 接道詳細: `setsudou`, `douro`, `roadStructure`）および `eval_rec.road_width_est` から有効な前面道路幅員を抽出し、`0 < max_width < 3.0` なら即座に除外する。
+  - **誤検出防止ルール**:
+    - 間口・接面・接道長（例: `間口2.0m`, `接面2.5m`）およびセットバック・後退距離（例: `セットバック0.5m`）は道路幅員から除外する。
+    - 角地・二方道路等で複数の道路幅員が記載されている場合は**最大幅員**で判定し、いずれかの接道が `3.0m` 以上であれば通過させる。
+    - 幅員 `0` / `None` / 未記載は本フィルタでは除外せず（既存の `is_missing_road_frontage` に委譲）、`MagicMock` との後方互換を維持する。
+- **第2層：AI 鑑定レポート二重防御 (`package/ml/report_generator.py`)**:
+  - `_build_rag_prompt` のピックアップ除外ルールに「前面道路幅員が3m未満の狭小道路物件（区分マンション除く）」を追記する。
+  - `_apply_pickup_exclusion_guard` および `detect_unsuitable_text_reason` でも物件属性・Web本文の狭小道路（3m未満）を検出し、`exclude_from_pickup=True` / `investment_rating="B"` / `capital_gain_score <= 20` を強制する。
+
