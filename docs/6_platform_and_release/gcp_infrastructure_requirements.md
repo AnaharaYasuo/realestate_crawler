@@ -190,4 +190,5 @@
 ## Python ランタイムバージョン仕様 (Issue #1948)
 
 - **標準ランタイム**: Python 3.14（`Dockerfile`: `python:3.14-slim-trixie`（Debian 13 安定版）、GitHub Actions CI: `python-version: '3.14'`）
+- **コンテナ攻撃面最小化 (Issue #2369)**: 本番コンテナの実行に不要な OS パッケージ（`cron`, `curl`, `git`）は `Dockerfile` に含めず、不要な推移的 OS ライブラリ（`acl`, `attr`, `cyrus-sasl2`, `expat` 等）の混入と CVE 発生を抑止する。
 - **Django LTS 固定**: 本番 Cloud SQL が MySQL 8.0.46 であるため、Django 6.1（MySQL 8.4 以上必須）への自動引き上げを抑止し、`src/crawler/requirements.txt` にて `django==5.2.19`（LTS / MySQL 8.0 互換）を Python 3.14 でも適用する。

@@ -82,7 +82,7 @@ services:
     depends_on:
       - db
       - app
-    entrypoint: ["sh", "-c", "python /app/src/crawler/scripts/maintenance/write_env.py && echo '0 16 * * * . /app/.cron_env && cd /app && /usr/local/bin/python src/crawler/scripts/ops/run_pipeline.py >> /app/logs/pipeline.log 2>&1' | crontab - && cron -f"]
+    entrypoint: ["python", "-u", "-c", "import datetime, subprocess, time; last_day=None\nwhile True:\n now=datetime.datetime.now(datetime.timezone.utc)\n if now.hour==16 and now.minute==0 and last_day!=now.date():\n  last_day=now.date()\n  with open('/app/logs/pipeline.log','a',encoding='utf-8') as f:\n   subprocess.run(['/usr/local/bin/python','src/crawler/scripts/ops/run_pipeline.py'],cwd='/app',stdout=f,stderr=subprocess.STDOUT,check=False)\n time.sleep(30)"]
     restart: always
 
   minio:
