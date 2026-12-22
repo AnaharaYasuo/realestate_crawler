@@ -8,13 +8,15 @@
 - **行いたいこと**:
   1. master ブランチ宛ての Pull Request 作成・更新時に、Trivy、Semgrep、Checkov を並列実行して脆弱性と IaC/GCP 設定ミスを自動検知し、GitHub Security タブ（Code scanning）へ集約したい。
   2. 定期または手動実行にて、Prowler を用いて Google Cloud 本番環境のライブ設定状況（CIS Google Cloud Foundations Benchmark 等）を自動監査し、レポートを出力したい。
-- **なぜなら**: Snyk を一時除外した環境下でも、IaC、アプリケーション、クラウドインフラ全体の安全性を客観的に担保するため。
+  3. 日次スケジュール（毎日 09:00 JST、08:00 JST の日次ライブラリ更新直後）にて、Snyk（Open Source / Code / Container / IaC）を実行し、Free プランの月間テスト回数上限（Open Source: 200回、Code: 100回、Container: 100回、IaC: 300回）の範囲内で脆弱性・コード・コンテナ・IaC の問題を自動検知・自動対処したい。
+- **なぜなら**: PR ごとの回数無制限スキャン（Trivy / Semgrep / Checkov / CodeQL / SonarCloud）と、日次スケジュールの Snyk 多層スキャンを組み合わせることで、Free プラン上限を超過せずにセキュリティ検知網と自動修復サイクルを両立するため。
 
 ## 3. 機能要件 (Functional Requirements)
 
 ### FR-SEC-001: ワークフロートリガー要件
 - master ブランチへの Pull Request（opened, synchronize, reopened）および master ブランチへの push をトリガーとしてセキュリティスキャンが自動起動すること。
 - Prowler GCP 監査は定期スケジュール（週次）および手動起動（`workflow_dispatch`）をサポートすること。
+- Snyk セキュリティスキャンは日次スケジュール（毎日 09:00 JST / `0 0 * * *` UTC）および手動起動（`workflow_dispatch`）で実行し、PR トリガーでは Snyk ジョブを実行しないこと。
 
 ### FR-SEC-002: Trivy による SCA & IaC 一括スキャン
 - Python 依存関係（`src/crawler/poetry.lock` / 互換用 `requirements.txt` 等）の CVE 脆弱性と Terraform（`terraform/`）の設定ミスを単一ジョブでまとめて走査すること。
@@ -34,10 +36,13 @@
 - 監査結果（HTML/CSV/JSON/SARIF）を GitHub Artifacts および Code scanning に連携すること。
 
 ### FR-SEC-006: SARIF 出力および GitHub Code Scanning 連携
-- Trivy, Semgrep, Checkov の各ツールから SARIF 形式で結果を出力し、`upload-sarif` アクションにより GitHub の「Security > Code scanning alerts」へ自動アップロードすること（カテゴリ別管理）。
+- Trivy, Semgrep, Checkov, Snyk の各ツールから SARIF 形式で結果を出力し、`upload-sarif` アクションにより GitHub の「Security > Code scanning alerts」へ自動アップロードすること（カテゴリ別管理）。
 
-### FR-SEC-007: Snyk の一時除外・無効化
-- `.github/workflows/snyk.yml` 内の Snyk 関連スキャンを一時無効化（コメントアウト）すること。
+### FR-SEC-007: Snyk の日次スケジュール実行（Free プラン上限遵守）と自動対処連携
+- `.github/workflows/snyk.yml` に日次 `schedule`（毎日 09:00 JST / `0 0 * * *` UTC）および `workflow_dispatch` トリガーを定義すること。
+- `snyk` ジョブは `github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'` の条件付きで実行し、PR 作成・更新時（`pull_request`）には Snyk スキャンを実行しないこと（Free プランの月間上限：Open Source 200回 / Code 100回 / Container 100回 / IaC 300回を超過させないため）。
+- Snyk Open Source（Python 依存関係）、Snyk Code（SAST）、Snyk Container（Docker イメージ）、Snyk IaC（Terraform）の4種スキャンを `high` 以上（`--severity-threshold=high`）で実行し、JSON/SARIF レポートおよび集計サマリー（`summary.json`）を GitHub Actions Artifact（`snyk-daily-reports`）と GitHub Code Scanning へ出力すること。
+- 検出結果の自動対処（Issue 起票・修正・テスト・PR 作成・`master` / `production` マージ・再スキャン確認）は日次スケジュールタスクから `snyk-daily-reports` Artifact を参照して自律実行する。
 
 ### FR-SEC-008: Dependabot 連携
 - リポジトリ内の主要エコシステム（Python/pip, Terraform, npm, GitHub Actions, Docker）に対する `.github/dependabot.yml` を配置すること。

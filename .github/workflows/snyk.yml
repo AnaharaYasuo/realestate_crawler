@@ -3,14 +3,24 @@ name: Snyk Security Scan
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  schedule:
+    - cron: '0 0 * * *'  # 毎日 09:00 JST / 00:00 UTC (08:00 JST 日次ライブラリ更新の後)
+  workflow_dispatch:
+    inputs:
+      severity_threshold:
+        description: 'Severity threshold (low, medium, high, critical)'
+        required: false
+        default: 'high'
 
 permissions:
   contents: read
   pull-requests: read
+  security-events: write
 
 jobs:
   changes:
     name: Detect Changes
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.filter.outputs.code }}
@@ -34,60 +44,252 @@ jobs:
               - '.trivyignore'
               - '.github/workflows/snyk.yml'
 
-  # NOTE: Snyk is temporarily disabled in favor of Trivy, Semgrep, and Checkov
-  # defined in .github/workflows/security-scan.yml
-  # snyk:
-  #   name: Snyk Analysis
-  #   needs: changes
-  #   if: ${{ needs.changes.outputs.code == 'true' || needs.changes.outputs.iac == 'true' }}
-  #   runs-on: ubuntu-latest
-  #   steps:
-  #     - name: Checkout repository
-  #       uses: actions/checkout@v7
-  #
-  #     - name: Set up Python
-  #       uses: actions/setup-python@82c7e631bb3cdc910f68e0081d67478d79c6982d # v5.1.0
-  #       with:
-  #         python-version: '3.14'
-  #
-  #     - name: Install dependencies
-  #       run: |
-  #         python -m pip install --upgrade pip
-  #         pip install -r src/crawler/requirements.txt
-  #
-  #     - name: Install Snyk CLI
-  #       uses: snyk/actions/setup@9adf32b1121593767fc3c057af55b55db032dc04 # v1.0.0
-  #
-  #     - name: Run Snyk Open Source (Python dependencies)
-  #       if: env.SNYK_TOKEN != ''
-  #       run: snyk test --file=src/crawler/requirements.txt --skip-unresolved
-  #       env:
-  #         SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-  #
-  #     - name: Run Snyk Code (SAST)
-  #       if: env.SNYK_TOKEN != ''
-  #       run: snyk code test
-  #       continue-on-error: true
-  #       env:
-  #         SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-  #
-  #     - name: Build Docker image for analysis
-  #       if: env.SNYK_TOKEN != ''
-  #       run: docker build -t realestate-crawler:test .
-  #
-  #     - name: Run Snyk Container (Docker image vulnerabilities)
-  #       if: env.SNYK_TOKEN != ''
-  #       run: snyk container test realestate-crawler:test --file=Dockerfile --severity-threshold=high --exclude-base-image-vulns
-  #       continue-on-error: true
-  #       env:
-  #         SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-  #
-  #     - name: Run Snyk IaC (Terraform Infrastructure Misconfigurations)
-  #       if: env.SNYK_TOKEN != ''
-  #       run: snyk iac test terraform/ --severity-threshold=high
-  #       continue-on-error: true
-  #       env:
-  #         SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+  # Free プラン月間上限（Open Source: 200, Code: 100, Container: 100, IaC: 300）を遵守するため、
+  # Snyk スキャンは日次 schedule および手動 workflow_dispatch 時のみ実行し、PR 時は実行しない。
+  snyk:
+    name: Snyk Daily Security Scan
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+      SEVERITY_THRESHOLD: ${{ inputs.severity_threshold || 'high' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify SNYK_TOKEN is configured
+        run: |
+          if [ -z "${SNYK_TOKEN:-}" ]; then
+            echo "::error::SNYK_TOKEN secret is not configured."
+            exit 1
+          fi
+          mkdir -p snyk-reports
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+
+      - name: Install Python dependencies for accurate SCA resolution
+        continue-on-error: true
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq default-libmysqlclient-dev pkg-config
+          python -m pip install --upgrade pip
+          pip install -r src/crawler/requirements.txt
+
+      - name: Install Snyk CLI
+        uses: snyk/actions/setup@9adf32b1121593767fc3c057af55b55db032dc04 # v1.0.0
+
+      - name: Run Snyk Open Source (Python dependencies)
+        id: snyk_oss
+        continue-on-error: true
+        run: |
+          case "$SEVERITY_THRESHOLD" in
+            low|medium|high|critical) SEV="$SEVERITY_THRESHOLD" ;;
+            *) SEV="high" ;;
+          esac
+          set +e
+          snyk test --file=src/crawler/requirements.txt --skip-unresolved \
+            --severity-threshold="$SEV" \
+            --sarif-file-output=snyk-reports/snyk-oss.sarif \
+            --json-file-output=snyk-reports/snyk-oss.json
+          EC=$?
+          echo "exit_code=$EC" >> "$GITHUB_OUTPUT"
+          exit $EC
+
+      - name: Run Snyk Code (SAST)
+        id: snyk_code
+        continue-on-error: true
+        run: |
+          case "$SEVERITY_THRESHOLD" in
+            low|medium|high|critical) SEV="$SEVERITY_THRESHOLD" ;;
+            *) SEV="high" ;;
+          esac
+          set +e
+          snyk code test \
+            --severity-threshold="$SEV" \
+            --sarif-file-output=snyk-reports/snyk-code.sarif \
+            --json-file-output=snyk-reports/snyk-code.json
+          EC=$?
+          echo "exit_code=$EC" >> "$GITHUB_OUTPUT"
+          exit $EC
+
+      - name: Build Docker image for Snyk Container analysis
+        id: docker_build
+        continue-on-error: true
+        run: docker build -t realestate-crawler:snyk-scan .
+
+      - name: Run Snyk Container (Docker image vulnerabilities)
+        id: snyk_container
+        if: steps.docker_build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          case "$SEVERITY_THRESHOLD" in
+            low|medium|high|critical) SEV="$SEVERITY_THRESHOLD" ;;
+            *) SEV="high" ;;
+          esac
+          set +e
+          snyk container test realestate-crawler:snyk-scan --file=Dockerfile \
+            --severity-threshold="$SEV" \
+            --exclude-base-image-vulns \
+            --sarif-file-output=snyk-reports/snyk-container.sarif \
+            --json-file-output=snyk-reports/snyk-container.json
+          EC=$?
+          echo "exit_code=$EC" >> "$GITHUB_OUTPUT"
+          exit $EC
+
+      - name: Run Snyk IaC (Terraform Infrastructure Misconfigurations)
+        id: snyk_iac
+        continue-on-error: true
+        run: |
+          case "$SEVERITY_THRESHOLD" in
+            low|medium|high|critical) SEV="$SEVERITY_THRESHOLD" ;;
+            *) SEV="high" ;;
+          esac
+          set +e
+          snyk iac test terraform/ \
+            --severity-threshold="$SEV" \
+            --sarif-file-output=snyk-reports/snyk-iac.sarif \
+            --json-file-output=snyk-reports/snyk-iac.json
+          EC=$?
+          echo "exit_code=$EC" >> "$GITHUB_OUTPUT"
+          exit $EC
+
+      - name: Summarize Snyk Daily Findings
+        id: summarize
+        if: always()
+        env:
+          OSS_EXIT: ${{ steps.snyk_oss.outputs.exit_code || '2' }}
+          CODE_EXIT: ${{ steps.snyk_code.outputs.exit_code || '2' }}
+          CONTAINER_EXIT: ${{ steps.snyk_container.outputs.exit_code || '2' }}
+          IAC_EXIT: ${{ steps.snyk_iac.outputs.exit_code || '2' }}
+          DOCKER_OUTCOME: ${{ steps.docker_build.outcome }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          reports_dir = Path("snyk-reports")
+          scans = {
+              "oss": {"sarif": "snyk-oss.sarif", "exit_code": int(os.environ.get("OSS_EXIT", "2"))},
+              "code": {"sarif": "snyk-code.sarif", "exit_code": int(os.environ.get("CODE_EXIT", "2"))},
+              "container": {"sarif": "snyk-container.sarif", "exit_code": int(os.environ.get("CONTAINER_EXIT", "2"))},
+              "iac": {"sarif": "snyk-iac.sarif", "exit_code": int(os.environ.get("IAC_EXIT", "2"))},
+          }
+
+          summary = {
+              "severity_threshold": os.environ.get("SEVERITY_THRESHOLD", "high"),
+              "docker_build_outcome": os.environ.get("DOCKER_OUTCOME", "unknown"),
+              "scans": {},
+              "total_findings": 0,
+              "scan_errors": 0,
+          }
+
+          lines = [
+              "## Snyk Daily Security Scan Summary",
+              "",
+              "| Scan | Exit Code | Findings | Status |",
+              "| --- | ---: | ---: | --- |",
+          ]
+
+          for name, meta in scans.items():
+              sarif_path = reports_dir / meta["sarif"]
+              findings = 0
+              if sarif_path.exists() and sarif_path.stat().st_size > 0:
+                  try:
+                      data = json.loads(sarif_path.read_text(encoding="utf-8"))
+                      for run in data.get("runs", []):
+                          findings += len(run.get("results", []))
+                  except Exception:
+                      findings = -1
+              exit_code = meta["exit_code"]
+              if exit_code == 0 and findings == 0:
+                  status = "clean"
+              elif exit_code == 1 or findings > 0:
+                  status = "issues_found"
+              else:
+                  status = "error"
+                  summary["scan_errors"] += 1
+
+              if findings > 0:
+                  summary["total_findings"] += findings
+
+              summary["scans"][name] = {
+                  "exit_code": exit_code,
+                  "findings": findings,
+                  "status": status,
+              }
+              lines.append(f"| {name} | {exit_code} | {findings} | {status} |")
+
+          (reports_dir / "summary.json").write_text(
+              json.dumps(summary, indent=2, ensure_ascii=False) + "\n",
+              encoding="utf-8",
+          )
+
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+              with open(step_summary, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(lines) + "\n")
+
+          print(json.dumps(summary, indent=2, ensure_ascii=False))
+          PY
+
+      - name: Upload Snyk Daily Reports Artifact
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: snyk-daily-reports
+          path: snyk-reports/
+          retention-days: 14
+
+      - name: Upload Snyk Open Source SARIF
+        uses: github/codeql-action/upload-sarif@v4
+        if: always() && hashFiles('snyk-reports/snyk-oss.sarif') != ''
+        continue-on-error: true
+        with:
+          sarif_file: 'snyk-reports/snyk-oss.sarif'
+          category: 'snyk-oss'
+
+      - name: Upload Snyk Code SARIF
+        uses: github/codeql-action/upload-sarif@v4
+        if: always() && hashFiles('snyk-reports/snyk-code.sarif') != ''
+        continue-on-error: true
+        with:
+          sarif_file: 'snyk-reports/snyk-code.sarif'
+          category: 'snyk-code'
+
+      - name: Upload Snyk Container SARIF
+        uses: github/codeql-action/upload-sarif@v4
+        if: always() && hashFiles('snyk-reports/snyk-container.sarif') != ''
+        continue-on-error: true
+        with:
+          sarif_file: 'snyk-reports/snyk-container.sarif'
+          category: 'snyk-container'
+
+      - name: Upload Snyk IaC SARIF
+        uses: github/codeql-action/upload-sarif@v4
+        if: always() && hashFiles('snyk-reports/snyk-iac.sarif') != ''
+        continue-on-error: true
+        with:
+          sarif_file: 'snyk-reports/snyk-iac.sarif'
+          category: 'snyk-iac'
+
+      - name: Enforce Snyk Findings Gate
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          summary = json.loads(Path("snyk-reports/summary.json").read_text(encoding="utf-8"))
+          if summary.get("total_findings", 0) > 0 or summary.get("scan_errors", 0) > 0:
+              print(f"Snyk detected issues or scan errors: total_findings={summary.get('total_findings')}, scan_errors={summary.get('scan_errors')}")
+              sys.exit(1)
+          print("Snyk daily scan completed with 0 high/critical findings.")
+          PY
 
   trivy-iac:
     name: Trivy IaC Security Scan

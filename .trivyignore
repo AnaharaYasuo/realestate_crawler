@@ -177,3 +177,5 @@ CVE-2026-119197
 # soupsieve upstream fix waiting
 CVE-2026-126190
 
+# lightgbm 4.7.0 upstream fix waiting (no fixed version on PyPI; only internal GCS models loaded)
+CVE-2026-92786

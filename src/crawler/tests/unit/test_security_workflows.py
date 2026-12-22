@@ -135,24 +135,53 @@ def test_prowler_gcp_workflow_exists_and_valid():
     assert len(jobs) >= 1, "Prowler 実行ジョブが定義されている必要があります"
 
 
-def test_snyk_workflow_is_disabled():
-    """既存の snyk.yml において Snyk スキャンが一時無効化（コメントアウト等）されていることを検証"""
+def test_snyk_workflow_runs_only_on_daily_schedule_and_dispatch():
+    """snyk.yml が日次 schedule / workflow_dispatch でのみ Snyk を実行し、PR では実行しないことを検証"""
     repo_root = get_repo_root()
     snyk_path = os.path.join(repo_root, ".github", "workflows", "snyk.yml")
 
-    if not os.path.exists(snyk_path):
-        return
+    assert os.path.exists(snyk_path), f"snyk.yml が存在しません: {snyk_path}"
 
     with open(snyk_path, encoding="utf-8") as f:
         content = f.read()
+        workflow = yaml.safe_load(content)
 
-    for line in content.splitlines():
-        stripped = line.strip()
-        if not stripped.startswith("#"):
-            assert not stripped.startswith("snyk test"), f"アクティブな snyk test が残存しています: {line}"
-            assert not stripped.startswith("snyk code test"), f"アクティブな snyk code test が残存しています: {line}"
-            assert not stripped.startswith("snyk iac test"), f"アクティブな snyk iac test が残存しています: {line}"
-            assert not stripped.startswith("snyk container test"), f"アクティブな snyk container test が残存しています: {line}"
+    assert isinstance(workflow, dict), "snyk.yml の内容が辞書形式ではありません"
+
+    triggers = workflow.get("on") or workflow.get(True)
+    assert isinstance(triggers, dict), "snyk.yml のトリガー定義が辞書形式ではありません"
+    assert "schedule" in triggers, "Snyk 日次実行のため schedule トリガーが必要です"
+    assert "workflow_dispatch" in triggers, "Snyk 手動再検証のため workflow_dispatch トリガーが必要です"
+
+    permissions = workflow.get("permissions", {})
+    assert permissions.get("security-events") == "write", (
+        "Snyk SARIF アップロードのため security-events: write が必要です"
+    )
+
+    jobs = workflow.get("jobs", {})
+    assert "snyk" in jobs, "snyk.yml に snyk ジョブが定義されている必要があります"
+    snyk_job = jobs["snyk"]
+    snyk_if = str(snyk_job.get("if", ""))
+    assert "schedule" in snyk_if and "workflow_dispatch" in snyk_if, (
+        f"snyk ジョブは schedule / workflow_dispatch 限定である必要があります: {snyk_if}"
+    )
+    assert "pull_request" not in snyk_if, (
+        f"snyk ジョブが pull_request で実行されてはいけません（Freeプラン上限保護）: {snyk_if}"
+    )
+
+    steps = snyk_job.get("steps", [])
+    run_scripts = "\n".join(str(step.get("run", "")) for step in steps)
+    uses_actions = [str(step.get("uses", "")) for step in steps]
+
+    for cmd in ("snyk test", "snyk code test", "snyk container test", "snyk iac test"):
+        assert cmd in run_scripts, f"snyk ジョブに {cmd} が含まれていません"
+
+    assert any("actions/upload-artifact" in u for u in uses_actions), (
+        "snyk ジョブに Artifact アップロード（actions/upload-artifact）が必要です"
+    )
+    assert any("github/codeql-action/upload-sarif" in u for u in uses_actions), (
+        "snyk ジョブに SARIF アップロード（github/codeql-action/upload-sarif）が必要です"
+    )
 
 
 def test_dependabot_config_exists_and_valid():
