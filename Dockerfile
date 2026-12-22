@@ -23,11 +23,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config \
     default-libmysqlclient-dev \
     build-essential \
-    curl \
     wget \
-    git \
     procps \
-    cron \
     libgomp1 \
     libglib2.0-0 \
     libatomic1 \
