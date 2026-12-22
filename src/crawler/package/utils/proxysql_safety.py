@@ -33,6 +33,40 @@ class SafeStopResult:
     active_db_conns: int = 0
 
 
+def _is_external_connection(row: tuple[object, ...], max_idle_sec: int) -> tuple[bool, str]:
+    """Check if a SHOW PROCESSLIST row represents an active external connection."""
+    u = str(row[1] if len(row) > 1 else "").strip().lower()
+    cmd = str(row[4] if len(row) > 4 else "").strip()
+    elapsed_time = int(row[5]) if len(row) > 5 and row[5] is not None else 0
+    if u in SYSTEM_DB_USERS or cmd == "Binlog Dump":
+        return False, ""
+    if cmd == "Sleep" and elapsed_time > max_idle_sec:
+        return False, ""
+    return True, f"user '{u}' (cmd: {cmd}, time: {elapsed_time}s)"
+
+
+def _get_db_conn_params(
+    host: str | None,
+    port: int | None,
+    user: str | None,
+    password: str | None,
+    db: str | None,
+) -> tuple[str, int, str, str, str] | None:
+    """Resolve database connection parameters from args or environment."""
+    db_host = host or os.environ.get("DB_HOST", "127.0.0.1")
+    port_raw = port or os.environ.get("DB_PORT", "6033")
+    try:
+        db_port = int(port_raw)
+    except (ValueError, TypeError):
+        db_port = 6033
+    db_user = user or os.environ.get("DB_USER")
+    db_password = password or os.environ.get("DB_PASSWORD")
+    db_name = db or os.environ.get("DB_NAME")
+    if not (db_user and db_password and db_name):
+        return None
+    return db_host, db_port, db_user, db_password, db_name
+
+
 def check_active_db_connections(
     host: str | None = None,
     port: int | None = None,
@@ -46,22 +80,14 @@ def check_active_db_connections(
     Returns:
         tuple[int, str]: (count of active external connections, description/error message)
     """
-    db_host = host or os.environ.get("DB_HOST", "127.0.0.1")
-    port_raw = port or os.environ.get("DB_PORT", "6033")
-    try:
-        db_port = int(port_raw)
-    except (ValueError, TypeError):
-        db_port = 6033
-    db_user = user or os.environ.get("DB_USER")
-    db_password = password or os.environ.get("DB_PASSWORD")
-    db_name = db or os.environ.get("DB_NAME")
-
-    if not db_user or not db_password or not db_name:
+    params = _get_db_conn_params(host, port, user, password, db)
+    if params is None:
         return 0, "DB credentials not fully configured; skipping DB connection check"
+    db_host, db_port, db_user, db_password, db_name = params
 
     try:
         import MySQLdb
-    except (ImportError, ModuleNotFoundError):
+    except ImportError:
         return 0, "MySQLdb not installed; skipping DB connection check"
 
     try:
@@ -81,16 +107,9 @@ def check_active_db_connections(
 
         external_conns: list[str] = []
         for row in rows:
-            u = str(row[1] if len(row) > 1 else "").strip().lower()
-            cmd = str(row[4] if len(row) > 4 else "").strip()
-            elapsed_time = int(row[5]) if len(row) > 5 and row[5] is not None else 0
-            if u in SYSTEM_DB_USERS:
-                continue
-            if cmd == "Binlog Dump":
-                continue
-            if cmd == "Sleep" and elapsed_time > max_idle_sec:
-                continue
-            external_conns.append(f"user '{u}' (cmd: {cmd}, time: {elapsed_time}s)")
+            is_ext, desc = _is_external_connection(row, max_idle_sec)
+            if is_ext:
+                external_conns.append(desc)
 
         count = len(external_conns)
         desc = ", ".join(external_conns[:5])
@@ -166,7 +185,6 @@ def safe_check_and_stop_proxysql(
     *,
     skip_traffic_check: bool = False,
     dry_run: bool = False,
-    force: bool = False,
     traffic_threshold_bytes: int = DEFAULT_TRAFFIC_THRESHOLD_BYTES,
     traffic_window_sec: float = DEFAULT_TRAFFIC_WINDOW_SEC,
     max_idle_sec: int = 300,
