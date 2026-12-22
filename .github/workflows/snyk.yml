@@ -91,6 +91,7 @@ jobs:
           esac
           set +e
           snyk test --file=src/crawler/requirements.txt --skip-unresolved \
+            --policy-path=.snyk \
             --severity-threshold="$SEV" \
             --sarif-file-output=snyk-reports/snyk-oss.sarif \
             --json-file-output=snyk-reports/snyk-oss.json
@@ -103,15 +104,15 @@ jobs:
         continue-on-error: true
         run: |
           case "$SEVERITY_THRESHOLD" in
-            low|medium|high|critical) SEV="$SEVERITY_THRESHOLD" ;;
+            low|medium|high) SEV="$SEVERITY_THRESHOLD" ;;
             *) SEV="high" ;;
           esac
           set +e
           snyk code test \
             --severity-threshold="$SEV" \
             --sarif-file-output=snyk-reports/snyk-code.sarif \
-            --json-file-output=snyk-reports/snyk-code.json
-          EC=$?
+            2>&1 | tee snyk-reports/snyk-code.log
+          EC=${PIPESTATUS[0]}
           echo "exit_code=$EC" >> "$GITHUB_OUTPUT"
           exit $EC
 
@@ -131,6 +132,7 @@ jobs:
           esac
           set +e
           snyk container test realestate-crawler:snyk-scan --file=Dockerfile \
+            --policy-path=.snyk \
             --severity-threshold="$SEV" \
             --exclude-base-image-vulns \
             --sarif-file-output=snyk-reports/snyk-container.sarif \
