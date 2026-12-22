@@ -17,8 +17,15 @@
 - 具象手順: [docker_daemon_management.md](../../docs/runbooks/docker_daemon_management.md)
 
 ### 2.3. 共有インフラ保護原則 (Shared Infrastructure Protection)
-- 複数セッションや本番定期パイプラインで共有されるインフラリソース（ProxySQL VM `proxysql-instance-prod`、Cloud SQL、VPC等）を、エージェントの自律判断で直接停止コマンド（`gcloud compute instances stop` 等）を発行して停止することを全面禁止とする。
-- 停止が必要な場合は、必ず稼働中ジョブを検証する安全停止スクリプト（`src/crawler/scripts/ensure_resources_stopped.py`）を経由させること。
+- **直接停止の全面禁止（機械的フック遮断）**:
+  複数セッションや本番定期パイプラインで共有されるインフラリソース（ProxySQL VM `proxysql-instance-prod`、Cloud SQL、VPC等）を、エージェントやスクリプトが直接コマンド（`gcloud compute instances stop`、GCE REST API による直接停止 `POST .../stop`、Python ワンライナーによる停止等）を発行して停止することを全面禁止とする（`.agents/scripts/hook_guard.py` により機械的 Deny される）。
+- **停止検証スクリプト（`ensure_resources_stopped.py`）経由の義務付け**:
+  インフラ停止が必要な場合は、必ず安全停止スクリプト（`src/crawler/scripts/ensure_resources_stopped.py`）を経由させなければならない。
+- **他処理優先・停止スキップの3大必須条件（完全検証）**:
+  ProxySQL インスタンスの停止は、以下の3大条件が**すべて成立している場合のみ**実行を許可し、1つでも条件を満たさない（他処理が稼働中・通信中）場合は**即座に停止をスキップして稼働を安全に維持**しなければならない：
+  1. **Cloud Run ジョブ不在**: `realestate-crawler-pipeline`, `realestate-ml-pipeline`, `realestate-migrate` 等の稼働中ジョブが 0 件であること。
+  2. **直近10分間の受信トラフィック 1MB 未満**: Cloud Monitoring の受信トラフィックが 1,048,576 バイト（1MB）未満であること（外部アクティブ通信なし）。
+  3. **DB 外部アクティブ接続不在**: MySQL `SHOW PROCESSLIST` において、システム監視アカウント（`root`, `cloudsqladmin`, `event_scheduler`, `monitor` 等）以外の外部クライアント接続（`sumifu` 等）が存在しないこと。
 
 ### 2.4. 実行環境の一貫性とパス解決原則 (Host & Container Execution Consistency)
 - `.env` の設定（`EXECUTION_ENV=host` および `PYTHON_PATH`）に従い、ホスト上の Python 環境での直接実行および Docker コンテナ内実行の双方をサポートする（`AGENTS.md` 原則 1.1 準拠）。Docker コンテナ起動に無駄に固執してはならない。
@@ -27,5 +34,8 @@
 ### 2.5. クラウド実行環境における Turbo mode 有効前提とリトライ継続原則 (Turbo Mode Enabled & Retry Continuity)
 - リモート VM 環境では **Turbo mode は既に有効化されている**。
 - VM 起動直後等に `apt-get` / `pip` / DNS 解決（`Temporary failure resolving`、`5(REFUSED)` 等）が一時的に失敗しても、「Turbo mode が無効」と判断して処理を停止したり、ユーザーへ設定変更を依頼したりしてはならない。必ず 15〜30 秒待機してリトライし、疎通回復後にタスクを完遂すること。
-- また、ターミナルの `gcloud` CLI（`gcloud auth activate-service-account` 等）が pre-tool hook でブロックされた場合も処理を止めず、`GCP_SA_KEY_JSON` / `GOOGLE_APPLICATION_CREDENTIALS` 経由の Pure-Python GCE/IAP バックエンド（`run_all_crawlers.py --ensure-local-prod-infra --infra-backend=python`、`run_ttl_expired_recrawl.py --ensure-local-prod-infra`、`GceRestClient` / `PurePythonIapTunnelServer`）で続行すること。
+
+### 2.6. gcloud CLI 依存の全面禁止と Pure-Python 実行原則 (Strict Pure-Python GCP Operations)
+- エージェントおよびスクリプトは、ターミナルの `gcloud` CLI コマンド（`gcloud compute ...`、`gcloud auth ...` 等）に依存してはならず、その直接実行は機械的に全面禁止される（`.agents/scripts/hook_guard.py` による PreToolUse Deny）。
+- GCE インスタンス（ProxySQL 等）の状態確認・起動・停止、IAP トンネル開設、Cloud Monitoring メトリクス取得、Cloud Run ジョブ状態確認等は、すべて `GOOGLE_APPLICATION_CREDENTIALS=/tmp/gcp_sa.json` に基づく Pure-Python 実装（`package.utils.gcp_iap_tunnel.GceRestClient`、`package.utils.proxysql_safety`、`scripts/ops/check_proxysql_status.py` 等）を用いて実行しなければならない。
 
