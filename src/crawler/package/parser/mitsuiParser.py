@@ -1226,6 +1226,17 @@ class MitsuiKodateParser(MitsuiParser, KodateParserBase):
         tds = tr.select('td')
         return tds[1].get_text(strip=True) if len(tds) > 1 else ""
 
+    @staticmethod
+    def _is_non_residential_without_madori(item) -> bool:
+        if getattr(item, "madori", ""):
+            return False
+        prop_name = str(getattr(item, "propertyName", "") or "")
+        non_residential_kw = ("工場", "倉庫", "事務所", "店舗")
+        residential_kw = ("住宅", "戸建", "居宅", "住居", "マンション")
+        return any(k in prop_name for k in non_residential_kw) and not any(
+            k in prop_name for k in residential_kw
+        )
+
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         page_url = str(getattr(item, "pageUrl", "") or "").lower().split("?", 1)[0]
         if (
@@ -1237,6 +1248,10 @@ class MitsuiKodateParser(MitsuiParser, KodateParserBase):
         item = super()._parsePropertyDetailPage(item, response)
 
         item.madori = self.get_madori(response) or self._parseMadori(response)
+        if self._is_non_residential_without_madori(item):
+            raise SkipPropertyException(
+                f"Non-residential property without madori in MitsuiKodateParser: {item.propertyName} ({page_url})"
+            )
 
         item.tatemonoMensekiStr = self._parseTatemonoMensekiStr(response)
         item.tatemonoMenseki = self._parseTatemonoMenseki(response)
@@ -1554,31 +1569,27 @@ class MitsuiInvestmentParser(MitsuiParser, InvestmentParserBase):
             return 0
         return self._convert_annual_rent(str(rent_val))
 
-    @staticmethod
-    def _lookup_annual_rent_value(specs: dict):
-        rent_val = (
-            specs.get("想定年収")
-            or specs.get("年間想定賃料")
-            or specs.get("想定賃料(年間)")
-            or specs.get("想定賃料（年間）")
-            or specs.get("想定賃料")
-            or specs.get("想定年額")
-            or specs.get("現行賃料(年間)")
-            or specs.get("現行賃料（年間）")
-            or specs.get("現行賃料 (年間)")
-            or specs.get("現行賃料")
-            or ""
-        )
-        if rent_val:
-            return rent_val
+    _ANNUAL_RENT_EXACT_KEYS = (
+        "想定年収",
+        "年間想定賃料",
+        "想定賃料(年間)",
+        "想定賃料（年間）",
+        "想定賃料",
+        "想定年額",
+        "現行賃料(年間)",
+        "現行賃料（年間）",
+        "現行賃料 (年間)",
+        "現行賃料",
+    )
+
+    @classmethod
+    def _lookup_annual_rent_value(cls, specs: dict):
+        for key in cls._ANNUAL_RENT_EXACT_KEYS:
+            if specs.get(key):
+                return specs[key]
         for k, v in specs.items():
             ks = re.sub(r"\s+", "", str(k))
-            if (
-                ("想定" in ks and "賃料" in ks)
-                or ("想定" in ks and "年収" in ks)
-                or ("現行" in ks and "賃料" in ks)
-                or ("現行" in ks and "年収" in ks)
-            ):
+            if ("想定" in ks or "現行" in ks) and ("賃料" in ks or "年収" in ks):
                 return v
         return ""
 

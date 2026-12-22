@@ -33,6 +33,7 @@ _ROAD_SHARE_STRIP_RE = re.compile(
     r"(?:私道|道路|通路|ゴミ置場|ごみ置場|集会所|提供公園|協定)[^\s、。]{0,8}持分\s{0,5}\d{1,4}\s{0,5}/\s{0,5}\d{1,4}"
 )
 _SUBJECT_SHARE_RE = re.compile(r"持分\s{0,5}\d{1,4}\s{0,5}/\s{0,5}\d{1,4}")
+_MULTI_LOT_OR_SECTION_RE = re.compile(r"(?:全\s{0,3}\d{1,3}\s{0,3}区画|[A-ZＡ-Ｚ]\s{0,2}区画)")
 
 _WATER_UNCONNECTED_KW = ("上水道引込無", "水道引込無", "上水道なし", "水道なし", "井戸水", "前面道路本管無")
 _SEWER_UNCONNECTED_KW = ("浄化槽", "汲取", "汲み取り", "下水引込無", "公共下水未整備")
@@ -61,6 +62,11 @@ _SPECIAL_SHARE_KW = (
     "持分売買",
     "持分のみ",
     "底地のみ",
+    "底地権",
+    "底地",
+    "シェアハウス",
+    "ゲストハウス",
+    "分譲地",
     "借地権が設定されている土地",
     "借地権(賃借権)が設定されている土地",
     "借地権（賃借権）が設定されている土地",
@@ -211,6 +217,8 @@ def _estimate_retaining_wall_cost(norm_text: str, elevation_diff_m: float, gross
 
 def _detect_special_sale_share(norm_text: str) -> float:
     if any(k in norm_text for k in _SPECIAL_SHARE_KW):
+        return 1.0
+    if _MULTI_LOT_OR_SECTION_RE.search(norm_text):
         return 1.0
     stripped = _ROAD_SHARE_STRIP_RE.sub("", norm_text)
     return 1.0 if _SUBJECT_SHARE_RE.search(stripped) else 0.0
