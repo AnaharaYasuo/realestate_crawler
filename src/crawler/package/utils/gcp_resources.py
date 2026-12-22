@@ -861,8 +861,11 @@ def stop_proxysql_instance(
     dry_run: bool = False,
     compute_module: Any = compute_v1,
     get_token_callback: Callable[[], str | None] | None = None,
+    *,
+    safe: bool = True,
+    skip_traffic_check: bool = False,
 ) -> bool:
-    """Stop single ProxySQL Compute Engine instance."""
+    """Stop single ProxySQL Compute Engine instance with 3-condition safety gate (Issue #2372)."""
     project = (
         project_id
         or os.getenv("GCP_PROJECT")
@@ -876,14 +879,31 @@ def stop_proxysql_instance(
     )
 
     logger.info(
-        f"Stopping ProxySQL instance '{inst_name}' (project: {project}, zone: {inst_zone}, dry_run: {dry_run})"
+        f"Stopping ProxySQL instance '{inst_name}' (project: {project}, zone: {inst_zone}, dry_run: {dry_run}, safe: {safe})"
     )
     if dry_run or not bool(
-        os.getenv("IS_CLOUD") or os.getenv("K_SERVICE") or os.getenv("CLOUD_RUN_JOB")
+        os.getenv("IS_CLOUD") or os.getenv("K_SERVICE") or os.getenv("CLOUD_RUN_JOB") or os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
     ):
         logger.info(
             f"[Dry-run/Local] ProxySQL instance '{inst_name}' stopped (mocked)."
         )
+        return True
+
+    if safe and compute_module is compute_v1:
+        from package.utils.proxysql_safety import safe_check_and_stop_proxysql
+
+        res = safe_check_and_stop_proxysql(
+            project_id=project,
+            zone=inst_zone,
+            instance_name=inst_name,
+            skip_traffic_check=skip_traffic_check,
+            dry_run=dry_run,
+        )
+        if not res.stopped:
+            logger.info(
+                f"[Shared Infra Guard] ProxySQL stop skipped: {res.skipped_reason} ({res.details})"
+            )
+            return res.skipped_reason == "already_stopped"
         return True
 
     status, _ = get_instance_status(

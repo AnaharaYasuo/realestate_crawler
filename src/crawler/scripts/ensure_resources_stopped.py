@@ -864,79 +864,9 @@ def _get_instance_network_received_bytes(
         return None, str(e)
 
 
-# システム監視・内部デーモンアカウント (外部接続判定から除外)
-SYSTEM_DB_USERS: frozenset[str] = frozenset(
-    {"event_scheduler", "root", "cloudsqladmin", "monitor"}
+from package.utils.proxysql_safety import (
+    check_active_db_connections as _get_active_db_connections,
 )
-
-
-def _get_active_db_connections(
-    host: str | None = None,
-    port: int | None = None,
-    user: str | None = None,
-    password: str | None = None,
-    db: str | None = None,
-    max_idle_sec: int = 300,
-) -> tuple[int, str]:
-    """Inspect active external DB connections via SHOW PROCESSLIST (Issue #2372).
-
-    Returns:
-        tuple[int, str]: (count of active external connections, description/error message)
-    """
-    db_host = host or os.environ.get("DB_HOST", "127.0.0.1")
-    port_raw = port or os.environ.get("DB_PORT", "6033")
-    try:
-        db_port = int(port_raw)
-    except (ValueError, TypeError):
-        db_port = 6033
-    db_user = user or os.environ.get("DB_USER")
-    db_password = password or os.environ.get("DB_PASSWORD")
-    db_name = db or os.environ.get("DB_NAME")
-
-    if not db_user or not db_password or not db_name:
-        return 0, "DB credentials not fully configured; skipping DB connection check"
-
-    try:
-        import MySQLdb
-    except ImportError:
-        return 0, "MySQLdb not installed; skipping DB connection check"
-
-    try:
-        conn = MySQLdb.connect(
-            host=db_host,
-            port=db_port,
-            user=db_user,
-            passwd=db_password,
-            db=db_name,
-            connect_timeout=3,
-        )
-        cur = conn.cursor()
-        cur.execute("SHOW PROCESSLIST")
-        rows = cur.fetchall()
-        cur.close()
-        conn.close()
-
-        external_conns: list[str] = []
-        for row in rows:
-            u = str(row[1] if len(row) > 1 else "").strip().lower()
-            cmd = str(row[4] if len(row) > 4 else "").strip()
-            elapsed_time = int(row[5]) if len(row) > 5 and row[5] is not None else 0
-            if u in SYSTEM_DB_USERS:
-                continue
-            if cmd == "Binlog Dump":
-                continue
-            if cmd == "Sleep" and elapsed_time > max_idle_sec:
-                continue
-            external_conns.append(f"user '{u}' (cmd: {cmd}, time: {elapsed_time}s)")
-
-        count = len(external_conns)
-        desc = ", ".join(external_conns[:5])
-        if count > 5:
-            desc += f" (and {count - 5} more)"
-        return count, desc
-    except Exception as e:  # noqa: BLE001
-        logger.warning("Failed to query DB SHOW PROCESSLIST: %s", e)
-        return 0, f"DB connection check skipped due to error: {e}"
 
 
 def check_and_stop_proxysql_instance(
