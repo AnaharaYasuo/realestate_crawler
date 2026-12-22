@@ -244,13 +244,34 @@ class SmtrcParser(ParserBase):
             logger.info("Playwright stealth fetch success: %s bytes for smtrc URL: %s", len(content_bytes), url)
             return content_bytes
 
+    @staticmethod
+    def _sync_smtrc_curl_cffi_get(url: str) -> tuple[int, bytes]:
+        from curl_cffi import requests as curl_requests
+
+        resp = curl_requests.get(url, impersonate="chrome124", timeout=15)
+        return int(resp.status_code), resp.content
+
+    async def _smtrc_fetch_with_curl_cffi(self, url: str) -> bytes:
+        try:
+            status, body = await asyncio.to_thread(self._sync_smtrc_curl_cffi_get, url)
+            if status == 200 and len(body) >= 1000:
+                logger.info("smtrc curl_cffi fetch success: %s bytes for %s", len(body), url)
+                return body
+            logger.warning("smtrc curl_cffi returned HTTP %s (%s bytes) for %s", status, len(body), url)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("smtrc curl_cffi fetch failed for %s: %s", url, exc)
+        return b""
+
     async def _getContent(self, session, url):
-        """HTTPリクエストでWAF 403や微小レスポンス（<1000 bytes）が発生した場合、Playwrightステルス取得にフォールバック"""
+        """HTTPリクエストでWAF 403や微小レスポンス（<1000 bytes）が発生した場合、curl_cffi → Playwrightステルス取得にフォールバック"""
         try:
             content = await super()._getContent(session, url)
             if len(content) >= 1000:
                 return content
-            logger.warning("smtrc small content (%s bytes) detected for %s, falling back to Playwright stealth...", len(content), url)
+            logger.warning("smtrc small content (%s bytes) detected for %s, trying curl_cffi...", len(content), url)
+            cffi_content = await self._smtrc_fetch_with_curl_cffi(url)
+            if len(cffi_content) >= 1000:
+                return cffi_content
             pw_content = await self._smtrc_fetch_with_playwright(url)
             if len(pw_content) >= 1000:
                 return pw_content
@@ -267,7 +288,10 @@ class SmtrcParser(ParserBase):
                 for kw in ["403", "forbidden", "timeout", "server down", "timed out", "clienterror"]
             ) or isinstance(e, (asyncio.TimeoutError, ServerDownException, LoadPropertyPageException))
             if is_waf_or_timeout:
-                logger.warning("smtrc connection/WAF error (%s) detected for %s, falling back to Playwright stealth...", e, url)
+                logger.warning("smtrc connection/WAF error (%s) detected for %s, trying curl_cffi...", e, url)
+                cffi_content = await self._smtrc_fetch_with_curl_cffi(url)
+                if len(cffi_content) >= 1000:
+                    return cffi_content
                 fb_content = await self._smtrc_fetch_with_playwright(url)
                 if len(fb_content) < 1000:
                     await asyncio.sleep(2.0)

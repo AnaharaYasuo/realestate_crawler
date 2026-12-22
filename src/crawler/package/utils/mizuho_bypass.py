@@ -250,6 +250,7 @@ async def get_mizuho_links(url: str, limit: Optional[int] = None) -> list:
 
 async def _get_mizuho_links_once(url: str, limit: int | None = None) -> list:
     links = []
+    waf_blocked = False
     browser = None
     context = None
     try:
@@ -362,6 +363,11 @@ async def _get_mizuho_links_once(url: str, limit: int | None = None) -> list:
                     await page.evaluate("window.scrollTo(0, 600)")
                     await page.wait_for_timeout(800)
                     links = await _extract_links_from_page(page, response)
+                if not links:
+                    final_title = await page.title()
+                    final_status = response.status if response else None
+                    if final_status == 403 or "403" in (final_title or ""):
+                        waf_blocked = True
             finally:
                 if context:
                     try:
@@ -393,6 +399,13 @@ async def _get_mizuho_links_once(url: str, limit: int | None = None) -> list:
             links = await get_mizuho_links_from_sitemap(url, limit=fallback_limit)
         except Exception as exc:  # noqa: BLE001
             logger.warning("MizuhoBypass: Sitemap fallback failed: %s", exc)
+
+    if not links and waf_blocked:
+        from package.parser.baseParser import ServerBusyException
+
+        raise ServerBusyException(
+            f"MizuhoBypass: Akamai WAF 403 blocked sitemap and Playwright list for {url}"
+        )
 
     return links
 

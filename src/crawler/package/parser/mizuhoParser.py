@@ -232,6 +232,8 @@ class MizuhoParser(ParserBase):
                 logging.info(f"Mizuho: Successfully obtained {len(urls)} links via Playwright bypass.")
                 return urls
             logging.warning("Mizuho: Playwright bypass returned 0 links.")
+        except ServerBusyException:
+            raise
         except Exception:
             logging.exception("Mizuho: Playwright bypass failed.")
         return []
