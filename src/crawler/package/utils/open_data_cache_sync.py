@@ -52,7 +52,11 @@ def ensure_local_cache_from_storage(
     try:
         local_path.parent.mkdir(parents=True, exist_ok=True)
         getter = storage_getter or get_storage_manager
-        getter().download_file(remote_key, str(local_path))
+        storage_mgr = getter()
+        try:
+            storage_mgr.download_file(remote_key, str(local_path), ignore_not_found=True)
+        except TypeError:
+            storage_mgr.download_file(remote_key, str(local_path))
         if local_path.exists() and local_path.stat().st_size > 0:
             logger.info("Downloaded open-data cache from storage: %s -> %s", remote_key, local_path)
             return True
