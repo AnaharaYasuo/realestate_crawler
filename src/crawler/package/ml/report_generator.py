@@ -16,6 +16,7 @@ import os
 import random
 import re
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from datetime import UTC, datetime
@@ -98,8 +99,85 @@ _ROAD_MISSING_PLACEHOLDERS: frozenset[str] = frozenset(
 )
 
 
+MIN_RECOMMEND_ROAD_WIDTH_M: float = 3.0
+
+_ROAD_NON_WIDTH_METERS_RE = re.compile(
+    r"(?:間口|接面|接道長|接道幅|セットバック|後退|私道負担|幅員減少|高さ|高低差|段差|奥行|奥行き|面積)"
+    r"[\s:：約\(（]{0,8}\d{1,5}(?:\.\d{1,3})?\s*m(?:[2²3³m])?"
+)
+_ROAD_CONTEXT_WIDTH_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?:前面道路(?:幅員)?|道路幅員|幅員|接道幅員)[\s:：約]{0,8}(\d{1,2}(?:\.\d{1,3})?)\s*m(?![2²3³m])"),
+    re.compile(
+        r"[東西南北]{1,2}側?[\s:：約]{0,6}(\d{1,2}(?:\.\d{1,3})?)\s*m(?![2²3³m])\s*の?(?:[公私]道|位置指定道路|開発道路|道路)"
+    ),
+    re.compile(r"(?<![a-zA-Z0-9])(\d{1,2}(?:\.\d{1,3})?)\s*m(?![2²3³m])\s*(?:の)?(?:公道|私道|前面道路)"),
+)
+_ROAD_GENERIC_METER_RE = re.compile(r"(?<![a-zA-Z0-9.])(\d{1,2}(?:\.\d{1,3})?)\s*m(?![2²3³m])")
+
+
+def _parse_valid_road_width_m(raw: Any) -> float | None:
+    """単一の値から有効な道路幅員 (0 < width <= 50.0m) をパースする。"""
+    if _is_mock_value(raw) or raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if 0.0 < val <= 50.0 else None
+
+
+def _extract_widths_by_patterns(text: str, patterns: tuple[re.Pattern[str], ...]) -> list[float]:
+    widths: list[float] = []
+    for pat in patterns:
+        for m in pat.finditer(text):
+            val = _parse_valid_road_width_m(m.group(1))
+            if val is not None:
+                widths.append(val)
+    return widths
+
+
+def extract_road_widths_from_text(text: str | None, *, require_road_context: bool = False) -> list[float]:
+    """テキストから有効な前面道路幅員(m)のリストを抽出する (Issue #2386)。
+
+    - 全角数字・単位を NFKC 正規化して抽出する。
+    - 間口・接面・セットバック・高さ等の非道路幅員メータ表記は事前に除去する。
+    - `require_road_context=True` の場合（Web本文など自由記述）は道路コンテキストを伴う表記のみ抽出する。
+    """
+    if not text or not isinstance(text, str):
+        return []
+    cleaned = _ROAD_NON_WIDTH_METERS_RE.sub(" ", unicodedata.normalize("NFKC", text))
+    patterns = _ROAD_CONTEXT_WIDTH_PATTERNS if require_road_context else (_ROAD_GENERIC_METER_RE,)
+    return _extract_widths_by_patterns(cleaned, patterns)
+
+
+def _extract_prop_road_widths(prop: Any) -> list[float]:
+    widths: list[float] = []
+    for fname in ("roadWidth", "douroHaba"):
+        val = _parse_valid_road_width_m(getattr(prop, fname, None))
+        if val is not None:
+            widths.append(val)
+    for fname in ("roadWidthStr", "douroHabaStr", "setsudou", "douro", "roadStructure"):
+        raw = getattr(prop, fname, None)
+        if not _is_mock_value(raw) and isinstance(raw, str) and raw.strip():
+            widths.extend(extract_road_widths_from_text(raw, require_road_context=False))
+    return widths
+
+
+def extract_effective_road_width_m(prop: Any, eval_rec: Any = None) -> float | None:
+    """物件属性および評価レコードから有効な最大前面道路幅員(m)を返す (Issue #2386)。
+
+    角地・二方道路等で複数幅員がある場合は最大幅員を採用する。
+    """
+    widths = _extract_prop_road_widths(prop) if prop is not None else []
+    if not widths and eval_rec is not None:
+        est = _parse_valid_road_width_m(getattr(eval_rec, "road_width_est", None))
+        if est is not None:
+            widths.append(est)
+    return max(widths) if widths else None
+
+
 def detect_unsuitable_text_reason(text: str | None) -> str | None:
-    """Web本文等から借地・再建築不可・擁壁の明記を検出し、該当理由を返す (Issue #1941, #2279)。"""
+    """Web本文等から借地・再建築不可・擁壁・狭小道路(3m未満)の明記を検出し、該当理由を返す (Issue #1941, #2279, #2386)。"""
     if not text or not isinstance(text, str):
         return None
     reasons: list[str] = []
@@ -111,6 +189,9 @@ def detect_unsuitable_text_reason(text: str | None) -> str | None:
     cleaned_wall = _SITE_RETAINING_WALL_NEGATION_RE.sub("", text)
     if _SITE_RETAINING_WALL_RE.search(cleaned_wall):
         reasons.append("擁壁")
+    road_widths = extract_road_widths_from_text(text, require_road_context=True)
+    if road_widths and max(road_widths) < MIN_RECOMMEND_ROAD_WIDTH_M:
+        reasons.append(f"前面道路幅員3m未満({max(road_widths):.2f}m)")
     if not reasons:
         return None
     return "Web本文に" + "・".join(reasons) + "の記載あり"
@@ -153,6 +234,19 @@ def _detect_missing_road_reason(prop: Any, property_type: str | None = None) -> 
     if not concrete_strs and not rw_concrete:
         return None
     return "接道記載なし（再建築不可リスク高）"
+
+
+def _detect_narrow_road_reason(
+    prop: Any, eval_rec: Any = None, property_type: str | None = None
+) -> str | None:
+    """区分マンション以外の物件で前面道路幅員が3m未満の場合に除外理由を返す (Issue #2386)。"""
+    ptype_norm = (property_type or "").lower().replace("_", "")
+    if "mansion" in ptype_norm and "invest" not in ptype_norm:
+        return None
+    width_m = extract_effective_road_width_m(prop, eval_rec=eval_rec)
+    if width_m is not None and 0.0 < width_m < MIN_RECOMMEND_ROAD_WIDTH_M:
+        return f"前面道路幅員が3m未満（{width_m:.2f}m）"
+    return None
 
 
 def _detect_prop_retaining_wall_reason(prop: Any, eval_rec: Any = None) -> str | None:
@@ -222,9 +316,10 @@ def _apply_pickup_exclusion_guard(
     text_reason = detect_unsuitable_text_reason(site_text)
     kansai_reason = _detect_kansai_address_reason(address)
     road_reason = _detect_missing_road_reason(prop, property_type=property_type)
+    narrow_road_reason = _detect_narrow_road_reason(prop, eval_rec=eval_rec, property_type=property_type)
     wall_reason = _detect_prop_retaining_wall_reason(prop, eval_rec=eval_rec)
 
-    extra_reasons = [r for r in (text_reason, kansai_reason, road_reason, wall_reason) if r]
+    extra_reasons = [r for r in (text_reason, kansai_reason, road_reason, narrow_road_reason, wall_reason) if r]
     if ai_excluded or extra_reasons:
         report_data["exclude_from_pickup"] = True
         merged_reasons: list[str] = []
@@ -320,6 +415,7 @@ def _ensure_eval_dcf_populated(eval_rec: Any, prop: Any = None) -> None:
         pass
     try:
         from decimal import Decimal
+
         from package.ml.dcf_valuation import evaluate_dcf_and_yields
 
         ptype = str(getattr(eval_rec, "property_type", "") or "mansion")
@@ -329,7 +425,7 @@ def _ensure_eval_dcf_populated(eval_rec: Any, prop: Any = None) -> None:
             eval_rec.expected_gross_yield = Decimal(f"{res.expected_gross_yield:.2f}")
             eval_rec.expected_net_yield = Decimal(f"{res.expected_net_yield:.2f}")
             eval_rec.estimated_annual_rent = int(res.estimated_annual_rent)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.debug("On-demand DCF backfill skipped: %s", e)
 
 
@@ -351,6 +447,14 @@ def _format_dcf_context_line(eval_rec: Any, prop: Any = None) -> str:
         return ""
 
 
+def _first_non_empty_prop_attr(prop: Any, names: tuple[str, ...], default: str = "-") -> Any:
+    for name in names:
+        val = getattr(prop, name, None)
+        if val:
+            return val
+    return default
+
+
 def _build_rag_prompt(
     eval_rec, prop, ptype_jp: str, asking_price_man: int,
     address: str, access: str, matched_kb: list, far_slack: float | None, matched_laws: list | None = None,
@@ -360,19 +464,13 @@ def _build_rag_prompt(
 ) -> str:
     sekisan_price = float(eval_rec.estimated_sekisan_price or 0.0)
     dcf_line = _format_dcf_context_line(eval_rec, prop=prop)
-    tochi_m2 = getattr(prop, "tochiMenseki", None) or "-"
-    tate_m2 = getattr(prop, "tatemonoMenseki", None) or getattr(prop, "senyuMenseki", None) or "-"
-    chikunen = getattr(prop, "chikunengetsuStr", None) or getattr(prop, "chikunenki", None) or getattr(prop, "chikunenStr", None) or "-"
-    kouzou = getattr(prop, "kouzou", None) or "-"
-    setsudou = (
-        getattr(prop, "setsudou", None)
-        or getattr(prop, "roadStructure", None)
-        or getattr(prop, "roadDirection", None)
-        or getattr(prop, "roadWidthStr", None)
-        or "-"
-    )
-    cf_val = getattr(eval_rec, "cash_flow", None) or "-"
-    dscr_val = getattr(eval_rec, "dscr", None) or "-"
+    tochi_m2 = _first_non_empty_prop_attr(prop, ("tochiMenseki",))
+    tate_m2 = _first_non_empty_prop_attr(prop, ("tatemonoMenseki", "senyuMenseki"))
+    chikunen = _first_non_empty_prop_attr(prop, ("chikunengetsuStr", "chikunenki", "chikunenStr"))
+    kouzou = _first_non_empty_prop_attr(prop, ("kouzou",))
+    setsudou = _first_non_empty_prop_attr(prop, ("setsudou", "roadStructure", "roadDirection", "roadWidthStr"))
+    cf_val = _first_non_empty_prop_attr(eval_rec, ("cash_flow",))
+    dscr_val = _first_non_empty_prop_attr(eval_rec, ("dscr",))
     kb_context = "\n".join([f"・【{item.get('title')}】\n{item.get('essence')}" for item in matched_kb])
     legal_context = ""
     if matched_laws:
@@ -425,7 +523,7 @@ def _build_rag_prompt(
 
 【出力要件】
 ※公的基準地価、国交省ハザード情報、自治体マクロ、駅乗降客数、マンションレビュー過去取引事例（ある場合）の基礎データを必ず各評価項目に織り込んでください。
-※【重要：割安物件ピックアップ除外ルール (Issue #1941, #2064, #2279)】
+※【重要：割安物件ピックアップ除外ルール (Issue #1941, #2064, #2279, #2386)】
 以下のいずれかに該当する場合（物件概要またはWeb本文に記載がある場合を含む）は、割安に見えてもピックアップ対象外として判定してください：
   1. 借地権物件（旧法借地権・新法借地権・定期借地権・賃借権・地上権・底地等）
   2. 再建築不可物件（建築不可・建替不可・無道路地・未接道・43条但し書き等）
@@ -434,6 +532,7 @@ def _build_rag_prompt(
   5. 関西エリアの物件（大阪府・京都府・兵庫県・奈良県・滋賀県・和歌山県）
   6. 接道記載がない物件（区分マンションを除く。接道状況・前面道路が未記載、または「-」「不明」「なし」等の場合は再建築不可の可能性が高いため除外）
   7. 擁壁がある物件（擁壁・よう壁・間知ブロック・間知石・玉石積・大谷石擁壁・二段擁壁・空積み・がけ条例対象等）
+  8. 前面道路幅員が3m未満の狭小道路物件（区分マンションを除く。前面道路の最大幅員が3.0m未満の場合はセットバック・再建築制約・車両進入不可リスクが高いため除外）
 上記に1つでも該当する場合は、必ず `"exclude_from_pickup": true`、`"exclude_reason"` に具体的理由を記載し、`"investment_rating": "B"`、`"capital_gain_score"` は 20 以下としてください。
 必ず以下のJSONフォーマットのみを返してください。Markdownのコードブロック(```json)は含めないでください。
 {{

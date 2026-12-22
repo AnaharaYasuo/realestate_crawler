@@ -35,7 +35,11 @@ from package.utils.property_type_detector import PropertyTypeDetector
 from package.utils.url_matcher import UrlMatcher
 from decimal import Decimal
 from package.ml.inference.ensemble import compute_risk_adjusted_bargain_score
-from package.ml.report_generator import generate_professional_and_danchou_report
+from package.ml.report_generator import (
+    MIN_RECOMMEND_ROAD_WIDTH_M,
+    extract_effective_road_width_m,
+    generate_professional_and_danchou_report,
+)
 from package.ml.features.reference_data import query_station_volume, ensure_station_cache, _init_global_caches
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s: %(message)s')
@@ -1075,6 +1079,23 @@ def is_missing_road_frontage(prop, property_type: str | None = None) -> bool:
     return saw_concrete_value
 
 
+def is_narrow_road_property(prop, eval_rec=None, property_type: str | None = None) -> bool:
+    """
+    前面道路幅員が MIN_RECOMMEND_ROAD_WIDTH_M (3.0m) 未満の狭小道路物件かを判定する (Issue #2386)。
+    - 区分マンション（mansion）は敷地全体の接道構造が異なるため除外対象外（False）。
+    - 物件属性（roadWidth / douroHaba / roadWidthStr / douroHabaStr / setsudou / douro / roadStructure）
+      および eval_rec.road_width_est から有効な最大前面道路幅員を抽出し、
+      0 < width < 3.0 の場合は True（Stage 1 一次フィルタで即座に除外）。
+    - 幅員が未取得・0・MagicMock のみの場合は False（接道未記載は is_missing_road_frontage が担当）。
+    """
+    if _get_property_category(property_type) == "mansion":
+        return False
+    width_m = extract_effective_road_width_m(prop, eval_rec=eval_rec)
+    if width_m is None:
+        return False
+    return 0.0 < width_m < MIN_RECOMMEND_ROAD_WIDTH_M
+
+
 def is_retaining_wall_property(prop, eval_rec=None) -> bool:
     """
     擁壁がある物件（擁壁・よう壁・間知ブロック・間知石・玉石積・大谷石擁壁・二段擁壁・がけ条例等）を判定する (Issue #2279)。
@@ -1233,6 +1254,13 @@ def _evaluate_candidate(eval_rec, prop) -> tuple:
     # 接道未記載物件は再建築不可リスクが高いためピックアップ対象外 (マンション除く, Issue #2279)
     if is_missing_road_frontage(prop, property_type=getattr(eval_rec, "property_type", None)):
         logger.info(f"Skipping alert (missing road frontage): {getattr(prop, 'pageUrl', '')}")
+        return False, "", 0.0
+
+    # 前面道路幅員3m未満の狭小道路物件はピックアップ対象外 (マンション除く, Issue #2386)
+    if is_narrow_road_property(prop, eval_rec=eval_rec, property_type=getattr(eval_rec, "property_type", None)):
+        logger.info(
+            f"Skipping alert (narrow road width < {MIN_RECOMMEND_ROAD_WIDTH_M}m): {getattr(prop, 'pageUrl', '')}"
+        )
         return False, "", 0.0
 
     # 擁壁がある物件はピックアップ対象外 (Issue #2279)
@@ -1741,6 +1769,7 @@ def _fetch_recommendation_candidates(limit: int = 8000):
             | Q(is_urbanization_control_area=True)
             | Q(monthly_land_rent__gt=0)
             | Q(retaining_wall_risk__in=["rc_legal", "stone_masonry", "two_tier_illegal"])
+            | (~Q(property_type="mansion") & Q(road_width_est__gt=0, road_width_est__lt=MIN_RECOMMEND_ROAD_WIDTH_M))
         )
 
     all_types = [
