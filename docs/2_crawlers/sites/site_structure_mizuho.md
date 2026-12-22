@@ -49,3 +49,6 @@
 ## 2026-12-22 Auto-Heal 仕様更新 (#2295, #2296, #2297, #2298)
 - `www.mizuho-re.co.jp` は AkamaiGHost (Akamai Bot Manager) の TLS/JA3 フィンガープリント検査により、標準 `aiohttp` や headless Chromium (`Playwright`) からのアクセスに対して `sitemap_detail_*.xml` および一覧・詳細ページで HTTP 403 を返却する。
 - そのため、`mizuho_bypass.py` の `_fetch_sitemap_text()` および詳細ページフォールバック `get_mizuho_page_html()` において、`curl_cffi` (`impersonate="chrome124"`) によるブラウザ TLS 偽装取得を最優先で実行し、失敗時のみ従来の `aiohttp` / Playwright へフォールバックする。
+
+## 2026-12-23 Auto-Heal 仕様更新 (#2295, #2296, #2297, #2298)
+- Cloud Run 等のデータセンター IP 環境において Akamai WAF が `curl_cffi` サイトマップ・`aiohttp` サイトマップ・Playwright 一覧ページのすべてに対して HTTP 403 / `<title>403</title>` を返却した場合、`mizuho_bypass.py` (`get_mizuho_links`) および `MizuhoParser._execute_playwright_bypass_links()` は 0 件のまま握りつぶさず `ServerBusyException` を送出し、パイプライン側で正常な WAF 一時ブロック（graceful skip）として終了させる。
