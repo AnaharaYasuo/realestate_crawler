@@ -254,8 +254,10 @@ async def test_get_mizuho_links_403_and_close_exceptions():
             mock_page.goto = AsyncMock(return_value=mock_response)
             mock_page.title = AsyncMock(return_value="403 Forbidden")
 
-            links = await get_mizuho_links("https://www.mizuho-re.co.jp/buyers/search/area/type_Mansion/pref_13/list/")
-            assert links == []
+            from package.parser.baseParser import ServerBusyException
+
+            with pytest.raises(ServerBusyException, match="Akamai WAF 403"):
+                await get_mizuho_links("https://www.mizuho-re.co.jp/buyers/search/area/type_Mansion/pref_13/list/")
             mock_context.close.assert_awaited_once()
             mock_browser.close.assert_awaited_once()
 
