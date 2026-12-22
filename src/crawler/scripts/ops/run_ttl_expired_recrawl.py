@@ -221,7 +221,24 @@ def compute_next_jst_deadline(
 
 
 def _run_safe_proxysql_stop_check(skip_traffic_check: bool = False) -> None:
-    """Delegate idle ProxySQL stop check to ensure_resources_stopped.py (Shared Infra Protection)."""
+    """Delegate idle ProxySQL stop check to proxysql_safety (Shared Infra Protection, Issue #2372)."""
+    try:
+        from package.utils.proxysql_safety import safe_check_and_stop_proxysql
+
+        res = safe_check_and_stop_proxysql(skip_traffic_check=skip_traffic_check)
+        logger.info(
+            "[LocalProdInfra] safe_check_and_stop_proxysql: stopped=%s, reason=%s (%s)",
+            res.stopped,
+            res.skipped_reason,
+            res.details,
+        )
+        return
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Inline safe_check_and_stop_proxysql failed (%s); falling back to ensure_resources_stopped.py",
+            exc,
+        )
+
     safety_script = _CUR_FILE.parents[1] / "ensure_resources_stopped.py"
     if not safety_script.exists():
         return

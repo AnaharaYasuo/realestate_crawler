@@ -864,6 +864,11 @@ def _get_instance_network_received_bytes(
         return None, str(e)
 
 
+from package.utils.proxysql_safety import (
+    check_active_db_connections as _get_active_db_connections,
+)
+
+
 def check_and_stop_proxysql_instance(
     project_id: str,
     zone: str,
@@ -1111,6 +1116,25 @@ def check_and_stop_proxysql_instance(
                 leaked_size=1,
                 skipped_reason="active_traffic",
             )
+
+    # 3.1 Check active external DB connections before stopping (Issue #2372)
+    active_db_conns, db_desc = _get_active_db_connections()
+    if active_db_conns > 0:
+        info_msg = (
+            f":information_source: *【Safety-Net】アクティブな外部DB接続を検知したためProxySQLの起動を継続しました*\n"
+            f"・プロジェクト: `{project_id}`\n"
+            f"・ProxySQL: `{instance_name}` (RUNNING)\n"
+            f"・外部アクティブ接続: {active_db_conns}件 ({db_desc})"
+        )
+        logger.info(info_msg)
+        send_slack_info(info_msg)
+        return ResourceInspectionResult(
+            was_leaked=False,
+            forced_stop=False,
+            leaked_size=1,
+            skipped_reason="active_db_connections",
+            details=db_desc,
+        )
 
     # 4. No active jobs and traffic below threshold (or local prod teardown requested stop)
     if skip_traffic_check:

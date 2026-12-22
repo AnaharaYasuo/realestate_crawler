@@ -13,6 +13,7 @@ def mock_deps():
     with patch("scripts.ensure_resources_stopped._get_instance_info") as m_info, \
          patch("scripts.ensure_resources_stopped._get_active_cloud_run_executions") as m_active, \
          patch("scripts.ensure_resources_stopped._get_instance_network_received_bytes") as m_traffic, \
+         patch("scripts.ensure_resources_stopped._get_active_db_connections", return_value=(0, "")) as m_conn, \
          patch("scripts.ensure_resources_stopped._stop_instance") as m_stop, \
          patch("scripts.ensure_resources_stopped.send_slack_alert") as m_slack, \
          patch("scripts.ensure_resources_stopped.send_slack_info") as m_info_slack:
@@ -20,6 +21,7 @@ def mock_deps():
             "info": m_info,
             "active": m_active,
             "traffic": m_traffic,
+            "conn": m_conn,
             "stop": m_stop,
             "slack": m_slack,
             "info_slack": m_info_slack,
@@ -174,3 +176,24 @@ def test_cli_max_uptime_sec_forwarded():
 
     assert rc == 0
     assert m_check.call_args.kwargs["max_uptime_sec"] == 54000.0
+
+
+def test_active_db_connections_skips_stop(mock_deps):
+    """Cloud Run Job が 0件でトラフィックが低くても、外部DBアクティブ接続が存在すれば停止をスキップする (Issue #2372)"""
+    mock_deps["info"].return_value = ("RUNNING", "", 1800.0)
+    mock_deps["active"].return_value = ([], "")
+    mock_deps["traffic"].return_value = (50 * 1024, "")  # 50 KB (低トラフィック)
+    mock_deps["conn"].return_value = (2, "user 'sumifu' (2 active connections)")  # 外部接続あり
+
+    result = check_and_stop_proxysql_instance(
+        project_id="sumifu",
+        zone="asia-northeast1-a",
+        instance_name="proxysql-instance-prod",
+    )
+
+    assert result.was_leaked is False
+    assert result.forced_stop is False
+    assert result.skipped_reason == "active_db_connections"
+    mock_deps["stop"].assert_not_called()
+    mock_deps["info_slack"].assert_called_once()
+    assert "外部DB接続" in mock_deps["info_slack"].call_args[0][0]
