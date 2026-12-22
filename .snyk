@@ -1,8 +1,55 @@
+# Snyk (https://snyk.io) policy file, patches or ignores known vulnerabilities.
+# All ignores MUST include an upstream-unfixed justification and a 30-day review expiry.
 version: v1.25.0
-exclude:
-  - Temp
-  - logs
-  - .agent
-  - .agents
-  - .codegraph
-  - .gemini
+ignore:
+  SNYK-PYTHON-CURLCFFI-23775794:
+    - '*':
+        reason: >-
+          Upstream fix waiting (curl-cffi 0.17.1 is latest on PyPI, fixedIn=[]).
+          CVE-2026-144579 affects allow_redirects='safe' internal IP checks; this repo
+          does not use allow_redirects='safe' and only fetches fixed real-estate portal domains.
+        expires: 2027-01-21T00:00:00.000Z
+        created: 2026-12-22T06:50:00.000Z
+  SNYK-DEBIAN12-KRB5-22384442:
+    - '*':
+        reason: >-
+          Upstream fix waiting on Debian 12 bookworm (krb5 1.20.1-2+deb12u5, fixedIn=[]).
+          Container does not use Kerberos authentication.
+        expires: 2027-01-21T00:00:00.000Z
+        created: 2026-12-22T06:50:00.000Z
+  SNYK-DEBIAN12-KRB5-22384444:
+    - '*':
+        reason: >-
+          Upstream fix waiting on Debian 12 bookworm (krb5 1.20.1-2+deb12u5, fixedIn=[]).
+          Container does not use Kerberos authentication.
+        expires: 2027-01-21T00:00:00.000Z
+        created: 2026-12-22T06:50:00.000Z
+  SNYK-DEBIAN12-KRB5-22384455:
+    - '*':
+        reason: >-
+          Upstream fix waiting on Debian 12 bookworm (krb5 1.20.1-2+deb12u5, fixedIn=[]).
+          Container does not use Kerberos authentication.
+        expires: 2027-01-21T00:00:00.000Z
+        created: 2026-12-22T06:50:00.000Z
+  SNYK-DEBIAN12-KRB5-22384457:
+    - '*':
+        reason: >-
+          Upstream fix waiting on Debian 12 bookworm (krb5 1.20.1-2+deb12u5, fixedIn=[]).
+          Container does not use Kerberos authentication.
+        expires: 2027-01-21T00:00:00.000Z
+        created: 2026-12-22T06:50:00.000Z
+  SNYK-DEBIAN12-KRB5-22398886:
+    - '*':
+        reason: >-
+          Upstream fix waiting on Debian 12 bookworm (krb5 1.20.1-2+deb12u5, fixedIn=[]).
+          Container does not use Kerberos authentication.
+        expires: 2027-01-21T00:00:00.000Z
+        created: 2026-12-22T06:50:00.000Z
+  SNYK-DEBIAN12-KRB5-22398926:
+    - '*':
+        reason: >-
+          Upstream fix waiting on Debian 12 bookworm (krb5 1.20.1-2+deb12u5, fixedIn=[]).
+          Container does not use Kerberos authentication.
+        expires: 2027-01-21T00:00:00.000Z
+        created: 2026-12-22T06:50:00.000Z
+patch: {}
