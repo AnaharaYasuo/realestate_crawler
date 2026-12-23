@@ -9,14 +9,17 @@ from package.utils.url_router import UrlRouter
 
 
 def test_athome_pw_concurrency_env_parsing(monkeypatch):
+    monkeypatch.delenv("ATHOME_PLAYWRIGHT_CONCURRENCY", raising=False)
     monkeypatch.setenv("LOCAL_DETAIL_CONCURRENCY", "2")
-    assert AthomeMansionParser._athome_get_pw_concurrency() == 2
-
-    monkeypatch.setenv("LOCAL_DETAIL_CONCURRENCY", "invalid")
     assert AthomeMansionParser._athome_get_pw_concurrency() == 1
 
-    monkeypatch.delenv("LOCAL_DETAIL_CONCURRENCY", raising=False)
-    monkeypatch.setenv("DETAIL_CONCURRENCY", "0")
+    monkeypatch.setenv("ATHOME_PLAYWRIGHT_CONCURRENCY", "2")
+    assert AthomeMansionParser._athome_get_pw_concurrency() == 2
+
+    monkeypatch.setenv("ATHOME_PLAYWRIGHT_CONCURRENCY", "invalid")
+    assert AthomeMansionParser._athome_get_pw_concurrency() == 1
+
+    monkeypatch.setenv("ATHOME_PLAYWRIGHT_CONCURRENCY", "0")
     assert AthomeMansionParser._athome_get_pw_concurrency() == 1
 
 
