@@ -101,3 +101,7 @@
 - **データ構造:** `dl > dt, dd` のリスト形式が主だが、一部の物件では異なるレイアウトの可能性があるため、`m-status-table__wrapper` を基準に探索することを推奨。
 - **価格レンジ表記 (Issue #1963):** 分譲土地（`/kounyu/bunjou/` 等）では `6,380万円~1億1,500万円` のように半角チルダ `~` を用いた価格レンジ表記が出現する。共通コンバータ `converter.parse_price()` にて `~` / `～` / `〜` で先頭（下限価格）を切り出してから数値化する。
 - **外部ドメイン特設サイトの除外 (Issue #2206):** 一覧ページから外部デベロッパー特設サイト（`geo.8984.jp` や `list.co.jp` 等、`livable.co.jp` 以外のホスト）へのリンクが混入する場合がある。`TokyuParser.getPropertyListDestUrl()` にて `livable.co.jp`（およびサブドメイン）以外の URL は `None` を返却してクロール対象から除外する。
+
+
+## 例外ハンドリング・サーキットブレーカー保護規約 (#2394)
+- `TokyuKodateParser._reject_non_property_url` で `/kounyu/bunjou/` 等の非戸建てURLが混入した場合は、`SkipPropertyException` ではなく `IncompatiblePropertyTypeException` を送出する。これにより `DetailFetchCircuitBreaker` が誤作動して後続の正常な戸建て物件取得を中断することを防止する。
