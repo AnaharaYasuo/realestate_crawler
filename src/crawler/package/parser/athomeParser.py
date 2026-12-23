@@ -299,15 +299,141 @@ class AthomeParser(ParserBase):
             return content_str
 
     _ATHOME_BLOCKED_RESOURCE_TYPES = frozenset({"image", "media", "font", "stylesheet"})
+    _ATHOME_MEM_CRITICAL_MB_DEFAULT = 768.0
+    _ATHOME_MEM_SEVERE_MB_DEFAULT = 1536.0
+    _ATHOME_MEM_POLL_INTERVAL_SEC = 2.0
+    _ATHOME_MEM_PAUSE_MAX_WAIT_SEC = 60.0
     _athome_pw_state: dict = {}
 
     @classmethod
     def _athome_get_pw_concurrency(cls) -> int:
-        raw = os.getenv("LOCAL_DETAIL_CONCURRENCY") or os.getenv("DETAIL_CONCURRENCY") or "1"
+        raw = os.getenv("ATHOME_PLAYWRIGHT_CONCURRENCY") or "1"
         try:
             return max(1, int(raw))
         except ValueError:
             return 1
+
+    @classmethod
+    def _athome_get_available_memory_mb(cls) -> float | None:
+        try:
+            import psutil  # noqa: PLC0415
+
+            return float(psutil.virtual_memory().available) / (1024.0 * 1024.0)
+        except Exception:
+            return None
+
+    @classmethod
+    def _athome_compute_dynamic_concurrency(
+        cls,
+        max_concurrency: int,
+        avail_mb: float | None = None,
+    ) -> int:
+        """Compute live Playwright concurrency based on available system memory.
+
+        - Critical (< ATHOME_MEM_CRITICAL_MB, default 768MB): 0 (pause new tabs)
+        - Severe   (< ATHOME_MEM_SEVERE_MB, default 1536MB): 1 (throttle down)
+        - Normal   (>= ATHOME_MEM_SEVERE_MB): max_concurrency (relax back up)
+        """
+        if avail_mb is None:
+            return max(1, max_concurrency)
+        try:
+            critical_mb = float(os.getenv("ATHOME_MEM_CRITICAL_MB", str(cls._ATHOME_MEM_CRITICAL_MB_DEFAULT)))
+        except ValueError:
+            critical_mb = cls._ATHOME_MEM_CRITICAL_MB_DEFAULT
+        try:
+            severe_mb = float(os.getenv("ATHOME_MEM_SEVERE_MB", str(cls._ATHOME_MEM_SEVERE_MB_DEFAULT)))
+        except ValueError:
+            severe_mb = cls._ATHOME_MEM_SEVERE_MB_DEFAULT
+
+        if avail_mb < critical_mb:
+            return 0
+        if avail_mb < severe_mb:
+            return 1
+        return max(1, max_concurrency)
+
+    class _DynamicMemoryConcurrencyGate:
+        """Async context manager that dynamically throttles and relaxes Playwright concurrency."""
+
+        def __init__(
+            self,
+            parser_cls,
+            max_concurrency: int,
+            poll_interval_sec: float | None = None,
+            pause_max_wait_sec: float | None = None,
+        ) -> None:
+            self._parser_cls = parser_cls
+            self.max_concurrency = max(1, int(max_concurrency))
+            self._poll_interval_sec = (
+                poll_interval_sec
+                if poll_interval_sec is not None
+                else parser_cls._ATHOME_MEM_POLL_INTERVAL_SEC
+            )
+            self._pause_max_wait_sec = (
+                pause_max_wait_sec
+                if pause_max_wait_sec is not None
+                else float(
+                    os.getenv(
+                        "ATHOME_MEM_PAUSE_MAX_WAIT_SEC",
+                        str(parser_cls._ATHOME_MEM_PAUSE_MAX_WAIT_SEC),
+                    )
+                )
+            )
+            self._cond = asyncio.Condition()
+            self._active = 0
+            self._last_limit: int | None = None
+
+        async def __aenter__(self):
+            import time  # noqa: PLC0415
+
+            wait_started: float | None = None
+            async with self._cond:
+                while True:
+                    avail_mb = self._parser_cls._athome_get_available_memory_mb()
+                    limit = self._parser_cls._athome_compute_dynamic_concurrency(
+                        self.max_concurrency, avail_mb
+                    )
+                    if limit != self._last_limit:
+                        if self._last_limit is not None:
+                            direction = "relaxed" if limit > self._last_limit else "throttled"
+                            logger.info(
+                                "[AtHomeDynamicMemory] Concurrency %s: %d -> %d (cap=%d, avail_mem=%sMB)",
+                                direction,
+                                self._last_limit,
+                                limit,
+                                self.max_concurrency,
+                                f"{avail_mb:.0f}" if avail_mb is not None else "unknown",
+                            )
+                        self._last_limit = limit
+
+                    if limit > 0 and self._active < limit:
+                        self._active += 1
+                        return self
+
+                    if limit == 0:
+                        now = time.monotonic()
+                        if wait_started is None:
+                            wait_started = now
+                        elif (now - wait_started) >= self._pause_max_wait_sec and self._active == 0:
+                            logger.warning(
+                                "[AtHomeDynamicMemory] Pause wait exceeded %.1fs (avail_mem=%sMB); allowing 1 slot to avoid deadlock",
+                                self._pause_max_wait_sec,
+                                f"{avail_mb:.0f}" if avail_mb is not None else "unknown",
+                            )
+                            self._active += 1
+                            return self
+                    else:
+                        wait_started = None
+
+                    try:
+                        await asyncio.wait_for(self._cond.wait(), timeout=self._poll_interval_sec)
+                    except asyncio.TimeoutError:
+                        pass
+
+        async def __aexit__(self, exc_type, exc, tb):
+            async with self._cond:
+                self._active = max(0, self._active - 1)
+                self._cond.notify_all()
+            return False
 
     @classmethod
     async def _athome_get_shared_browser(cls):
@@ -319,7 +445,9 @@ class AthomeParser(ParserBase):
         if entry is None:
             entry = {
                 "lock": asyncio.Lock(),
-                "sem": asyncio.Semaphore(cls._athome_get_pw_concurrency()),
+                "sem": cls._DynamicMemoryConcurrencyGate(
+                    cls, cls._athome_get_pw_concurrency()
+                ),
                 "pw": None,
                 "browser": None,
             }
