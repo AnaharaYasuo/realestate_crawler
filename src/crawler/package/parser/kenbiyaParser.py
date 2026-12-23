@@ -1183,6 +1183,19 @@ class KenbiyaParserBase(ParserBase):
         is_proxy_err = any(tok in err_lower for tok in ("proxy", "curl: (7)", "curl: (28)"))
         if is_proxy_err:
             rot_rem = self.get_active_rotation_remaining_seconds(url)
+            if rot_rem > 0:
+                rot_waits = getattr(self, "_proxy_rotation_waits", 0) + 1
+                self._proxy_rotation_waits = rot_waits
+                if rot_waits <= 30:
+                    wait_sec = max(10.0, rot_rem + 5.0)
+                    logging.warning(
+                        f"[KenbiyaProxyRetry] Peer PPPoE rotation in progress ({url}); "
+                        f"sleeping {wait_sec:.1f}s without counting toward ServerDown "
+                        f"(wait {rot_waits}/30): {e}"
+                    )
+                    await asyncio.sleep(wait_sec)
+                    return
+            self._proxy_rotation_waits = 0
             self.consecutive_timeouts = getattr(self, "consecutive_timeouts", 0) + 1
             if self.consecutive_timeouts >= max_timeouts + 3:
                 raise ServerDownException(
@@ -1196,8 +1209,9 @@ class KenbiyaParserBase(ParserBase):
                 if await self._handle_503_with_pppoe_recovery(
                     url, route=getattr(self, "_active_route", None)
                 ):
+                    self.consecutive_timeouts = 0
                     return
-            wait_sec = max(10.0, rot_rem + 5.0) if rot_rem > 0 else 10.0
+            wait_sec = 10.0
             logging.warning(
                 f"[KenbiyaProxyRetry] Transient proxy error ({url}); sleeping {wait_sec:.1f}s "
                 f"(attempt {self.consecutive_timeouts}/{max_timeouts + 3}): {e}"
