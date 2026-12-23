@@ -29,3 +29,13 @@
 - **交通アクセス所要時間の網羅抽出 (Issue #1800)**: `AthomeParser._parseTraffic` は複数の「交通」セルを結合して所要時間情報の取りこぼしを防ぎ、`_extract_walk_minutes` / `_apply_bus_minutes_to_item` は「徒歩約○分」「バス約○分」「バス(○分)」表記に対応する。また `PropertyDataValidator._has_traffic_minutes` は `transport1` および第2路線以降の所要時間も検証対象とする。
 - **埋め込みJSON `accessInfo.tohoJikan` による徒歩所要時間補完 (2026-12-10 #1800)**: `AthomeParser._parseTransport1` でテーブルの「交通」セルから取得した文字列に所要時間（`分` 等）が含まれない場合、HTML内の埋め込みJSON `accessInfo[].tohoJikan`（例: `"9分"`）から徒歩所要時間を抽出し、`{transport} 徒歩{tohoJikan}` として補完する。
 - **マンション専有面積 10.0㎡以下スキップガード (2026-12-12 #1800)**: `AthomeMansionParser._parsePropertyDetailPage` において、`PropertyDataValidator` のマンション面積異常基準（10㎡以下）と整合させ、`senyuMenseki <= 10.0`（例: 9.5㎡等のトランクルーム・極小非居住区画）を `SkipPropertyException` でスキップし、面積異常データのDB混入を防止する。
+
+## 3. Playwright 動的メモリ連動並列制御仕様 (Issue #2389)
+- **デフォルト並列数の引き下げ**: `AthomeParser._athome_get_pw_concurrency()` は `ATHOME_PLAYWRIGHT_CONCURRENCY` 未設定時のデフォルトを `1` とし、`LOCAL_DETAIL_CONCURRENCY` が高く設定されていても 8GB RAM 環境での OOM を防止する。
+- **動的スロットリングと自動緩和 (`_DynamicMemoryConcurrencyGate`)**:
+  - 各 Playwright リクエストの実行直前にシステム空きメモリ（`psutil.virtual_memory().available`）を評価し、以下の通り並列上限を動的に調整する：
+    - **Critical (`< ATHOME_MEM_CRITICAL_MB`、既定 768MB)**: 並列上限を `0`（一時停止）とし、空きメモリ回復まで待機する（デッドロック防止のため `ATHOME_MEM_PAUSE_MAX_WAIT_SEC` 既定 60 秒超過かつ実行中 0 件時は 1 枠のみ許可）。
+    - **Severe (`< ATHOME_MEM_SEVERE_MB`、既定 1536MB)**: 並列上限を `1` へ引き下げる。
+    - **Normal (`>= ATHOME_MEM_SEVERE_MB`)**: 一気に上限へ戻さず、クールダウン間隔（`ATHOME_MEM_RELAX_COOLDOWN_SEC`、既定 60 秒）ごとに **`+1` ずつ段階的に緩和**（AIMD 方式）し、タブ一斉起動によるメモリスパイクを防止する。
+  - **起動直後の OOM 防止**: `_athome_fetch_with_playwright()` は Chromium ブラウザ起動（`_athome_get_shared_browser()`）より **前** にゲートを取得するため、アットホーム開始直後にすでにメモリ逼迫状態（`< 768MB`）であっても、Chromium を起動せずに待機してから安全に起動する。
+  - **監視間隔**: 各 Playwright リクエスト開始時（`__aenter__`）に毎回リアルタイムで空きメモリを実測し（逼迫時は即座に引き下げ）、待機中は **2 秒間隔**（`_ATHOME_MEM_POLL_INTERVAL_SEC`）で再チェックする。

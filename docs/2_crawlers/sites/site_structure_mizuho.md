@@ -8,13 +8,16 @@
 ## URLパターン
 
 ### 1. スタート・検索結果 (一覧ページ)
-- **中古マンション:** `https://www.mizuho-re.co.jp/buyers/search/area/type_Mansion/pref_13/list/`
-- **一戸建て:** `https://www.mizuho-re.co.jp/buyers/search/area/type_House/pref_13/list/`
-- **土地:** `https://www.mizuho-re.co.jp/buyers/search/area/type_Land/pref_13/list/`
-- **投資用:** `https://www.mizuho-re.co.jp/investors/search/area/all_apartment-building-dormitory-office-store-warehouse-factory-land-other/pref_13/list/`
-- **注意点:** 
-  - 市区町村コード（`city_13102` 等）で指定したエリアに対象物件が0件の場合、みずほサーバーは検索結果0件画面ではなく **HTTP 404 (Not Found)** を返却する仕様となっている。そのため、巡回起点URLは都道府県レベル（`pref_13/list/`）を標準とし、404によるクローラー停止を防止する。
-  - 一覧ページはAzure/ASP.NETのWAFおよびJavaScriptレンダリングを要求し、静的HTTPクライアントには`<title>403</title>`（JS有効化要求）を返す。そのため、一覧取得はPlaywright Stealthバイパス（`mizuho_bypass.py`）により動的実行する。
+- **中古マンション:** `https://www.mizuho-re.co.jp/buyers/search/area/type_Mansion/pref_13/`
+- **一戸建て:** `https://www.mizuho-re.co.jp/buyers/search/area/type_Kodate/pref_13/`（※正しい種別スラッグは `type_Kodate` であり、旧仕様の `type_House` は不可）
+- **土地:** `https://www.mizuho-re.co.jp/buyers/search/area/type_Tochi/pref_13/`（※種別スラッグは `type_Tochi`）
+- **投資用:** `https://www.mizuho-re.co.jp/investors/search/area/all_apartment-building-dormitory-factory-mansion-office-others/part_mansion-office-others/area_11-12-13-14-15-16-17-18-19-1a-1b-21-22-23-24-25-26-27-28-29-2a-2b-2c-31/list/`
+- **構造と巡回仕様:**
+  - みずほ不動産販売の居住用検索では、都道府県直下の `/pref_13/list/` は存在せず、アクセスすると Akamai WAF により HTTP 403 または 404 が返却される。
+  - 正規のナビゲーションは都道府県エリア選択画面（`/pref_13/`）であり、この画面からAjaxにより各市区町村リンク（例: `/buyers/search/area/type_Mansion/pref_13/city_13101/list/`）と物件件数（`千代田区(59件)` 等）が展開される。
+  - クローラーおよび `mizuho_bypass.py` は、エリア選択画面から物件が存在する市区町村一覧を展開し、各市区町村の一覧ページ（1ページ20件、`?page=N` ページネーション）から物件詳細URL（`/buyers/property/\d+/`）を抽出する。
+  - 投資用検索は、全一棟（`all_*`）および全区分所有（`part_*`）かつ東京都全域（23区 `area_11-...-2c` および都下 `31`）の一括一覧URLにより、直接ページネーション巡回を行う。
+  - 一覧ページは Akamai Bot Manager の WAF および JavaScript レンダリングを要求するため、Playwright Stealth バイパス（`mizuho_bypass.py`）により動的実行する。
 
 ### 2. 詳細ページ
 - **居住用URLパターン:** `https://www.mizuho-re.co.jp/buyers/property/[12桁数字]/`
@@ -50,5 +53,11 @@
 - `www.mizuho-re.co.jp` は AkamaiGHost (Akamai Bot Manager) の TLS/JA3 フィンガープリント検査により、標準 `aiohttp` や headless Chromium (`Playwright`) からのアクセスに対して `sitemap_detail_*.xml` および一覧・詳細ページで HTTP 403 を返却する。
 - そのため、`mizuho_bypass.py` の `_fetch_sitemap_text()` および詳細ページフォールバック `get_mizuho_page_html()` において、`curl_cffi` (`impersonate="chrome124"`) によるブラウザ TLS 偽装取得を最優先で実行し、失敗時のみ従来の `aiohttp` / Playwright へフォールバックする。
 
-## 2026-12-23 Auto-Heal 仕様更新 (#2295, #2296, #2297, #2298)
-- Cloud Run 等のデータセンター IP 環境において Akamai WAF が `curl_cffi` サイトマップ・`aiohttp` サイトマップ・Playwright 一覧ページのすべてに対して HTTP 403 / `<title>403</title>` を返却した場合、`mizuho_bypass.py` (`get_mizuho_links`) および `MizuhoParser._execute_playwright_bypass_links()` は 0 件のまま握りつぶさず `ServerBusyException` を送出し、パイプライン側で正常な WAF 一時ブロック（graceful skip）として終了させる。
+## 2026-12-23 根本原因是正 仕様更新 (#2392)
+- **原因解明と誤前提の破棄**: サイトマップ（`sitemap_detail_*.xml`）および都道府県直下の一覧URL（`.../pref_13/list/`）はみずほ側で恒常的に WAF 遮断（HTTP 403）または存在しないため、従来の「サイトマップ最優先＋403時にServerBusyExceptionで空転させる」対症療法は0件取得・ジョブ失敗の温床となっていた。
+- **市区町村展開 ＆ URL自動正規化**:
+  1. 戸建の種別スラッグを `type_Kodate` に修正（旧 `type_House` は全滅）。
+  2. 居住用スタートURLをエリア選択画面（`/buyers/search/area/type_{type}/pref_13/`）に改定。
+  3. `mizuho_bypass.py` に二段階リンク展開ロジック（エリア選択画面 ➔ 市区町村リンク展開 ➔ 物件詳細URL抽出）を実装。件数が0件の市区町村を事前除外した上で優先順に詳細URLを収集する。
+  4. 投資用スタートURLを有効な東京都全域一括URL（`all_*` + `part_*` + `area_11-...-31/list/`）に刷新。
+  5. 旧形式URL（`type_House`, `type_Land`, `pref_13/list/`, 旧投資用URL）が渡された場合でも `normalize_mizuho_url` により自動正規化して安全に巡回を継続する。

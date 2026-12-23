@@ -39,6 +39,51 @@ _SITEMAP_BY_KIND = {
 }
 
 
+def normalize_mizuho_url(url: str) -> str:
+    """みずほ不動産販売のURLを最新・正規形式に補正する。"""
+    if not url:
+        return url
+    u = url.strip()
+    u = re.sub(r"/type_House(/|$)", r"/type_Kodate\1", u)
+    u = re.sub(r"/type_Land(/|$)", r"/type_Tochi\1", u)
+    u = re.sub(r"/(pref_\d+)/list/?$", r"/\1/", u)
+    if "investors/search/area/all_apartment-building-dormitory-office-store-warehouse-factory-land-other" in u:
+        u = "https://www.mizuho-re.co.jp/investors/search/area/all_apartment-building-dormitory-factory-mansion-office-others/part_mansion-office-others/area_11-12-13-14-15-16-17-18-19-1a-1b-21-22-23-24-25-26-27-28-29-2a-2b-2c-31/list/"
+    return u
+
+
+def is_mizuho_area_page(url: str) -> bool:
+    """都道府県エリア選択画面（市区町村展開が必要な画面）かを判定する。"""
+    if not url:
+        return False
+    norm = normalize_mizuho_url(url)
+    return "/buyers/search/area/type_" in norm and "/pref_" in norm and "/city_" not in norm and not norm.rstrip("/").endswith("/list")
+
+
+def extract_city_links_with_counts(html_text: str, base_url: str = "https://www.mizuho-re.co.jp") -> list[tuple[str, int]]:
+    """エリア選択画面HTMLから市区町村リンクと物件件数を抽出し、件数降順でソートして返却する。"""
+    if not html_text or not isinstance(html_text, (str, bytes)):
+        return []
+    import bs4
+
+    soup = bs4.BeautifulSoup(html_text, "html.parser")
+    cities: list[tuple[str, int]] = []
+    seen: set[str] = set()
+    for a in soup.find_all("a", href=True):
+        href = a["href"]
+        if "city_" in href and "/list/" in href:
+            full_url = href if href.startswith("http") else (base_url.rstrip("/") + "/" + href.lstrip("/"))
+            if full_url in seen:
+                continue
+            seen.add(full_url)
+            txt = a.get_text(strip=True)
+            m = re.search(r"\((\d+)件\)", txt)
+            cnt = int(m.group(1)) if m else 0
+            cities.append((full_url, cnt))
+    cities.sort(key=lambda x: x[1], reverse=True)
+    return cities
+
+
 def infer_mizuho_sitemap_kind(url_or_type: str) -> str:
     """Map list URL or property_type to sitemap kind."""
     text = (url_or_type or "").lower()
@@ -165,6 +210,29 @@ def _check_page_errors(title: str, status: int | None, current_url: str = "") ->
         logger.warning("MizuhoBypass: Redirected away to shop/news page (%s, title=%s)", current_url, title)
 
 
+def _filter_and_resolve_mizuho_hrefs(hrefs: list[str]) -> list[str]:
+    base_url = "https://www.mizuho-re.co.jp"
+    excluded_keywords = ("/comparison/", "/history/", "/favorite/")
+    links: list[str] = []
+    for href in hrefs:
+        if not href or href.startswith("javascript:"):
+            continue
+        h_lower = href.lower()
+        if any(kw in h_lower for kw in excluded_keywords):
+            continue
+        if href.startswith("/"):
+            full_url = base_url + href
+        elif href.startswith("http"):
+            full_url = href
+        else:
+            continue
+        if any(kw in full_url.lower() for kw in excluded_keywords):
+            continue
+        if full_url not in links:
+            links.append(full_url)
+    return links
+
+
 async def _extract_links_from_page(page, response) -> list:
     title = await page.title()
     status = response.status if response else None
@@ -190,12 +258,14 @@ async def _extract_links_from_page(page, response) -> list:
             const href = a.getAttribute('href');
             if (!href) return;
             const h = href.toLowerCase();
+            if (h.includes('/comparison/') || h.includes('/history/') || h.includes('/favorite/')) return;
             if (
-                h.includes('/property/') ||
-                h.includes('/buyers/detail/') ||
-                h.includes('/investors/detail/') ||
-                h.includes('/buyers/bukken/') ||
-                /\\/buyers\\/[a-z0-9_-]*\\d{4,}/.test(h)
+                /\\/property\\/\\d{4,}/.test(h) ||
+                /\\/buyers\\/detail\\/\\d{4,}/.test(h) ||
+                /\\/investors\\/detail\\/\\d{4,}/.test(h) ||
+                /\\/buyers\\/bukken\\/\\d{4,}/.test(h) ||
+                /\\/buyers\\/[a-z0-9_-]*\\d{4,}/.test(h) ||
+                /\\/investors\\/[a-z0-9_-]*\\d{4,}/.test(h)
             ) {
                 links.push(href);
             }
@@ -203,18 +273,7 @@ async def _extract_links_from_page(page, response) -> list:
         return links;
     }""")
 
-    base_url = "https://www.mizuho-re.co.jp"
-    links = []
-    for href in hrefs:
-        if href.startswith("/"):
-            full_url = base_url + href
-        elif href.startswith("http"):
-            full_url = href
-        else:
-            continue
-        if full_url not in links:
-            links.append(full_url)
-
+    links = _filter_and_resolve_mizuho_hrefs(hrefs)
     logger.info(
         "MizuhoBypass: Successfully extracted %d detailed links via Playwright.",
         len(links),
@@ -227,6 +286,7 @@ async def get_mizuho_links(url: str, limit: Optional[int] = None) -> list:
 
     limit=None: production-scale sitemap fetch. Smoke callers may pass a small limit.
     """
+    url = normalize_mizuho_url(url)
     logger.info("MizuhoBypass: Initializing discovery for URL: %s", url)
     kind = infer_mizuho_sitemap_kind(url)
     sitemap_limit = max(1, int(limit)) if limit is not None else None
@@ -275,7 +335,115 @@ async def _is_page_waf_blocked(page, response) -> bool:
     return final_status == 403 or "403" in (final_title or "")
 
 
+async def _safe_page_content(page) -> str:
+    try:
+        content_res = page.content()
+        if asyncio.iscoroutine(content_res) or hasattr(content_res, "__await__"):
+            content_res = await content_res
+        if isinstance(content_res, str):
+            return content_res
+        if isinstance(content_res, bytes):
+            return content_res.decode("utf-8", errors="replace")
+        return str(content_res or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+async def _process_area_page_cities(
+    page, cities: list[tuple[str, int]], limit: int | None = None
+) -> list[str]:
+    links: list[str] = []
+    for city_url, cnt in cities:
+        if cnt == 0 and limit is not None and links:
+            continue
+        try:
+            city_resp = await page.goto(
+                city_url, wait_until="domcontentloaded", timeout=20000
+            )
+            await page.wait_for_timeout(800)
+            c_links = await _extract_links_from_page(page, city_resp)
+            for cl in c_links:
+                if cl not in links:
+                    links.append(cl)
+            if limit is not None and len(links) >= limit:
+                break
+        except Exception as city_err:  # noqa: BLE001
+            logger.warning(
+                "MizuhoBypass: Failed to load city page %s: %s", city_url, city_err
+            )
+    return links
+
+
+async def _handle_mizuho_area_page(page, response, url: str, limit: int | None = None) -> list[str]:
+    try:
+        await page.wait_for_selector("a[href*='city_']", timeout=10000)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("MizuhoBypass: wait_for_selector city_ timed out: %s", exc)
+    page_html = await _safe_page_content(page)
+    cities = extract_city_links_with_counts(page_html)
+    if cities:
+        logger.info("MizuhoBypass: Found %d cities on area page %s", len(cities), url)
+        return await _process_area_page_cities(page, cities, limit=limit)
+    return await _extract_links_from_page(page, response)
+
+
+async def _reload_mizuho_list_page(page, url: str) -> list[str]:
+    logger.warning("MizuhoBypass: 0 links after first load; reloading in-session...")
+    await page.wait_for_timeout(3000)
+    await page.goto(
+        MIZUHO_BASE_URL,
+        wait_until="domcontentloaded",
+        timeout=15000,
+    )
+    await page.wait_for_timeout(1500)
+    response = await page.goto(url, wait_until="domcontentloaded", timeout=20000)
+    await page.wait_for_timeout(2000)
+    await page.evaluate("window.scrollTo(0, 600)")
+    await page.wait_for_timeout(800)
+    return await _extract_links_from_page(page, response)
+
+
+async def _handle_mizuho_standard_page(page, response, url: str, limit: int | None = None) -> list[str]:
+    logger.info("MizuhoBypass: Executing fake mouse movement and scroll...")
+    await page.mouse.move(100, 100)
+    await page.wait_for_timeout(200)
+    await page.mouse.move(300, 400)
+    await page.wait_for_timeout(200)
+    await page.evaluate("window.scrollTo(0, 500)")
+    await page.wait_for_timeout(400)
+    await page.evaluate("window.scrollTo(0, 0)")
+    await page.wait_for_timeout(400)
+
+    links = await _extract_links_from_page(page, response)
+    if not links:
+        page_html = await _safe_page_content(page)
+        cities = extract_city_links_with_counts(page_html)
+        if cities:
+            logger.info("MizuhoBypass: Fallback expanding %d cities on %s", len(cities), url)
+            links = await _process_area_page_cities(page, cities, limit=limit)
+    if not links:
+        links = await _reload_mizuho_list_page(page, url)
+    return links
+
+
+async def _extract_links_from_target_page(page, response, url: str, limit: int | None = None) -> list[str]:
+    if is_mizuho_area_page(url):
+        return await _handle_mizuho_area_page(page, response, url, limit=limit)
+    return await _handle_mizuho_standard_page(page, response, url, limit=limit)
+
+
+async def _try_sitemap_fallback(url: str, limit: int | None = None) -> list[str]:
+    try:
+        logger.info("MizuhoBypass: 0 links from Playwright. Falling back to official detail sitemaps...")
+        fallback_limit = max(1, int(limit)) if limit is not None else None
+        return await get_mizuho_links_from_sitemap(url, limit=fallback_limit)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("MizuhoBypass: Sitemap fallback failed: %s", exc)
+        return []
+
+
 async def _get_mizuho_links_once(url: str, limit: int | None = None) -> list:
+    url = normalize_mizuho_url(url)
     links = []
     waf_blocked = False
     browser = None
@@ -353,43 +521,13 @@ async def _get_mizuho_links_once(url: str, limit: int | None = None) -> list:
                 await page.mouse.move(200, 200)
                 await page.wait_for_timeout(200)
 
-                logger.info("MizuhoBypass: Navigating to target list page...")
+                logger.info("MizuhoBypass: Navigating to target page: %s", url)
                 response = await page.goto(
                     url, wait_until="domcontentloaded", timeout=20000
                 )
-                await page.wait_for_timeout(1500)
+                await page.wait_for_timeout(1000)
 
-                logger.info(
-                    "MizuhoBypass: Executing fake mouse movement and scroll..."
-                )
-                await page.mouse.move(100, 100)
-                await page.wait_for_timeout(200)
-                await page.mouse.move(300, 400)
-                await page.wait_for_timeout(200)
-                await page.evaluate("window.scrollTo(0, 500)")
-                await page.wait_for_timeout(400)
-                await page.evaluate("window.scrollTo(0, 0)")
-                await page.wait_for_timeout(400)
-
-                links = await _extract_links_from_page(page, response)
-                if not links:
-                    logger.warning(
-                        "MizuhoBypass: 0 links after first load; reloading in-session..."
-                    )
-                    await page.wait_for_timeout(3000)
-                    await page.goto(
-                        MIZUHO_BASE_URL,
-                        wait_until="domcontentloaded",
-                        timeout=15000,
-                    )
-                    await page.wait_for_timeout(1500)
-                    response = await page.goto(
-                        url, wait_until="domcontentloaded", timeout=20000
-                    )
-                    await page.wait_for_timeout(2000)
-                    await page.evaluate("window.scrollTo(0, 600)")
-                    await page.wait_for_timeout(800)
-                    links = await _extract_links_from_page(page, response)
+                links = await _extract_links_from_target_page(page, response, url, limit=limit)
                 if not links:
                     waf_blocked = await _is_page_waf_blocked(page, response)
             finally:
@@ -400,12 +538,7 @@ async def _get_mizuho_links_once(url: str, limit: int | None = None) -> list:
             raise
         logger.exception("MizuhoBypass: Error during Playwright operation: %s", e)
     if not links:
-        try:
-            logger.info("MizuhoBypass: 0 links from Playwright. Falling back to official detail sitemaps...")
-            fallback_limit = max(1, int(limit)) if limit is not None else None
-            links = await get_mizuho_links_from_sitemap(url, limit=fallback_limit)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("MizuhoBypass: Sitemap fallback failed: %s", exc)
+        links = await _try_sitemap_fallback(url, limit=limit)
 
     if not links and waf_blocked:
         from package.parser.baseParser import ServerBusyException
@@ -413,7 +546,6 @@ async def _get_mizuho_links_once(url: str, limit: int | None = None) -> list:
         raise ServerBusyException(
             f"MizuhoBypass: Akamai WAF 403 blocked sitemap and Playwright list for {url}"
         )
-
     return links
 
 

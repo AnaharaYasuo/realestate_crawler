@@ -208,6 +208,7 @@ async def test_get_mizuho_links_success():
             mock_page.evaluate = AsyncMock(return_value=[
                 "/buyers/property/000000000001/",
                 "https://www.mizuho-re.co.jp/buyers/property/000000000002/",
+                "https://www.mizuho-re.co.jp/buyers/comparison/property//",
                 "javascript:void(0)"
             ])
 
@@ -324,4 +325,90 @@ async def test_get_mizuho_links_unlimited_when_limit_is_none():
         links = await get_mizuho_links("https://www.mizuho-re.co.jp/buy/mansion/")
         assert links == ["url1", "url2"]
         mock_sm.assert_awaited_once_with("mansion", limit=None)
+
+
+def test_normalize_mizuho_url():
+    """みずほの種別スラッグ（type_House->type_Kodate, type_Land->type_Tochi）および/pref_13/list/補正を検証 (Issue #2392)。"""
+    from package.utils.mizuho_bypass import normalize_mizuho_url
+
+    # 戸建の旧スラッグおよび/list/の補正
+    url_house = "https://www.mizuho-re.co.jp/buyers/search/area/type_House/pref_13/list/"
+    assert normalize_mizuho_url(url_house) == "https://www.mizuho-re.co.jp/buyers/search/area/type_Kodate/pref_13/"
+
+    # 土地の旧スラッグおよび/list/の補正
+    url_land = "https://www.mizuho-re.co.jp/buyers/search/area/type_Land/pref_13/list/"
+    assert normalize_mizuho_url(url_land) == "https://www.mizuho-re.co.jp/buyers/search/area/type_Tochi/pref_13/"
+
+    # マンションの/list/除去
+    url_mansion = "https://www.mizuho-re.co.jp/buyers/search/area/type_Mansion/pref_13/list/"
+    assert normalize_mizuho_url(url_mansion) == "https://www.mizuho-re.co.jp/buyers/search/area/type_Mansion/pref_13/"
+
+    # 既に正規のエリアURL
+    url_valid = "https://www.mizuho-re.co.jp/buyers/search/area/type_Kodate/pref_13/"
+    assert normalize_mizuho_url(url_valid) == url_valid
+
+    # 市区町村一覧URLは末尾/list/を維持
+    url_city = "https://www.mizuho-re.co.jp/buyers/search/area/type_Kodate/pref_13/city_13101/list/"
+    assert normalize_mizuho_url(url_city) == url_city
+
+    # 旧形式の投資用URLを最新の東京都全域一括URLへ正規化
+    url_old_inv = "https://www.mizuho-re.co.jp/investors/search/area/all_apartment-building-dormitory-office-store-warehouse-factory-land-other/pref_13/list/"
+    assert "area_11-12-13" in normalize_mizuho_url(url_old_inv)
+
+
+def test_is_mizuho_area_page():
+    """都道府県エリア選択画面の判定ロジックを検証 (Issue #2392)。"""
+    from package.utils.mizuho_bypass import is_mizuho_area_page
+
+    assert is_mizuho_area_page("https://www.mizuho-re.co.jp/buyers/search/area/type_Mansion/pref_13/")
+    assert is_mizuho_area_page("https://www.mizuho-re.co.jp/buyers/search/area/type_House/pref_13/list/")
+    assert is_mizuho_area_page("https://www.mizuho-re.co.jp/buyers/search/area/type_Kodate/pref_13/")
+    # 市区町村一覧はエリア選択画面ではない
+    assert not is_mizuho_area_page("https://www.mizuho-re.co.jp/buyers/search/area/type_Mansion/pref_13/city_13101/list/")
+    # 投資用一覧はエリア選択画面ではない
+    assert not is_mizuho_area_page("https://www.mizuho-re.co.jp/investors/search/area/all_apartment-building/list/")
+
+
+def test_extract_city_links_with_counts():
+    """エリア選択画面HTMLから市区町村リンクと件数を抽出し、件数降順で取得できることを検証 (Issue #2392)。"""
+    from package.utils.mizuho_bypass import extract_city_links_with_counts
+
+    html = """
+    <html>
+      <body>
+        <div class="areaBox">
+          <a href="/buyers/search/area/type_Mansion/pref_13/city_13101/list/">千代田区(59件)</a>
+          <a href="/buyers/search/area/type_Mansion/pref_13/city_13102/list/">中央区(178件)</a>
+          <a href="/buyers/search/area/type_Mansion/pref_13/city_13103/list/">港区(0件)</a>
+          <a href="/buyers/search/area/type_Mansion/pref_13/city_13104/list/">新宿区(144件)</a>
+        </div>
+      </body>
+    </html>
+    """
+    cities = extract_city_links_with_counts(html)
+    assert len(cities) == 4
+    # 件数降順（178件 -> 144件 -> 59件 -> 0件）
+    assert cities[0][1] == 178
+    assert "city_13102" in cities[0][0]
+    assert cities[1][1] == 144
+    assert "city_13104" in cities[1][0]
+    assert cities[2][1] == 59
+    assert "city_13101" in cities[2][0]
+    assert cities[3][1] == 0
+    assert "city_13103" in cities[3][0]
+
+
+def test_mizuho_routes_get_start_url():
+    """routes/mizuho_routes.py の get_start_url が正しいスラッグとURLを返却することを検証 (Issue #2392)。"""
+    from routes.mizuho_routes import get_start_url
+
+    assert get_start_url("Mansion") == "https://www.mizuho-re.co.jp/buyers/search/area/type_Mansion/pref_13/"
+    assert get_start_url("Kodate") == "https://www.mizuho-re.co.jp/buyers/search/area/type_Kodate/pref_13/"
+    assert get_start_url("House") == "https://www.mizuho-re.co.jp/buyers/search/area/type_Kodate/pref_13/"
+    assert get_start_url("Tochi") == "https://www.mizuho-re.co.jp/buyers/search/area/type_Tochi/pref_13/"
+    assert get_start_url("Land") == "https://www.mizuho-re.co.jp/buyers/search/area/type_Tochi/pref_13/"
+    inv_url = get_start_url("Investment")
+    assert "/investors/search/area/" in inv_url
+    assert "area_11-12-13" in inv_url
+
 
