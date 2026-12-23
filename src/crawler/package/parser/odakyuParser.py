@@ -14,13 +14,13 @@ from package.models.odakyu import (
     OdakyuTochi,
 )
 from package.parser.baseParser import (
+    IncompatiblePropertyTypeException,
     InvestmentParserBase,
     KodateParserBase,
     ListingEndedException,
     ListItem,
     MansionParserBase,
     ParserBase,
-    SkipPropertyException,
     TochiParserBase,
 )
 from package.utils import converter
@@ -411,7 +411,7 @@ class OdakyuMansionParser(OdakyuParser, MansionParserBase):
         if host == "ls1.odakyu-chukai.com" or any(
             kw in title_text for kw in ("売店舗", "売り店舗", "売事務所", "売り事務所", "一棟", "売ビル")
         ):
-            raise SkipPropertyException(
+            raise IncompatiblePropertyTypeException(
                 f"Non-mansion commercial/LS1 property on Odakyu mansion parser: {title_text or page_url}",
                 permanent=True,
             )
@@ -782,7 +782,7 @@ class OdakyuInvestmentParser(OdakyuParser, InvestmentParserBase):
             (item.propertyName or "") + " " + catch_text
         )
         if not item.grossYield or not getattr(item, "annualRent", None):
-            raise SkipPropertyException(
+            raise IncompatiblePropertyTypeException(
                 f"Odakyu invest list card missing yield/rent: {item.propertyName[:60]}"
             )
         return item
@@ -911,7 +911,7 @@ class OdakyuInvestmentParser(OdakyuParser, InvestmentParserBase):
         item.propertyType = PropertyTypeDetector.detect_investment_type(item.propertyName or "")
 
         if not item.grossYield or not getattr(item, "annualRent", None):
-            raise SkipPropertyException(
+            raise IncompatiblePropertyTypeException(
                 f"Odakyu investment listing missing yield/rent: {(item.propertyName or '')[:60]}",
                 permanent=True,
             )
