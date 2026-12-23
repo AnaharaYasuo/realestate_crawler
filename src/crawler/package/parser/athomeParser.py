@@ -433,6 +433,29 @@ class AthomeParser(ParserBase):
                     )
             return self._current_limit
 
+        def _should_bypass_pause(
+            self,
+            wait_started: float | None,
+            now: float,
+            avail_mb: float | None,
+        ) -> bool:
+            if wait_started is None or self._active != 0:
+                return False
+            if (now - wait_started) < self._pause_max_wait_sec:
+                return False
+            logger.warning(
+                "[AtHomeDynamicMemory] Pause wait exceeded %.1fs (avail_mem=%sMB); allowing 1 slot to avoid deadlock",
+                self._pause_max_wait_sec,
+                f"{avail_mb:.0f}" if avail_mb is not None else "unknown",
+            )
+            return True
+
+        async def _wait_for_recheck(self) -> None:
+            try:
+                await asyncio.wait_for(self._cond.wait(), timeout=self._poll_interval_sec)
+            except asyncio.TimeoutError:
+                pass
+
         async def __aenter__(self):
             import time  # noqa: PLC0415
 
@@ -450,21 +473,13 @@ class AthomeParser(ParserBase):
                     if limit == 0:
                         if wait_started is None:
                             wait_started = now
-                        elif (now - wait_started) >= self._pause_max_wait_sec and self._active == 0:
-                            logger.warning(
-                                "[AtHomeDynamicMemory] Pause wait exceeded %.1fs (avail_mem=%sMB); allowing 1 slot to avoid deadlock",
-                                self._pause_max_wait_sec,
-                                f"{avail_mb:.0f}" if avail_mb is not None else "unknown",
-                            )
+                        elif self._should_bypass_pause(wait_started, now, avail_mb):
                             self._active += 1
                             return self
                     else:
                         wait_started = None
 
-                    try:
-                        await asyncio.wait_for(self._cond.wait(), timeout=self._poll_interval_sec)
-                    except asyncio.TimeoutError:
-                        pass
+                    await self._wait_for_recheck()
 
         async def __aexit__(self, exc_type, exc, tb):
             async with self._cond:
