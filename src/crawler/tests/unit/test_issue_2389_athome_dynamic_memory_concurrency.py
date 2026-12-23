@@ -86,20 +86,20 @@ def test_dynamic_memory_gate_relaxes_gradually_one_step_per_cooldown(monkeypatch
     gate = AthomeParser._DynamicMemoryConcurrencyGate(
         AthomeParser,
         max_concurrency=3,
-        relax_cooldown_sec=15.0,
+        relax_cooldown_sec=60.0,
     )
 
     # Start under critical pressure -> 0
     assert gate._evaluate_limit(400.0, now=100.0) == 0
-    # Immediately after recovery (before cooldown) -> stays 0
-    assert gate._evaluate_limit(3000.0, now=105.0) == 0
-    # After 1st cooldown -> +1 (0 -> 1)
-    assert gate._evaluate_limit(3000.0, now=115.0) == 1
-    # Before 2nd cooldown -> stays 1
-    assert gate._evaluate_limit(3000.0, now=125.0) == 1
-    # After 2nd cooldown -> +1 (1 -> 2)
-    assert gate._evaluate_limit(3000.0, now=130.0) == 2
-    # After 3rd cooldown -> +1 (2 -> 3)
-    assert gate._evaluate_limit(3000.0, now=145.0) == 3
+    # Immediately after recovery (before 60s cooldown) -> stays 0
+    assert gate._evaluate_limit(3000.0, now=130.0) == 0
+    # After 1st 60s cooldown -> +1 (0 -> 1)
+    assert gate._evaluate_limit(3000.0, now=160.0) == 1
+    # Before 2nd 60s cooldown -> stays 1
+    assert gate._evaluate_limit(3000.0, now=200.0) == 1
+    # After 2nd 60s cooldown -> +1 (1 -> 2)
+    assert gate._evaluate_limit(3000.0, now=220.0) == 2
+    # After 3rd 60s cooldown -> +1 (2 -> 3)
+    assert gate._evaluate_limit(3000.0, now=280.0) == 3
     # Sudden pressure -> immediate throttle-down to 0
-    assert gate._evaluate_limit(500.0, now=146.0) == 0
+    assert gate._evaluate_limit(500.0, now=281.0) == 0

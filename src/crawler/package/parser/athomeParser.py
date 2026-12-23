@@ -303,7 +303,7 @@ class AthomeParser(ParserBase):
     _ATHOME_MEM_SEVERE_MB_DEFAULT = 1536.0
     _ATHOME_MEM_POLL_INTERVAL_SEC = 2.0
     _ATHOME_MEM_PAUSE_MAX_WAIT_SEC = 60.0
-    _ATHOME_MEM_RELAX_COOLDOWN_SEC_DEFAULT = 15.0
+    _ATHOME_MEM_RELAX_COOLDOWN_SEC_DEFAULT = 60.0
     _athome_pw_state: dict = {}
 
     @classmethod
