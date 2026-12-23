@@ -732,9 +732,17 @@ class PrePRChecker:
         return ["docker", "compose", "exec", "-T", "app", "python"] + script_or_module_args
 
     def _has_docker(self) -> bool:
-        """Check if docker command is available."""
+        """Check if docker command and running app container are available."""
+        if os.environ.get("EXECUTION_ENV", "").lower() == "host":
+            return False
         code, _, _ = self._run_cmd(["docker", "--version"])
-        return code == 0
+        if code != 0:
+            return False
+        ps_code, ps_out, _ = self._run_cmd(
+            ["docker", "compose", "ps", "--services", "--filter", "status=running"],
+            timeout=5.0,
+        )
+        return ps_code == 0 and "app" in ps_out.split()
 
     def stage5_tests(self) -> StageResult:
         """Stage 5: Run unit and matrix tests."""
@@ -743,12 +751,17 @@ class PrePRChecker:
             return StageResult(5, STAGE_TEST_SUITE, True, details="--skip-tests によりスキップ", duration_sec=0.0)
 
         # Run unit tests via local pytest or docker compose
+        test_env = os.environ.copy()
+        crawler_dir = os.path.join(self.repo_root, "src", "crawler")
+        existing_pypath = test_env.get("PYTHONPATH", "")
+        test_env["PYTHONPATH"] = f"{crawler_dir}:{existing_pypath}" if existing_pypath else crawler_dir
+
         if self._is_inside_container() or not self._has_docker():
             test_cmd = [sys.executable, "-m", "pytest", "src/crawler/tests/unit/"]
         else:
             test_cmd = ["docker", "compose", "exec", "-T", "app", "pytest", "-n", "auto", "src/crawler/tests/unit/"]
 
-        code, out, err = self._run_cmd(test_cmd, timeout=600.0)
+        code, out, err = self._run_cmd(test_cmd, timeout=600.0, env=test_env)
         if code != 0:
             lines = (out + "\n" + err).splitlines()
             failed_lines = [line_text for line_text in lines if "FAILED" in line_text or "ERROR" in line_text]

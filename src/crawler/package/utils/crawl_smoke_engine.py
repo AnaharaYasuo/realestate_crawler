@@ -1493,17 +1493,18 @@ def _prefer_deep_seed(seeds: list[str], company: str, property_type: str) -> lis
 def _mizuho_only_seed(property_type: str) -> list[str] | None:
     type_slug = {
         "mansion": "Mansion",
-        "kodate": "House",
+        "kodate": "Kodate",
         "tochi": "Tochi",
     }.get(property_type)
-    if not type_slug:
-        return None
-    return [
-        (
-            f"https://www.mizuho-re.co.jp/buyers/search/area/"
-            f"type_{type_slug}/pref_13/list/"
-        )
-    ]
+    if type_slug:
+        return [
+            f"https://www.mizuho-re.co.jp/buyers/search/area/type_{type_slug}/pref_13/"
+        ]
+    if property_type in ("investment", "invest_apartment", "invest_kodate"):
+        return [
+            "https://www.mizuho-re.co.jp/investors/search/area/all_apartment-building-dormitory-factory-mansion-office-others/part_mansion-office-others/area_11-12-13-14-15-16-17-18-19-1a-1b-21-22-23-24-25-26-27-28-29-2a-2b-2c-31/list/"
+        ]
+    return None
 
 
 def _all_seeds_for_target(target: CrawlTarget) -> list[str]:

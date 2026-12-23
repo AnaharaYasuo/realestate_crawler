@@ -221,10 +221,10 @@ class MizuhoParser(ParserBase):
         logging.info(f"Mizuho: No links found in static HTML (possible WAF/JS). Executing Playwright bypass for {self.property_type}...")
         try:
             start_urls = {
-                'mansion': "https://www.mizuho-re.co.jp/buyers/search/area/type_Mansion/pref_13/list/",
-                'kodate': "https://www.mizuho-re.co.jp/buyers/search/area/type_House/pref_13/list/",
-                'tochi': "https://www.mizuho-re.co.jp/buyers/search/area/type_Tochi/pref_13/list/",
-                'investment': "https://www.mizuho-re.co.jp/investors/search/area/all_apartment-building-dormitory-office-store-warehouse-factory-land-other/pref_13/list/",
+                'mansion': "https://www.mizuho-re.co.jp/buyers/search/area/type_Mansion/pref_13/",
+                'kodate': "https://www.mizuho-re.co.jp/buyers/search/area/type_Kodate/pref_13/",
+                'tochi': "https://www.mizuho-re.co.jp/buyers/search/area/type_Tochi/pref_13/",
+                'investment': "https://www.mizuho-re.co.jp/investors/search/area/all_apartment-building-dormitory-factory-mansion-office-others/part_mansion-office-others/area_11-12-13-14-15-16-17-18-19-1a-1b-21-22-23-24-25-26-27-28-29-2a-2b-2c-31/list/",
             }
             start_url = getattr(self, '_last_url', None) or start_urls.get(self.property_type, start_urls['mansion'])
             urls = await get_mizuho_links(start_url)
