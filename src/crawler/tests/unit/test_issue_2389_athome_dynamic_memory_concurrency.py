@@ -47,6 +47,7 @@ async def test_dynamic_memory_gate_pauses_then_relaxes_on_recovery(monkeypatch):
         max_concurrency=2,
         poll_interval_sec=0.02,
         pause_max_wait_sec=5.0,
+        relax_cooldown_sec=0.05,
     )
 
     entered = []
@@ -59,7 +60,7 @@ async def test_dynamic_memory_gate_pauses_then_relaxes_on_recovery(monkeypatch):
             entered.append(idx)
             current += 1
             max_concurrent = max(max_concurrent, current)
-            await asyncio.sleep(0.08)
+            await asyncio.sleep(0.12)
             current -= 1
 
     t1 = asyncio.create_task(worker(1))
@@ -69,9 +70,36 @@ async def test_dynamic_memory_gate_pauses_then_relaxes_on_recovery(monkeypatch):
     await asyncio.sleep(0.06)
     assert entered == []
 
-    # Memory recovers to normal (2500MB) -> both workers can now run concurrently (cap=2)
+    # Memory recovers to normal (2500MB) -> relaxes gradually (+1 per cooldown: 0 -> 1 -> 2)
     mem_state["avail_mb"] = 2500.0
     await asyncio.gather(t1, t2)
 
     assert sorted(entered) == [1, 2]
     assert max_concurrent == 2
+
+
+def test_dynamic_memory_gate_relaxes_gradually_one_step_per_cooldown(monkeypatch):
+    """Issue #2389: Relaxation increases concurrency by +1 per cooldown instead of jumping straight to cap."""
+    monkeypatch.setenv("ATHOME_MEM_CRITICAL_MB", "768")
+    monkeypatch.setenv("ATHOME_MEM_SEVERE_MB", "1536")
+
+    gate = AthomeParser._DynamicMemoryConcurrencyGate(
+        AthomeParser,
+        max_concurrency=3,
+        relax_cooldown_sec=15.0,
+    )
+
+    # Start under critical pressure -> 0
+    assert gate._evaluate_limit(400.0, now=100.0) == 0
+    # Immediately after recovery (before cooldown) -> stays 0
+    assert gate._evaluate_limit(3000.0, now=105.0) == 0
+    # After 1st cooldown -> +1 (0 -> 1)
+    assert gate._evaluate_limit(3000.0, now=115.0) == 1
+    # Before 2nd cooldown -> stays 1
+    assert gate._evaluate_limit(3000.0, now=125.0) == 1
+    # After 2nd cooldown -> +1 (1 -> 2)
+    assert gate._evaluate_limit(3000.0, now=130.0) == 2
+    # After 3rd cooldown -> +1 (2 -> 3)
+    assert gate._evaluate_limit(3000.0, now=145.0) == 3
+    # Sudden pressure -> immediate throttle-down to 0
+    assert gate._evaluate_limit(500.0, now=146.0) == 0

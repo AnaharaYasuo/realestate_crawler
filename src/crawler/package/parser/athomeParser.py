@@ -303,6 +303,7 @@ class AthomeParser(ParserBase):
     _ATHOME_MEM_SEVERE_MB_DEFAULT = 1536.0
     _ATHOME_MEM_POLL_INTERVAL_SEC = 2.0
     _ATHOME_MEM_PAUSE_MAX_WAIT_SEC = 60.0
+    _ATHOME_MEM_RELAX_COOLDOWN_SEC_DEFAULT = 15.0
     _athome_pw_state: dict = {}
 
     @classmethod
@@ -360,6 +361,7 @@ class AthomeParser(ParserBase):
             max_concurrency: int,
             poll_interval_sec: float | None = None,
             pause_max_wait_sec: float | None = None,
+            relax_cooldown_sec: float | None = None,
         ) -> None:
             self._parser_cls = parser_cls
             self.max_concurrency = max(1, int(max_concurrency))
@@ -378,9 +380,58 @@ class AthomeParser(ParserBase):
                     )
                 )
             )
+            self._relax_cooldown_sec = (
+                relax_cooldown_sec
+                if relax_cooldown_sec is not None
+                else float(
+                    os.getenv(
+                        "ATHOME_MEM_RELAX_COOLDOWN_SEC",
+                        str(parser_cls._ATHOME_MEM_RELAX_COOLDOWN_SEC_DEFAULT),
+                    )
+                )
+            )
             self._cond = asyncio.Condition()
             self._active = 0
-            self._last_limit: int | None = None
+            self._current_limit: int | None = None
+            self._last_relax_ts: float = 0.0
+
+        def _evaluate_limit(self, avail_mb: float | None, now: float) -> int:
+            """Throttle immediately on pressure; relax gradually (+1 per cooldown) on recovery."""
+            target = self._parser_cls._athome_compute_dynamic_concurrency(
+                self.max_concurrency, avail_mb
+            )
+            if self._current_limit is None:
+                self._current_limit = target
+                self._last_relax_ts = now
+                return self._current_limit
+
+            if target < self._current_limit:
+                # Immediate throttle-down on memory pressure
+                prev = self._current_limit
+                self._current_limit = target
+                self._last_relax_ts = now
+                logger.info(
+                    "[AtHomeDynamicMemory] Concurrency throttled: %d -> %d (cap=%d, avail_mem=%sMB)",
+                    prev,
+                    self._current_limit,
+                    self.max_concurrency,
+                    f"{avail_mb:.0f}" if avail_mb is not None else "unknown",
+                )
+            elif target > self._current_limit:
+                # Gradual +1 relaxation after cooldown to avoid simultaneous tab-launch memory spikes
+                if (now - self._last_relax_ts) >= self._relax_cooldown_sec:
+                    prev = self._current_limit
+                    self._current_limit = min(target, self._current_limit + 1)
+                    self._last_relax_ts = now
+                    logger.info(
+                        "[AtHomeDynamicMemory] Concurrency relaxed (+1 step): %d -> %d (target=%d, cap=%d, avail_mem=%sMB)",
+                        prev,
+                        self._current_limit,
+                        target,
+                        self.max_concurrency,
+                        f"{avail_mb:.0f}" if avail_mb is not None else "unknown",
+                    )
+            return self._current_limit
 
         async def __aenter__(self):
             import time  # noqa: PLC0415
@@ -388,29 +439,15 @@ class AthomeParser(ParserBase):
             wait_started: float | None = None
             async with self._cond:
                 while True:
+                    now = time.monotonic()
                     avail_mb = self._parser_cls._athome_get_available_memory_mb()
-                    limit = self._parser_cls._athome_compute_dynamic_concurrency(
-                        self.max_concurrency, avail_mb
-                    )
-                    if limit != self._last_limit:
-                        if self._last_limit is not None:
-                            direction = "relaxed" if limit > self._last_limit else "throttled"
-                            logger.info(
-                                "[AtHomeDynamicMemory] Concurrency %s: %d -> %d (cap=%d, avail_mem=%sMB)",
-                                direction,
-                                self._last_limit,
-                                limit,
-                                self.max_concurrency,
-                                f"{avail_mb:.0f}" if avail_mb is not None else "unknown",
-                            )
-                        self._last_limit = limit
+                    limit = self._evaluate_limit(avail_mb, now)
 
                     if limit > 0 and self._active < limit:
                         self._active += 1
                         return self
 
                     if limit == 0:
-                        now = time.monotonic()
                         if wait_started is None:
                             wait_started = now
                         elif (now - wait_started) >= self._pause_max_wait_sec and self._active == 0:
@@ -432,7 +469,7 @@ class AthomeParser(ParserBase):
         async def __aexit__(self, exc_type, exc, tb):
             async with self._cond:
                 self._active = max(0, self._active - 1)
-                self._cond.notify_all()
+                self._cond.notify(1)
             return False
 
     @classmethod
