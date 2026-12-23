@@ -488,9 +488,7 @@ class AthomeParser(ParserBase):
             return False
 
     @classmethod
-    async def _athome_get_shared_browser(cls):
-        from playwright.async_api import async_playwright
-
+    def _athome_get_pw_entry(cls) -> dict:
         loop = asyncio.get_running_loop()
         loop_id = id(loop)
         entry = cls._athome_pw_state.get(loop_id)
@@ -504,6 +502,13 @@ class AthomeParser(ParserBase):
                 "browser": None,
             }
             cls._athome_pw_state[loop_id] = entry
+        return entry
+
+    @classmethod
+    async def _athome_get_shared_browser(cls):
+        from playwright.async_api import async_playwright
+
+        entry = cls._athome_get_pw_entry()
 
         async with entry["lock"]:
             browser = entry["browser"]
@@ -541,8 +546,9 @@ class AthomeParser(ParserBase):
 
     async def _athome_fetch_with_playwright(self, url: str) -> bytes:
         logger.info("Playwright: fetching URL with stealth: %s...", url)
-        browser, sem = await self._athome_get_shared_browser()
-        async with sem:
+        entry = self._athome_get_pw_entry()
+        async with entry["sem"]:
+            browser, _ = await self._athome_get_shared_browser()
             context = await browser.new_context(
                 user_agent=(
                     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '

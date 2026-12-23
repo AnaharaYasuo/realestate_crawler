@@ -37,4 +37,5 @@
     - **Critical (`< ATHOME_MEM_CRITICAL_MB`、既定 768MB)**: 並列上限を `0`（一時停止）とし、空きメモリ回復まで待機する（デッドロック防止のため `ATHOME_MEM_PAUSE_MAX_WAIT_SEC` 既定 60 秒超過かつ実行中 0 件時は 1 枠のみ許可）。
     - **Severe (`< ATHOME_MEM_SEVERE_MB`、既定 1536MB)**: 並列上限を `1` へ引き下げる。
     - **Normal (`>= ATHOME_MEM_SEVERE_MB`)**: 一気に上限へ戻さず、クールダウン間隔（`ATHOME_MEM_RELAX_COOLDOWN_SEC`、既定 60 秒）ごとに **`+1` ずつ段階的に緩和**（AIMD 方式）し、タブ一斉起動によるメモリスパイクを防止する。
+  - **起動直後の OOM 防止**: `_athome_fetch_with_playwright()` は Chromium ブラウザ起動（`_athome_get_shared_browser()`）より **前** にゲートを取得するため、アットホーム開始直後にすでにメモリ逼迫状態（`< 768MB`）であっても、Chromium を起動せずに待機してから安全に起動する。
   - **監視間隔**: 各 Playwright リクエスト開始時（`__aenter__`）に毎回リアルタイムで空きメモリを実測し（逼迫時は即座に引き下げ）、待機中は **2 秒間隔**（`_ATHOME_MEM_POLL_INTERVAL_SEC`）で再チェックする。
