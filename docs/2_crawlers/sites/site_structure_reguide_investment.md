@@ -56,3 +56,7 @@
 
 ## 2026-12-20 Auto-Heal 仕様更新 (#2326)
 - `ReguideInvestmentParser._parsePropertyDetailPage` は `grossYield`・`annualRent`・`monthlyRent` がすべて欠損または `0`（例: 空家店舗で `満室想定年間収入: 0円` かつ `満室想定表面利回り: -`）の物件を `SkipPropertyException` で正常スキップする。
+
+
+## 例外ハンドリング・サーキットブレーカー保護規約 (#2394)
+- 土地など表面利回り・想定賃料がいずれも未記載の非収益物件をスキップする際は、`SkipPropertyException` ではなく `IncompatiblePropertyTypeException` を送出する。これにより `DetailFetchCircuitBreaker` が誤作動して後続の正常な収益物件取得を中断することを防止する。
