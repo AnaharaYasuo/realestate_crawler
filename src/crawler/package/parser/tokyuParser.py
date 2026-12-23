@@ -15,6 +15,7 @@ TOKYU_TOCHI_PATH = "/tochi/"
 TOKYU_KODATE_PATH = "/kodate/"
 TOKYU_MANSION_PATH = "/mansion/"
 from package.parser.baseParser import (
+    IncompatiblePropertyTypeException,
     InvestmentParserBase,
     KodateParserBase,
     ListingEndedException,
@@ -1101,7 +1102,7 @@ class TokyuKodateParser(TokyuParser, KodateParserBase):
             or TOKYU_TOCHI_PATH in u_lower
             or "/kounyu/bunjou/" in u_lower
         ):
-            raise SkipPropertyException(f"Tokyu non-kodate property mixed into kodate crawl: {url}")
+            raise IncompatiblePropertyTypeException(f"Tokyu non-kodate property mixed into kodate crawl: {url}")
 
     def _parsePropertyName(self, response, specs=None):
         return super()._parsePropertyName(response, specs)

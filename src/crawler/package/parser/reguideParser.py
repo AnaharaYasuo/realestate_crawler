@@ -6,7 +6,12 @@ import urllib.parse
 from bs4 import BeautifulSoup, Tag
 from package.api.differential import ListItem
 from package.models.reguide import ReguideInvestment
-from package.parser.baseParser import AccessBlockedException, ListingEndedException, SkipPropertyException
+from package.parser.baseParser import (
+    AccessBlockedException,
+    IncompatiblePropertyTypeException,
+    ListingEndedException,
+    SkipPropertyException,
+)
 from package.parser.investmentParser import InvestmentParser
 from package.utils.http_client import DEFAULT_HEADERS
 from package.utils import converter
@@ -328,7 +333,7 @@ class ReguideInvestmentParser(InvestmentParser):
         item.monthlyRent = self._parseMonthlyRent(response, specs)
         self._derive_annual_rent_from_yield(item)
         if not item.grossYield and not item.annualRent and not item.monthlyRent:
-            raise SkipPropertyException(
+            raise IncompatiblePropertyTypeException(
                 "RE-Guide investment property missing both yield and rent, skipping"
             )
         item.chikunengetsu = self._parseChikunengetsu(response, specs)

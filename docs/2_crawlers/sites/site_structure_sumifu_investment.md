@@ -82,3 +82,7 @@
 | **建ぺい率** | `kenpei` | % |
 | **容積率** | `youseki` | % |
 | **用途地域** | `zoning` | |
+
+
+## 例外ハンドリング・サーキットブレーカー保護規約 (#2394)
+- 表面利回り・想定年間賃料がいずれも未記載の物件をスキップする際は、`SkipPropertyException` ではなく `IncompatiblePropertyTypeException` を送出する。これにより `DetailFetchCircuitBreaker` の誤作動を防止する。

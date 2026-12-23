@@ -9,7 +9,15 @@ from decimal import Decimal
 import datetime
 import re
 from package.utils import converter
-from package.parser.baseParser import InvestmentParserBase, KodateParserBase, MansionParserBase, ParserBase, SkipPropertyException, TochiParserBase
+from package.parser.baseParser import (
+    IncompatiblePropertyTypeException,
+    InvestmentParserBase,
+    KodateParserBase,
+    MansionParserBase,
+    ParserBase,
+    SkipPropertyException,
+    TochiParserBase,
+)
 import logging
 from package.utils import logging_config  # noqa: F401
 from package.utils.selector_loader import SelectorLoader
@@ -706,7 +714,7 @@ class SumifuInvestmentParserBase(SumifuParser, InvestmentParser, InvestmentParse
         if (not item.grossYield or float(item.grossYield) <= 0) and (
             not item.annualRent or float(item.annualRent) <= 0
         ):
-            raise SkipPropertyException(
+            raise IncompatiblePropertyTypeException(
                 f"Sumifu investment property missing yield and rent: {getattr(item, 'pageUrl', '')}"
             )
 
