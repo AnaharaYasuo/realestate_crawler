@@ -25,6 +25,7 @@
 * GitHub Issue #2249: `poetry update --lock` による Python 依存パッケージ最新化・`requirements.txt` 同期、および npm パッケージ（`@slack/bolt`, `@slack/web-api`）最新化
 * GitHub Issue #2313: Dependabot PR #1670（GitHub Actions `actions/checkout@v7`, `actions/setup-python@v7` / `v7.1.0`）および PR #558（Terraform `hashicorp/google`・`google-beta` `8.12.0`）の採用（Docker Python 3.15 PR #1219 は `minify-html` ビルド非対応のため保留）
 * GitHub Issue #2332: `poetry update --lock` による Python 依存パッケージ最新化（`google-genai`, `boto3`/`botocore`, `newrelic`, `playwright`, `slack-sdk` 等）・`requirements.txt` 同期、および npm パッケージ（`@slack/web-api`）最新化
+* GitHub Issue #2405: `poetry update --lock` による Python 依存パッケージ最新化（`boto3`/`botocore`, `chardet`, `httpcore2`, `httpx2`, `plotly`, `pygments`, `s3transfer`, `xgboost` 等）・`requirements.txt` 同期、および `npm update --package-lock-only`（`jwa` 等）最新化
 
 
 
