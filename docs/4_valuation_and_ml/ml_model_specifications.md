@@ -1020,4 +1020,18 @@ AI定性評価（`report_generator.py`）ではプロンプトに上記除外ル
 8. **駅乗降客数キャッシュの DB 切断リトライ・空キャッシュ防止ガード (Issue #2319)**: `ensure_station_cache()` は一時的な MySQL 切断（Error 2013 等）に対し DB 接続リセット＋バックオフで最大 3 回リトライし、全試行失敗時も `_station_cache_loaded = True` にラッチしない（次回再試行可能に保つ）。また `send_recommendations()` は `ensure_station_cache()` が `False` を返した場合、空キャッシュのまま全主要駅が過疎駅として誤除外されるのを防ぐため再試行後に失敗時は例外送出・アラート通知して中断する。
 9. **後方互換性**: `_select_two_stage_recommendations()` に対して明示的に `quota_per_category: int` が指定された場合は従来のカテゴリ一律枠動作を維持し、デフォルト（`quota_per_category=None`）または `category_quotas` 指定時は `STAGE2_CATEGORY_QUOTAS` に従う。
 
+---
+
+## 22. ML 再学習（2GiB コンテナ）のピークメモリ削減・glibc ヒープ返却仕様 (Issue #1871)
+
+`realestate-ml-pipeline-prod`（2 vCPU / 2 GiB RAM）において、戸建（`kodate`）等の大規模データ再学習時に `Tuning hyperparameters for lgb...` 開始直後に OOM Kill（Exit Code -9）が発生する事象を根本解消するため、以下のメモリ解放不変条件を規定する：
+
+1. **学習ピーク前の全列 DataFrame コピー即時解放 (`ensemble.py:train_and_compare`)**:
+   - `prepare_features_and_target(df_work, feature_cols)` 完了直後に、CV 評価および重み最適化に必要な最小 2 列（`area`, `price`）のみを `df_eval` として抽出し、全列・文字列カラムを含む `df_work` を `del` + `gc.collect()` で即時解放してから各アルゴリズム（`lgb` / `xgb` / `cat` / `rf`）の学習ループへ進む。
+2. **ハイパーパラメータ調整 Fold ごとの即時解放 (`tuning.py:_cv_mape`)**:
+   - `tune_hyperparameters` 内の各 CV Fold 完了ごとに中間モデルおよび分割スライスを `del` + `gc.collect()` で破棄する。
+3. **Linux glibc ヒープの OS 物理メモリ返却 (`pipeline.py:_trim_process_memory`)**:
+   - 43 万件規模の `eval_map` / `duplicate_urls` キャッシュ解放直後（`_release_eval_caches`）および一次/二次モデル解放直後に、`gc.collect()` に加えて `ctypes.CDLL("libc.so.6").malloc_trim(0)` を安全に呼び出し、断片化したヒープページを Linux カーネルへ返却してコンテナ RSS を確実に引き下げる。
+
+
 

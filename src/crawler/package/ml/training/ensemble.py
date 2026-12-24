@@ -501,6 +501,10 @@ def train_and_compare(
     )
 
     X, y = prepare_features_and_target(df_work, feature_cols)
+    # 評価・重み最適化に必要な最小2列のみを保持し、学習ピーク前に全列コピー(df_work)を即時解放 (Issue #1871)
+    df_eval = df_work[["area", "price"]].copy()
+    del df_work
+    gc.collect()
     algos = list(ALGOS)
 
     logger.info(
@@ -509,17 +513,15 @@ def train_and_compare(
         cv_desc,
     )
 
-    import gc
-
-    oof_preds = {name: np.zeros(len(df_work)) for name in algos}
-    oof_counts = {name: np.zeros(len(df_work)) for name in algos}
+    oof_preds = {name: np.zeros(len(df_eval)) for name in algos}
+    oof_counts = {name: np.zeros(len(df_eval)) for name in algos}
     trained_models = {}
     for name in algos:
         trained_models[name] = train_single_algo(
             name,
             X,
             y,
-            df_work,
+            df_eval,
             rkf,
             sample_weight,
             feature_cols,
@@ -530,17 +532,17 @@ def train_and_compare(
         gc.collect()
 
     optimal_weights, opt_w, oof_unit_preds = optimize_ensemble_weights(
-        df_work, oof_preds, oof_counts, algos, sample_weight=sample_weight
+        df_eval, oof_preds, oof_counts, algos, sample_weight=sample_weight
     )
     smearing_factor = compute_smearing_factor(
-        df_work, oof_unit_preds, opt_w, sample_weight=sample_weight
+        df_eval, oof_unit_preds, opt_w, sample_weight=sample_weight
     )
     oof_mape: float | None = None
     oof_mdape: float | None = None
     try:
         blend_unit = np.dot(oof_unit_preds, opt_w) * smearing_factor
-        pred_prices = blend_unit * df_work["area"].to_numpy(dtype=np.float64)
-        actual_prices = df_work["price"].to_numpy(dtype=np.float64)
+        pred_prices = blend_unit * df_eval["area"].to_numpy(dtype=np.float64)
+        actual_prices = df_eval["price"].to_numpy(dtype=np.float64)
         valid_mask = (actual_prices > 0) & np.isfinite(pred_prices) & (pred_prices > 0)
         if np.any(valid_mask):
             abs_pct = np.abs(actual_prices[valid_mask] - pred_prices[valid_mask]) / actual_prices[valid_mask] * 100.0
@@ -548,7 +550,7 @@ def train_and_compare(
             oof_mdape = round(float(np.median(abs_pct)), 4)
     except Exception as e:  # noqa: BLE001
         logger.debug("Could not compute OOF MAPE/MdAPE for %s: %s", stage_name, e)
-    del df_work, oof_preds, oof_counts, oof_unit_preds
+    del df_eval, oof_preds, oof_counts, oof_unit_preds
     gc.collect()
 
     p10_model, p10_conformal_offset = train_quantile_p10_with_conformal(

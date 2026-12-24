@@ -2,6 +2,7 @@
 ハイパーパラメータチューニングモジュール (Issue #715)
 """
 
+import gc
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -68,6 +69,8 @@ def _cv_mape(
         preds_log = model.predict(x_val)
         val_areas = x_val["area"].values if "area" in x_val.columns else np.ones(len(x_val))
         mapes.append(calculate_mape(np.expm1(y_val) * val_areas, np.expm1(preds_log) * val_areas))
+        del model, x_train, x_val, y_train, y_val, preds_log, val_areas
+        gc.collect()
     return float(np.mean(mapes))
 
 
