@@ -2,6 +2,7 @@
 機械学習パイプライン実行オーケストレータモジュール (Issue #715, #1151)
 """
 
+import ctypes
 import gc
 import logging
 import os
@@ -43,6 +44,16 @@ from package.ml.training.market_master import (
 from package.ml.training.sample_weights import calculate_time_decay_weights
 from package.utils.batch_metrics import BatchMetrics, format_batch_duration
 from package.utils.newrelic_helper import _read_cpu_metrics, _read_host_memory_fallback
+
+
+def _trim_process_memory() -> None:
+    """GC 実行後に Linux glibc の malloc_trim(0) で空きヒープを OS へ返却する (Issue #1871)"""
+    gc.collect()
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        libc.malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
 
 logger = logging.getLogger(__name__)
 
@@ -275,7 +286,7 @@ def train_property_type(
     if first_promoted:
         save_stage_models(first_ensemble, model_dir, ptype, "first")
     del first_ensemble
-    gc.collect()
+    _trim_process_memory()
 
     # 二次モデルの訓練と Champion/Challenger ゲート判定
     second_cols = feature_sets[ptype]["second"]
@@ -287,7 +298,7 @@ def train_property_type(
     )
     # 二次モデル学習完了後は df / sample_weights を即時解放し、2GiB RAM 環境での joblib.dump 時ピークを抑える (Issue #1853)
     del df, sample_weights
-    gc.collect()
+    _trim_process_memory()
     second_promoted = _promote_or_reject_stage(
         ptype,
         "second",
@@ -405,7 +416,7 @@ def run_training(
             eval_map.clear()
         if isinstance(duplicate_urls, (set, dict)):
             duplicate_urls.clear()
-        gc.collect()
+        _trim_process_memory()
 
     for idx, ptype in enumerate(types_to_train):
         error_feedback_map = _collect_daily_feedback_for_ptype(
