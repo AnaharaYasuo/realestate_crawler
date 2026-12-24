@@ -274,3 +274,16 @@ class ErrorPageReplayer:
   2. `GCS_BUCKET_NAME` 環境変数
   3. デフォルト定数 `DEFAULT_GCS_BUCKET = "realestate-images-sumifu-prod"`
 - MinIO モード時は従来通り `STORAGE_BUCKET` または `DEFAULT_MINIO_BUCKET = "realestate-images"` を使用する。
+
+---
+
+## 3. GCS 一時 403 リトライ・認証リフレッシュおよび smtrc プロキシフォールバック仕様 (Issue #2038, #2047, #2048, #2075, #2076, #2077)
+
+### 3.1 `ObjectStorageManager` GCS 一時エラーリトライ (`src/crawler/package/utils/storage.py`)
+- `upload_image_bytes` / `upload_bytes` / `upload_file` において、一時的な GCS 403 (`InvalidResponse`)、408、429、5xx エラー発生時は `_execute_gcs_with_retry` により最大 3 回、指数バックオフ（`0.5s`, `1.0s`）で自動リトライする。
+- 403 検知時は `_refresh_gcs_credentials()` を呼び出し、GCS クライアント認証トークンの再取得を試行した上でリトライする。
+- リトライ対象外の例外（`ValueError` 等）はリトライせず即座に送出する。
+
+### 3.2 `SmtrcParser` 住宅 IP プロキシフォールバック (`src/crawler/package/parser/smtrcParser.py`)
+- Cloud Run のデータセンター IP に対する `smtrc.jp` の WAF 403 ブロックを回避するため、`_get_smtrc_proxy_url()` により `SMTRC_PROXY_URL` > `RESIDENTIAL_PROXY_URL` の優先順でプロキシ URL を解決する。
+- `_sync_smtrc_curl_cffi_get` はプロキシ設定時に `proxies={"http": proxy_url, "https": proxy_url}` で `curl_cffi` 取得を優先試行し、失敗時のみダイレクト接続へフォールバックする。

@@ -6,8 +6,11 @@ S3/GCS互換のMinIOオブジェクトストレージへ画像をアップロー
 import json
 import logging
 import os
+import time
 
 logger = logging.getLogger(__name__)
+
+_GCS_RETRYABLE_STATUS_CODES = (403, 408, 429, 500, 502, 503, 504)
 
 
 def _load_boto3():
@@ -105,6 +108,59 @@ class ObjectStorageManager:
             except Exception:
                 logger.exception("Failed to create bucket '%s'", self.bucket_name)
 
+    @staticmethod
+    def _is_retryable_gcs_error(exc: Exception) -> bool:
+        """一時的な GCS 403 (認証トークン更新競合) や 429/5xx エラーを判定する。"""
+        status_code = getattr(exc, "code", None)
+        if status_code in _GCS_RETRYABLE_STATUS_CODES:
+            return True
+        response = getattr(exc, "response", None)
+        resp_status = getattr(response, "status_code", None)
+        if resp_status in _GCS_RETRYABLE_STATUS_CODES:
+            return True
+        err_str = str(exc)
+        return any(
+            token in err_str
+            for token in ("status code', 403", " 403 ", "429", "500", "502", "503", "504")
+        )
+
+    def _refresh_gcs_credentials(self) -> None:
+        """GCS 403 発生時に認証トークンの再取得を試行する。"""
+        creds = getattr(self.gcs_client, "_credentials", None)
+        if creds is None or not hasattr(creds, "refresh"):
+            return
+        try:
+            from google.auth.transport.requests import Request as GoogleAuthRequest
+
+            creds.refresh(GoogleAuthRequest())
+            logger.info("Refreshed GCS credentials after transient 403 error.")
+        except Exception as refresh_err:  # noqa: BLE001
+            logger.warning("Failed to refresh GCS credentials: %s", refresh_err)
+
+    def _execute_gcs_with_retry(self, operation, description: str, max_attempts: int = 3):
+        """GCS 操作を一時的な 403/429/5xx に対して指数バックオフ付きでリトライ実行する。"""
+        last_exc = None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                return operation()
+            except Exception as exc:
+                last_exc = exc
+                if attempt >= max_attempts or not self._is_retryable_gcs_error(exc):
+                    raise
+                backoff = 0.5 * (2 ** (attempt - 1))
+                logger.warning(
+                    "Transient GCS error during %s (attempt %s/%s): %s. Retrying in %.1fs...",
+                    description,
+                    attempt,
+                    max_attempts,
+                    exc,
+                    backoff,
+                )
+                if "403" in str(exc) or getattr(exc, "code", None) == 403:
+                    self._refresh_gcs_credentials()
+                time.sleep(backoff)
+        raise last_exc
+
     def upload_image_bytes(self, image_bytes: bytes, filename: str, content_type: str = "image/jpeg") -> str:
         """
         画像のバイナリデータをオブジェクトストレージにアップロードし、アクセス可能なURLを返します。
@@ -117,7 +173,10 @@ class ObjectStorageManager:
         if self.is_gcs:
             try:
                 blob = self.gcs_bucket.blob(filename)
-                blob.upload_from_string(image_bytes, content_type=content_type)
+                self._execute_gcs_with_retry(
+                    lambda: blob.upload_from_string(image_bytes, content_type=content_type),
+                    f"upload_image_bytes({filename})",
+                )
                 public_url = f"https://storage.googleapis.com/{self.bucket_name}/{filename}"
                 logger.info("Successfully uploaded image to GCS: %s", public_url)
                 return public_url
@@ -152,7 +211,10 @@ class ObjectStorageManager:
         if self.is_gcs:
             try:
                 blob = self.gcs_bucket.blob(key)
-                blob.upload_from_string(data, content_type=content_type)
+                self._execute_gcs_with_retry(
+                    lambda: blob.upload_from_string(data, content_type=content_type),
+                    f"upload_bytes({key})",
+                )
                 gcs_path = f"gs://{self.bucket_name}/{key}"
                 logger.info("Successfully uploaded bytes to GCS: %s", gcs_path)
                 return gcs_path
@@ -180,7 +242,10 @@ class ObjectStorageManager:
         if self.is_gcs:
             try:
                 blob = self.gcs_bucket.blob(key)
-                blob.upload_from_filename(local_path, content_type=content_type)
+                self._execute_gcs_with_retry(
+                    lambda: blob.upload_from_filename(local_path, content_type=content_type),
+                    f"upload_file({key})",
+                )
                 gcs_path = f"gs://{self.bucket_name}/{key}"
                 logger.info("Successfully uploaded file '%s' to GCS: %s", local_path, gcs_path)
                 return gcs_path

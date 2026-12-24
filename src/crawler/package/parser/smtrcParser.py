@@ -2,6 +2,7 @@ from package.utils.road_parser import apply_road_details_to_item
 import asyncio
 import datetime
 import logging
+import os
 import re
 
 from bs4 import BeautifulSoup
@@ -245,8 +246,32 @@ class SmtrcParser(ParserBase):
             return content_bytes
 
     @staticmethod
-    def _sync_smtrc_curl_cffi_get(url: str) -> tuple[int, bytes]:
+    def _get_smtrc_proxy_url() -> str | None:
+        return (
+            os.getenv("SMTRC_PROXY_URL", "").strip()
+            or os.getenv("RESIDENTIAL_PROXY_URL", "").strip()
+            or None
+        )
+
+    @classmethod
+    def _sync_smtrc_curl_cffi_get(cls, url: str) -> tuple[int, bytes]:
         from curl_cffi import requests as curl_requests
+
+        proxy_url = cls._get_smtrc_proxy_url()
+        if proxy_url:
+            proxies = {"http": proxy_url, "https": proxy_url}
+            try:
+                resp = curl_requests.get(url, impersonate="chrome124", proxies=proxies, timeout=20)
+                if int(resp.status_code) == 200 and len(resp.content) >= 1000:
+                    return int(resp.status_code), resp.content
+                logger.warning(
+                    "smtrc curl_cffi via proxy returned HTTP %s (%s bytes) for %s; falling back to direct",
+                    resp.status_code,
+                    len(resp.content),
+                    url,
+                )
+            except Exception as proxy_exc:  # noqa: BLE001
+                logger.warning("smtrc curl_cffi via proxy failed for %s: %s; falling back to direct", url, proxy_exc)
 
         resp = curl_requests.get(url, impersonate="chrome124", timeout=15)
         return int(resp.status_code), resp.content
