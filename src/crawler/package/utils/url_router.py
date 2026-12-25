@@ -1,7 +1,7 @@
 import importlib
 import logging
 import re
-from typing import Any
+from typing import Any, ClassVar
 
 from package.utils.property_type_detector import PropertyTypeDetector
 
@@ -82,11 +82,14 @@ ADCAST_DETAIL_PATTERN = re.compile(r"ad-cast\.info/")
 TOHO_DETAIL_PATTERN = re.compile(r"(?:th-yokohama\.com/|toho-house\.co\.jp/sch/detail\.php)")
 
 
+logger = logging.getLogger(__name__)
+
+
 class UrlRouter:
     """
     URL正規表現から対応サイト・物件種別・パーサーを解決するルーター
     """
-    ROUTES = [
+    ROUTES: ClassVar[list[dict[str, Any]]] = [
         # 三井のリハウス (Mitsui)
         {
             "pattern": re.compile(r"rehouse\.co\.jp/buy/mansion/bkdetail/"),
@@ -386,6 +389,7 @@ class UrlRouter:
                 ("kodate", "MisawaKodateParser", "MisawaKodate"),
                 ("tochi", "MisawaTochiParser", "MisawaTochi"),
                 ("invest_kodate", "MisawaInvestmentKodateParser", "MisawaInvestmentKodate"),
+                ("apartment", "MisawaInvestmentApartmentParser", "MisawaInvestmentApartment"),
                 ("invest_apartment", "MisawaInvestmentApartmentParser", "MisawaInvestmentApartment"),
             )
         ],
@@ -1125,13 +1129,17 @@ class UrlRouter:
         },
     ]
 
+    _PTYPE_CANDIDATES: ClassVar[dict[str, tuple[str, ...]]] = {
+        "invest_kodate": ("invest_kodate", "investmentkodate", "apartment", "kodate"),
+        "investmentkodate": ("invest_kodate", "investmentkodate", "kodate", "apartment"),
+        "apartment": ("apartment", "invest_apartment", "investmentapartment"),
+        "invest_apartment": ("invest_apartment", "apartment", "investmentapartment"),
+        "investmentapartment": ("apartment", "invest_apartment", "investmentapartment"),
+    }
+
     @classmethod
     def _find_best_route(cls, matched_routes: list[dict[str, Any]], target_ptype: str) -> dict[str, Any] | None:
-        candidate_ptypes = (
-            ("invest_kodate", "apartment", "kodate")
-            if target_ptype == "invest_kodate"
-            else (target_ptype,)
-        )
+        candidate_ptypes = cls._PTYPE_CANDIDATES.get(target_ptype, (target_ptype,))
         for cand in candidate_ptypes:
             for route in matched_routes:
                 if route["property_type"] == cand:
@@ -1215,7 +1223,7 @@ class UrlRouter:
             mod = importlib.import_module(route["parser_module"])
             parser_cls = getattr(mod, route["parser_cls"])
             return parser_cls()
-        except Exception as e:
-            logging.exception(f"Failed to instantiate parser {route.get('parser_cls')} from {route.get('parser_module')}: {e}")
+        except Exception:
+            logger.exception("Failed to instantiate parser %s from %s", route.get("parser_cls"), route.get("parser_module"))
             return None
 
