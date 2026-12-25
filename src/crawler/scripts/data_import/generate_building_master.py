@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 既存クロール物件データからの建物棟マスタ（BuildingMaster）自動抽出・集約インポート
 (scripts/data_import/generate_building_master.py)
@@ -10,7 +9,8 @@ DB（BuildingMaster）に一括登録・洗い替え（upsert）します。
 import logging
 import os
 import sys
-from collections import defaultdict
+import time
+
 from django.apps import apps
 
 _crawler_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -18,15 +18,62 @@ if _crawler_root not in sys.path:
     sys.path.insert(0, _crawler_root)
 
 import setup_env
+
 setup_env.init_environment()
 
 import realestateSettings
+
 realestateSettings.configure()
 
-from django.db import connection
+from django.db import OperationalError, close_old_connections, connection
 from package.models.building_master import BuildingMaster
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_UPSERT_CHUNK_SIZE = 500
+TRANSIENT_MYSQL_ERROR_CODES = frozenset({1205, 1213, 2006, 2013})
+
+
+def _is_transient_operational_error(exc: OperationalError) -> bool:
+    """MySQL一時的接続断(2006/2013)やロック競合(1205/1213)かを判定する。"""
+    args = getattr(exc, "args", ())
+    if args and isinstance(args[0], int) and args[0] in TRANSIENT_MYSQL_ERROR_CODES:
+        return True
+    msg = str(exc).lower()
+    return (
+        "lost connection to server" in msg
+        or "mysql server has gone away" in msg
+        or "deadlock found" in msg
+        or "lock wait timeout" in msg
+    )
+
+
+def _execute_upsert_chunk_with_retry(
+    sql: str,
+    params: list,
+    max_retries: int = 3,
+    base_delay: float = 1.0,
+) -> None:
+    """単一チャンクのバルクUPSERTを接続再確立・指数バックオフ付きで実行する。"""
+    for attempt in range(max_retries):
+        close_old_connections()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(sql, params)
+            return
+        except OperationalError as exc:
+            if not _is_transient_operational_error(exc) or attempt >= max_retries - 1:
+                raise
+            delay = base_delay * (2 ** attempt)
+            logger.warning(
+                "Transient DB error during BuildingMaster upsert (attempt %d/%d): %s. Reconnecting in %.1fs...",
+                attempt + 1,
+                max_retries,
+                exc,
+                delay,
+            )
+            connection.close()
+            time.sleep(delay)
 
 TARGET_MODELS = [
     "MitsuiMansion", "SumifuMansion", "TokyuMansion", "NomuraMansion",
@@ -103,50 +150,49 @@ def generate_and_sync_building_master(chunk_limit_per_model: int = 2000) -> int:
     logger.info("Aggregated %d unique buildings. Bulk upserting into BuildingMaster...", len(unique_buildings))
 
     items = list(unique_buildings.values())
-    chunk_size = 2000
+    chunk_size = DEFAULT_UPSERT_CHUNK_SIZE
     total_upserted = 0
 
-    with connection.cursor() as cursor:
-        for i in range(0, len(items), chunk_size):
-            chunk = items[i:i + chunk_size]
-            val_clauses = []
-            params = []
-            for b in chunk:
-                val_clauses.append("(%s, %s, %s, %s, %s, %s, %s, %s, '', '', '', '', '', '', '', '', '', '', NOW(), NOW())")
-                params.extend([
-                    b["raw_name"],
-                    b["normalized_name"],
-                    b["raw_address"],
-                    b["normalized_address"],
-                    b["built_year"],
-                    b["built_month"],
-                    b["structure_type"],
-                    b["total_units"],
-                ])
-            
-            table_name = BuildingMaster._meta.db_table
-            sql = f"""
-                INSERT INTO {table_name} (
-                    raw_name, normalized_name, raw_address, normalized_address,
-                    built_year, built_month, structure_type, total_units,
-                    developer_brand, developer_tier, contractor_name, contractor_tier,
-                    earthquake_resistance, hallway_type, management_company,
-                    management_type, manager_working_style, shared_facilities_json,
-                    created_at, updated_at
-                )
-                VALUES {','.join(val_clauses)}
-                ON DUPLICATE KEY UPDATE
-                    raw_name = VALUES(raw_name),
-                    raw_address = VALUES(raw_address),
-                    built_year = VALUES(built_year),
-                    built_month = VALUES(built_month),
-                    structure_type = VALUES(structure_type),
-                    total_units = VALUES(total_units),
-                    updated_at = NOW();
-            """
-            cursor.execute(sql, params)
-            total_upserted += len(chunk)
-            logger.info("Upserted %d / %d buildings...", total_upserted, len(items))
+    for i in range(0, len(items), chunk_size):
+        chunk = items[i:i + chunk_size]
+        val_clauses = []
+        params = []
+        for b in chunk:
+            val_clauses.append("(%s, %s, %s, %s, %s, %s, %s, %s, '', '', '', '', '', '', '', '', '', '', NOW(), NOW())")
+            params.extend([
+                b["raw_name"],
+                b["normalized_name"],
+                b["raw_address"],
+                b["normalized_address"],
+                b["built_year"],
+                b["built_month"],
+                b["structure_type"],
+                b["total_units"],
+            ])
+
+        table_name = BuildingMaster._meta.db_table
+        sql = f"""
+            INSERT INTO {table_name} (
+                raw_name, normalized_name, raw_address, normalized_address,
+                built_year, built_month, structure_type, total_units,
+                developer_brand, developer_tier, contractor_name, contractor_tier,
+                earthquake_resistance, hallway_type, management_company,
+                management_type, manager_working_style, shared_facilities_json,
+                created_at, updated_at
+            )
+            VALUES {','.join(val_clauses)}
+            ON DUPLICATE KEY UPDATE
+                raw_name = VALUES(raw_name),
+                raw_address = VALUES(raw_address),
+                built_year = VALUES(built_year),
+                built_month = VALUES(built_month),
+                structure_type = VALUES(structure_type),
+                total_units = VALUES(total_units),
+                updated_at = NOW();
+        """
+        _execute_upsert_chunk_with_retry(sql, params)
+        total_upserted += len(chunk)
+        logger.info("Upserted %d / %d buildings...", total_upserted, len(items))
 
     total = BuildingMaster.objects.count()
     logger.info("✅ BuildingMaster sync complete: Total=%d (Upserted=%d)", total, total_upserted)
