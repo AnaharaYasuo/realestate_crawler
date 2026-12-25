@@ -192,3 +192,44 @@ class TestTokyuParser:
         assert invest_kodate_parser._parseYoutoChiiki(soup, ik_specs) == "第一種低層住居専用地域"
 
 
+
+
+def test_tokyu_investment_apartment_fallback_from_remarks_text():
+    from decimal import Decimal
+    from bs4 import BeautifulSoup
+    from package.parser.tokyuParser import TokyuInvestmentApartmentParser
+
+    parser = TokyuInvestmentApartmentParser()
+    html = """
+    <html><body>
+      <div class="remarks">
+        ・戸数：3戸<br/>
+        ・稼働数：3/3　※満室稼働<br/>
+        ・年間収入：4,380,000円<br/>
+        ・表面利回り：5.76％<br/>
+      </div>
+    </body></html>
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    assert parser._parseAnnualRent(soup, specs={}) == 4380000
+    assert parser._parseGrossYield(soup, specs={}) == Decimal("5.76")
+
+
+def test_tokyu_investment_apartment_gross_yield_computed_from_annual_rent_and_price():
+    from decimal import Decimal
+    from bs4 import BeautifulSoup
+    from package.parser.tokyuParser import TokyuInvestmentApartmentParser
+
+    parser = TokyuInvestmentApartmentParser()
+    html = """
+    <html><body>
+      <div class="remarks">
+        ◆現在、5/6稼働中（駐車場3/4）<br/>
+        ◆満室想定賃料：3,460,800円<br/>
+      </div>
+    </body></html>
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    specs = {"価格": "5,000万円"}
+    assert parser._parseAnnualRent(soup, specs=specs) == 3460800
+    assert parser._parseGrossYield(soup, specs=specs) == Decimal("6.92")
