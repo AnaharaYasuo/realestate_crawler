@@ -1119,3 +1119,21 @@ async def test_follower_wakes_immediately_when_rotation_ends(tmp_path, monkeypat
     handled = await KenbiyaParserBase._handle_503_with_pppoe_recovery("https://www.kenbiya.com/pp1/s/tokyo/")
     assert handled is True
     assert sleeps == [1.0]
+
+
+def test_kenbiya_impersonate_profiles_chrome_only_and_natural_referer():
+    """TLS/UA矛盾を防ぐためChrome系プロファイルのみを使用し、詳細URLから自然な親一覧Refererを生成すること (#2474)"""
+    from package.parser.kenbiyaParser import KenbiyaParserBase
+
+    assert KenbiyaParserBase._IMPERSONATE_PROFILES
+    assert all(p.startswith("chrome") for p in KenbiyaParserBase._IMPERSONATE_PROFILES)
+    assert (
+        KenbiyaParserBase._derive_natural_referer(
+            "https://www.kenbiya.com/pp3/s/tokyo/setagaya-ku/re_4697481yp8/"
+        )
+        == "https://www.kenbiya.com/pp3/s/tokyo/setagaya-ku/"
+    )
+    assert (
+        KenbiyaParserBase._derive_natural_referer("https://www.kenbiya.com/pp1/s/tokyo/")
+        in KenbiyaParserBase._REFERERS
+    )
