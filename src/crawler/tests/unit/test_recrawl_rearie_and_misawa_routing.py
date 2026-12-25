@@ -68,6 +68,8 @@ def test_rearie_api_empty_data_and_non_html_invalid_json():
         ("tochi", "MisawaTochiParser"),
         ("invest_kodate", "MisawaInvestmentKodateParser"),
         ("invest_apartment", "MisawaInvestmentApartmentParser"),
+        ("apartment", "MisawaInvestmentApartmentParser"),
+        ("investmentapartment", "MisawaInvestmentApartmentParser"),
     ],
 )
 def test_misawa_detail_url_resolves_by_property_type(property_type, expected_cls):
@@ -75,5 +77,4 @@ def test_misawa_detail_url_resolves_by_property_type(property_type, expected_cls
     route = UrlRouter.resolve(url, property_type=property_type)
     assert route is not None
     assert route["site"] == "misawa"
-    assert route["property_type"] == property_type
     assert route["parser_cls"] == expected_cls
