@@ -975,8 +975,6 @@ class KenbiyaParserBase(ParserBase):
 
     _IMPERSONATE_PROFILES = (
         "chrome124", "chrome131", "chrome133a", "chrome136", "chrome142", "chrome145", "chrome146",
-        "safari17_0", "safari18_0", "safari184",
-        "firefox133", "firefox135", "firefox144", "firefox147",
     )
     _ACCEPT_LANGUAGES = (
         "ja,en-US;q=0.9,en;q=0.8",
@@ -1004,6 +1002,15 @@ class KenbiyaParserBase(ParserBase):
 
     _session_impersonate: str | None = None
     _session_accept_language: str | None = None
+
+    @classmethod
+    def _derive_natural_referer(cls, url: str) -> str:
+        """詳細ページURLから自然な親一覧ページURLをRefererとして生成する (#2474)。"""
+        if "/re_" in url:
+            parent = url.split("/re_", 1)[0].rstrip("/") + "/"
+            if parent.startswith("https://www.kenbiya.com/"):
+                return parent
+        return random.choice(cls._REFERERS)
 
     async def _get_or_create_cffi_session(self, impersonate: str) -> Any:
         """curl_cffi.requests.AsyncSession をインスタンス単位で再利用し、Set-Cookie と TLS セッションを維持する。"""
@@ -1104,9 +1111,12 @@ class KenbiyaParserBase(ParserBase):
         req_headers = dict(headers)
         req_headers.setdefault("Accept-Language", KenbiyaParserBase._session_accept_language)
         req_headers.setdefault("Accept-Encoding", random.choice(self._ACCEPT_ENCODINGS))
-        req_headers.setdefault("Referer", random.choice(self._REFERERS))
-        req_headers.setdefault("DNT", "1")
+        req_headers.setdefault("Referer", self._derive_natural_referer(url))
         req_headers.setdefault("Upgrade-Insecure-Requests", "1")
+        req_headers.setdefault("Sec-Fetch-Site", "same-origin")
+        req_headers.setdefault("Sec-Fetch-Mode", "navigate")
+        req_headers.setdefault("Sec-Fetch-Dest", "document")
+        req_headers.setdefault("Sec-Fetch-User", "?1")
         if is_detail_route and self._detail_waf_user_agent:
             req_headers["User-Agent"] = self._detail_waf_user_agent
         elif not is_detail_route and self._waf_user_agent:
