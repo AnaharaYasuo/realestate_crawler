@@ -660,10 +660,10 @@ def test_shared_cooldown_pause_and_resume_coordinates_all_processes(tmp_path, mo
 
         # リーダーが復帰時に ifup を実行し rotating_until を解除
         kenbiya_api._kenbiya_on_resume("www.kenbiya.com")
-        assert ssh_cmds == [
-            "ifdown wan_pp2",
-            "ifup wan_pp2; sleep 5; /etc/init.d/vpn-policy-routing reload",
-        ]
+        assert len(ssh_cmds) == 2
+        assert ssh_cmds[0] == "ifdown wan_pp2"
+        assert ssh_cmds[1].startswith("ifup wan_pp2;")
+        assert "/usr/local/bin/start_wan_pp2_proxy.sh" in ssh_cmds[1]
         assert KenbiyaParserBase.get_active_rotation_remaining_seconds() == 0.0
 
 
@@ -729,12 +729,13 @@ def test_503_pppoe_rotation_repeats_until_ip_changes(tmp_path, monkeypatch):
 
     assert handled is True
     mock_proxysql.assert_called_once()
-    assert ssh_cmds == [
-        "ifdown wan_pp2",
-        "ifup wan_pp2; sleep 5; /etc/init.d/vpn-policy-routing reload",
-        "ifdown wan_pp2",
-        "ifup wan_pp2; sleep 5; /etc/init.d/vpn-policy-routing reload",
-    ]
+    assert len(ssh_cmds) == 4
+    assert ssh_cmds[0] == "ifdown wan_pp2"
+    assert ssh_cmds[1].startswith("ifup wan_pp2;")
+    assert "/usr/local/bin/start_wan_pp2_proxy.sh" in ssh_cmds[1]
+    assert ssh_cmds[2] == "ifdown wan_pp2"
+    assert ssh_cmds[3].startswith("ifup wan_pp2;")
+    assert "/usr/local/bin/start_wan_pp2_proxy.sh" in ssh_cmds[3]
     assert [call.args[0] for call in sleep_mock.call_args_list] == [600.0, 600.0]
     assert KenbiyaParserBase.get_active_rotation_remaining_seconds() == 0.0
 

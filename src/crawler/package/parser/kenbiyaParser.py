@@ -821,22 +821,47 @@ class KenbiyaParserBase(ParserBase):
         cls._detail_waf_proxy_url = None
         cls._waf_cookie_version += 1
 
+    _waf_pw: Any = None
+    _waf_browsers: dict[str, Any] = {}
+
+    @classmethod
+    async def _get_persistent_waf_browser(cls, proxy_url: str | None = None) -> Any:
+        """WAF Cookie 取得用の実 Chrome をプロキシ単位で常駐保持し、毎回の起動・終了コストを削減する。"""
+        from playwright.async_api import async_playwright
+
+        key = proxy_url or ""
+        browser = cls._waf_browsers.get(key)
+        if browser is not None:
+            try:
+                if browser.is_connected():
+                    return browser
+            except Exception:
+                pass
+            cls._waf_browsers.pop(key, None)
+
+        if cls._waf_pw is None:
+            cls._waf_pw = await async_playwright().start()
+
+        launch_kwargs: dict[str, Any] = {
+            "channel": "chrome",
+            "headless": False,
+            "args": ["--disable-blink-features=AutomationControlled"],
+        }
+        if proxy_url:
+            launch_kwargs["proxy"] = {"server": proxy_url}
+        browser = await cls._waf_pw.chromium.launch(**launch_kwargs)
+        cls._waf_browsers[key] = browser
+        return browser
+
     @classmethod
     async def _fetch_chrome_waf_cookies(
         cls, proxy_url: str | None = None
     ) -> tuple[dict[str, str], str | None]:
-        """実 Chrome (headless=False) でトップページを開き WAF Cookie と User-Agent を取得する。"""
-        from playwright.async_api import async_playwright
-
-        async with async_playwright() as p:
-            launch_kwargs: dict[str, Any] = {
-                "channel": "chrome",
-                "headless": False,
-                "args": ["--disable-blink-features=AutomationControlled"],
-            }
-            if proxy_url:
-                launch_kwargs["proxy"] = {"server": proxy_url}
-            browser = await p.chromium.launch(**launch_kwargs)
+        """常駐 Chrome (headless=False) で新規コンテキストを開き WAF Cookie と User-Agent を高速取得する。"""
+        key = proxy_url or ""
+        for attempt in range(2):
+            browser = await cls._get_persistent_waf_browser(proxy_url=proxy_url)
+            context = None
             try:
                 context = await browser.new_context()
                 page = await context.new_page()
@@ -851,8 +876,22 @@ class KenbiyaParserBase(ParserBase):
                 ua = await page.evaluate("navigator.userAgent")
                 cookies = {c["name"]: c["value"] for c in await context.cookies()}
                 return cookies, ua
+            except Exception:
+                if attempt == 0:
+                    cls._waf_browsers.pop(key, None)
+                    try:
+                        await browser.close()
+                    except Exception:
+                        pass
+                    continue
+                raise
             finally:
-                await browser.close()
+                if context is not None:
+                    try:
+                        await context.close()
+                    except Exception:
+                        pass
+        return {}, None
 
     @classmethod
     async def _warmup_detail_waf_cookies(
