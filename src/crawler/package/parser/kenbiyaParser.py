@@ -827,16 +827,15 @@ class KenbiyaParserBase(ParserBase):
     @classmethod
     async def _get_persistent_waf_browser(cls, proxy_url: str | None = None) -> Any:
         """WAF Cookie 取得用の実 Chrome をプロキシ単位で常駐保持し、毎回の起動・終了コストを削減する。"""
+        import contextlib
         from playwright.async_api import async_playwright
 
         key = proxy_url or ""
         browser = cls._waf_browsers.get(key)
         if browser is not None:
-            try:
+            with contextlib.suppress(Exception):
                 if browser.is_connected():
                     return browser
-            except Exception:
-                pass
             cls._waf_browsers.pop(key, None)
 
         if cls._waf_pw is None:
@@ -858,6 +857,8 @@ class KenbiyaParserBase(ParserBase):
         cls, proxy_url: str | None = None
     ) -> tuple[dict[str, str], str | None]:
         """常駐 Chrome (headless=False) で新規コンテキストを開き WAF Cookie と User-Agent を高速取得する。"""
+        import contextlib
+
         key = proxy_url or ""
         for attempt in range(2):
             browser = await cls._get_persistent_waf_browser(proxy_url=proxy_url)
@@ -879,18 +880,14 @@ class KenbiyaParserBase(ParserBase):
             except Exception:
                 if attempt == 0:
                     cls._waf_browsers.pop(key, None)
-                    try:
+                    with contextlib.suppress(Exception):
                         await browser.close()
-                    except Exception:
-                        pass
                     continue
                 raise
             finally:
                 if context is not None:
-                    try:
+                    with contextlib.suppress(Exception):
                         await context.close()
-                    except Exception:
-                        pass
         return {}, None
 
     @classmethod
