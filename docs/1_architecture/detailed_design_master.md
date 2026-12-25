@@ -1116,3 +1116,13 @@ stateDiagram-v2
   - `DEFAULT_MAX_UPTIME_SEC` を `72_000.0`（20時間）へ引き上げ、日次フルクロール窓および ML パイプライン実行中の誤停止を防止する。
   - `--max-uptime-sec` CLI 引数（デフォルト: 環境変数 `PROXYSQL_MAX_UPTIME_SEC` または `DEFAULT_MAX_UPTIME_SEC`）を追加し、`check_and_stop_proxysql_instance` および `check_and_stop_proxysql_mig` フォールバック経路へ伝播する。
   - 20時間未満かつ Cloud Run Job 0件時は従来通り直近10分間ネットワーク受信量（閾値 1 MB）でアイドル判定し即時停止するため、アイドル課金は増加しない。
+
+
+### 健美家 PPPoE 高速ローテーション・WAF Chrome 常駐化 (#2469)
+- `reconnect_wan_pppoe()` は `ifup` 後に 0.5 秒間隔で IPv4 付与をポーリングし、`/usr/local/bin/start_<iface>_proxy.sh` が存在する場合は直接実行して Tinyproxy を即時再起動する（未存在時のみ `/etc/init.d/vpn-policy-routing reload` へフォールバック）。これにより 1 回のローテーション時間を約 38 秒から約 3 秒へ短縮する。
+- `KenbiyaParserBase._get_persistent_waf_browser()` / `_fetch_chrome_waf_cookies()` は WAF Cookie 取得用 Chrome ブラウザをプロキシ単位で常駐保持し、IP ローテーション時は新規コンテキストのみ作成・エラー時は自動再起動する。
+
+
+### 健美家 PPPoE ローテーション時のフォロワー待機短縮 (#2472)
+- `KenbiyaParserBase._handle_503_with_pppoe_recovery()` のフォロワー待機ループを最大 1.0 秒刻みポーリングに変更し、リーダーの高速ローテーション完了（`rotating_until=0.0`）直後に即復帰できるようにした。
+- `KenbiyaProxyRetry` の `Peer PPPoE rotation in progress` 待機時間を `min(max(1.0, rot_rem), 2.0)` に上限設定し、10〜32 秒の過剰スリープを解消した。

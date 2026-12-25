@@ -92,11 +92,22 @@ def disconnect_wan_pppoe(interface: str | None = None) -> str:
 
 
 def reconnect_wan_pppoe(interface: str | None = None) -> str:
-    """ルーター上の指定 PPPoE インターフェース（既定: wan_pp1）を再接続し、ルーティングをリロードする共通ヘルパー"""
+    """ルーター上の指定 PPPoE インターフェース（既定: wan_pp1）を再接続し、プロキシ/ルーティングを更新する共通ヘルパー"""
     from package.utils.router_controller import PPPOE_LIST_INTERFACE
 
     iface = interface or PPPOE_LIST_INTERFACE
-    return _run_router_ssh(f"ifup {iface}; sleep 5; /etc/init.d/vpn-policy-routing reload")
+    cmd = (
+        f"ifup {iface}; "
+        "i=0; while [ $i -lt 30 ]; do "
+        f"ip=$(ubus call network.interface.{iface} status 2>/dev/null "
+        "| jsonfilter -e '@[\"ipv4-address\"][0].address' 2>/dev/null); "
+        'if [ -n "$ip" ]; then break; fi; sleep 0.5; i=$((i+1)); done; '
+        f"if [ -x /usr/local/bin/start_{iface}_proxy.sh ]; then "
+        f"/usr/local/bin/start_{iface}_proxy.sh >/dev/null 2>&1; "
+        "else /etc/init.d/vpn-policy-routing reload >/dev/null 2>&1; fi; "
+        'echo "$ip"'
+    )
+    return _run_router_ssh(cmd)
 
 
 def _get_wan_pppoe_ip(interface: str | None = None) -> str | None:

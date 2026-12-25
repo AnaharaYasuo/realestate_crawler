@@ -660,10 +660,10 @@ def test_shared_cooldown_pause_and_resume_coordinates_all_processes(tmp_path, mo
 
         # リーダーが復帰時に ifup を実行し rotating_until を解除
         kenbiya_api._kenbiya_on_resume("www.kenbiya.com")
-        assert ssh_cmds == [
-            "ifdown wan_pp2",
-            "ifup wan_pp2; sleep 5; /etc/init.d/vpn-policy-routing reload",
-        ]
+        assert len(ssh_cmds) == 2
+        assert ssh_cmds[0] == "ifdown wan_pp2"
+        assert ssh_cmds[1].startswith("ifup wan_pp2;")
+        assert "/usr/local/bin/start_wan_pp2_proxy.sh" in ssh_cmds[1]
         assert KenbiyaParserBase.get_active_rotation_remaining_seconds() == 0.0
 
 
@@ -729,12 +729,13 @@ def test_503_pppoe_rotation_repeats_until_ip_changes(tmp_path, monkeypatch):
 
     assert handled is True
     mock_proxysql.assert_called_once()
-    assert ssh_cmds == [
-        "ifdown wan_pp2",
-        "ifup wan_pp2; sleep 5; /etc/init.d/vpn-policy-routing reload",
-        "ifdown wan_pp2",
-        "ifup wan_pp2; sleep 5; /etc/init.d/vpn-policy-routing reload",
-    ]
+    assert len(ssh_cmds) == 4
+    assert ssh_cmds[0] == "ifdown wan_pp2"
+    assert ssh_cmds[1].startswith("ifup wan_pp2;")
+    assert "/usr/local/bin/start_wan_pp2_proxy.sh" in ssh_cmds[1]
+    assert ssh_cmds[2] == "ifdown wan_pp2"
+    assert ssh_cmds[3].startswith("ifup wan_pp2;")
+    assert "/usr/local/bin/start_wan_pp2_proxy.sh" in ssh_cmds[3]
     assert [call.args[0] for call in sleep_mock.call_args_list] == [600.0, 600.0]
     assert KenbiyaParserBase.get_active_rotation_remaining_seconds() == 0.0
 
@@ -1015,3 +1016,106 @@ def test_kenbiya_parse_traffic_bus_followed_by_walk_route():
 
 
 
+
+
+@pytest.mark.asyncio
+async def test_persistent_waf_browser_reuses_and_recovers(monkeypatch):
+    """WAF Cookie 取得用 Chrome が常駐再利用され、失敗時は自動再起動されること (#2469)"""
+    from unittest.mock import AsyncMock, MagicMock
+    from package.parser.kenbiyaParser import KenbiyaParserBase
+
+    KenbiyaParserBase._waf_pw = None
+    KenbiyaParserBase._waf_browsers = {}
+
+    launch_calls = []
+
+    def _make_browser(fail_once: bool = False):
+        b = MagicMock()
+        b.is_connected.return_value = True
+        b.close = AsyncMock()
+        ctx = MagicMock()
+        ctx.close = AsyncMock()
+        ctx.cookies = AsyncMock(return_value=[{"name": "waf", "value": "ok"}])
+        page = MagicMock()
+        page.add_init_script = AsyncMock()
+        page.goto = AsyncMock(side_effect=RuntimeError("boom") if fail_once else None)
+        page.evaluate = AsyncMock(return_value="Mozilla/5.0 Test")
+        ctx.new_page = AsyncMock(return_value=page)
+        b.new_context = AsyncMock(return_value=ctx)
+        return b
+
+    b1 = _make_browser(fail_once=False)
+    b2 = _make_browser(fail_once=True)
+    b3 = _make_browser(fail_once=False)
+    browsers_iter = iter([b1, b2, b3])
+
+    class _FakeChromium:
+        async def launch(self, **kwargs):
+            launch_calls.append(kwargs)
+            return next(browsers_iter)
+
+    class _FakePW:
+        chromium = _FakeChromium()
+
+    class _FakeAsyncPW:
+        async def start(self):
+            return _FakePW()
+
+    import playwright.async_api as pw_mod
+
+    monkeypatch.setattr(pw_mod, "async_playwright", lambda: _FakeAsyncPW())
+
+    # 1st & 2nd call reuse same browser (b1)
+    c1, ua1 = await KenbiyaParserBase._fetch_chrome_waf_cookies(proxy_url="http://192.168.8.1:8882")
+    c2, ua2 = await KenbiyaParserBase._fetch_chrome_waf_cookies(proxy_url="http://192.168.8.1:8882")
+    assert c1 == {"waf": "ok"} and ua1 == "Mozilla/5.0 Test"
+    assert c2 == {"waf": "ok"} and ua2 == "Mozilla/5.0 Test"
+    assert len(launch_calls) == 1
+
+    # Simulate disconnect -> launches b2 (fails once) -> auto-recovers with b3
+    b1.is_connected.return_value = False
+    c3, ua3 = await KenbiyaParserBase._fetch_chrome_waf_cookies(proxy_url="http://192.168.8.1:8882")
+    assert c3 == {"waf": "ok"} and ua3 == "Mozilla/5.0 Test"
+    assert len(launch_calls) == 3
+    b2.close.assert_awaited_once()
+
+    KenbiyaParserBase._waf_pw = None
+    KenbiyaParserBase._waf_browsers = {}
+
+
+@pytest.mark.asyncio
+async def test_follower_wakes_immediately_when_rotation_ends(tmp_path, monkeypatch):
+    """フォロワーが rotating_until 解除を <=1.0s 刻みで検知して即復帰すること (#2472)"""
+    import time
+    from unittest.mock import AsyncMock
+    from package.parser.kenbiyaParser import KenbiyaParserBase
+
+    state_file = tmp_path / "state.json"
+    monkeypatch.setenv("KENBIYA_THROTTLE_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_CROSS_PROCESS_LOCK_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_503_PPPOE_RECOVERY_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_RATE_LIMIT_STATE_FILE", str(state_file))
+    monkeypatch.setenv("GL_ROUTER_PASSWORD", "dummy")
+
+    # リーダーが rotating_until を 20秒後に設定した状態を模擬
+    now = time.time()
+    KenbiyaParserBase._write_shared_state(
+        str(state_file),
+        {"rotating_until": now + 20.0, "last_request_time": now + 20.0, "request_timestamps": []},
+    )
+
+    sleeps = []
+
+    async def fake_sleep(sec):
+        sleeps.append(sec)
+        # 1回目の 1.0s スリープ中にリーダーがローテーション完了した想定
+        KenbiyaParserBase._write_shared_state(
+            str(state_file),
+            {"rotating_until": 0.0, "last_request_time": time.time(), "request_timestamps": []},
+        )
+
+    monkeypatch.setattr("asyncio.sleep", fake_sleep)
+
+    handled = await KenbiyaParserBase._handle_503_with_pppoe_recovery("https://www.kenbiya.com/pp1/s/tokyo/")
+    assert handled is True
+    assert sleeps == [1.0]

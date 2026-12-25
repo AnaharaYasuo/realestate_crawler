@@ -491,10 +491,11 @@ class KenbiyaParserBase(ParserBase):
             await cls._rotate_pppoe_ip(url, wait_sec, state_path, lock_path, interface=iface)
         elif sleep_duration > 0:
             while sleep_duration > 0:
+                chunk_sleep = min(sleep_duration, 1.0)
                 logging.info(
-                    f"[Kenbiya503Recovery] Another process is rotating PPPoE; sleeping {sleep_duration:.1f}s before resuming ({url})"
+                    f"[Kenbiya503Recovery] Another process is rotating PPPoE; sleeping {chunk_sleep:.1f}s (rem {sleep_duration:.1f}s) before resuming ({url})"
                 )
-                await asyncio.sleep(sleep_duration)
+                await asyncio.sleep(chunk_sleep)
                 sleep_duration = cls.get_active_rotation_remaining_seconds(state_url)
             await cls._sleep_recovery_resume_jitter(url)
         return True
@@ -821,22 +822,48 @@ class KenbiyaParserBase(ParserBase):
         cls._detail_waf_proxy_url = None
         cls._waf_cookie_version += 1
 
+    _waf_pw: Any = None
+    _waf_browsers: dict[str, Any] = {}
+
+    @classmethod
+    async def _get_persistent_waf_browser(cls, proxy_url: str | None = None) -> Any:
+        """WAF Cookie 取得用の実 Chrome をプロキシ単位で常駐保持し、毎回の起動・終了コストを削減する。"""
+        import contextlib
+        from playwright.async_api import async_playwright
+
+        key = proxy_url or ""
+        browser = cls._waf_browsers.get(key)
+        if browser is not None:
+            with contextlib.suppress(Exception):
+                if browser.is_connected():
+                    return browser
+            cls._waf_browsers.pop(key, None)
+
+        if cls._waf_pw is None:
+            cls._waf_pw = await async_playwright().start()
+
+        launch_kwargs: dict[str, Any] = {
+            "channel": "chrome",
+            "headless": False,
+            "args": ["--disable-blink-features=AutomationControlled"],
+        }
+        if proxy_url:
+            launch_kwargs["proxy"] = {"server": proxy_url}
+        browser = await cls._waf_pw.chromium.launch(**launch_kwargs)
+        cls._waf_browsers[key] = browser
+        return browser
+
     @classmethod
     async def _fetch_chrome_waf_cookies(
         cls, proxy_url: str | None = None
     ) -> tuple[dict[str, str], str | None]:
-        """実 Chrome (headless=False) でトップページを開き WAF Cookie と User-Agent を取得する。"""
-        from playwright.async_api import async_playwright
+        """常駐 Chrome (headless=False) で新規コンテキストを開き WAF Cookie と User-Agent を高速取得する。"""
+        import contextlib
 
-        async with async_playwright() as p:
-            launch_kwargs: dict[str, Any] = {
-                "channel": "chrome",
-                "headless": False,
-                "args": ["--disable-blink-features=AutomationControlled"],
-            }
-            if proxy_url:
-                launch_kwargs["proxy"] = {"server": proxy_url}
-            browser = await p.chromium.launch(**launch_kwargs)
+        key = proxy_url or ""
+        for attempt in range(2):
+            browser = await cls._get_persistent_waf_browser(proxy_url=proxy_url)
+            context = None
             try:
                 context = await browser.new_context()
                 page = await context.new_page()
@@ -851,8 +878,18 @@ class KenbiyaParserBase(ParserBase):
                 ua = await page.evaluate("navigator.userAgent")
                 cookies = {c["name"]: c["value"] for c in await context.cookies()}
                 return cookies, ua
+            except Exception:
+                if attempt == 0:
+                    cls._waf_browsers.pop(key, None)
+                    with contextlib.suppress(Exception):
+                        await browser.close()
+                    continue
+                raise
             finally:
-                await browser.close()
+                if context is not None:
+                    with contextlib.suppress(Exception):
+                        await context.close()
+        return {}, None
 
     @classmethod
     async def _warmup_detail_waf_cookies(
@@ -1187,7 +1224,7 @@ class KenbiyaParserBase(ParserBase):
                 rot_waits = getattr(self, "_proxy_rotation_waits", 0) + 1
                 self._proxy_rotation_waits = rot_waits
                 if rot_waits <= 30:
-                    wait_sec = max(10.0, rot_rem + 5.0)
+                    wait_sec = min(max(1.0, rot_rem), 2.0)
                     logging.warning(
                         f"[KenbiyaProxyRetry] Peer PPPoE rotation in progress ({url}); "
                         f"sleeping {wait_sec:.1f}s without counting toward ServerDown "
