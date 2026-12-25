@@ -37,8 +37,8 @@
 ### 投資指標 (Investment Metrics)
 | 項目名 (th) | モデルフィールド | 備考 |
 | :--- | :--- | :--- |
-| **表面利回り** | `grossYield` | % |
-| **満室時想定年収** | `annualRent` | 万円/年 |
+| **表面利回り** | `grossYield` | %（スペック表・`item-data` に未記載の場合は備考フリーテキストの `表面利回り：X.XX％` 等から抽出し、さらに未記載かつ `annualRent`・`price` が取得できた場合は `annualRent / price * 100` で算出する） |
+| **満室時想定年収** | `annualRent` | 円/年（スペック表・`item-data` に未記載の場合は備考フリーテキストの `年間収入：X,XXX,XXX円` / `満室想定賃料：X,XXX,XXX円` 等からフォールバック抽出する） |
 | **現況** | `currentStatus` | 賃貸中, 空室など |
 
 ### 抽出ルール

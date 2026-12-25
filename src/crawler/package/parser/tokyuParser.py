@@ -1707,6 +1707,28 @@ class TokyuInvestmentParser(InvestmentParser, InvestmentParserBase):
             pass
         return None
 
+    @staticmethod
+    def _extract_gross_yield_from_text(response: BeautifulSoup) -> Decimal | None:
+        text = response.get_text(" ", strip=True) if response else ""
+        match = re.search(
+            r"(?:表面利回り|想定利回り|予定利回り|現行利回り|利回り)\s*[：:]\s*(\d+(?:\.\d+)?)\s*[%％]",
+            text,
+        )
+        return Decimal(match.group(1)) if match else None
+
+    @staticmethod
+    def _extract_annual_rent_from_text(response: BeautifulSoup) -> int | None:
+        text = response.get_text(" ", strip=True) if response else ""
+        match = re.search(
+            r"(?:年間収入|満室想定賃料|年間想定賃料|想定年収|満室時想定年収)\s*[：:]\s*([\d,]+(?:\.\d+)?)\s*(万円|円)",
+            text,
+        )
+        if not match:
+            return None
+        num_val = float(match.group(1).replace(",", ""))
+        unit = match.group(2)
+        return round(num_val * 10000) if unit == "万円" else round(num_val)
+
     def _parseGrossYield(self, response: BeautifulSoup, specs=None) -> Decimal | None:
         if specs is None:
             specs = self._scrape_specs(response)
@@ -1725,7 +1747,16 @@ class TokyuInvestmentParser(InvestmentParser, InvestmentParserBase):
             if fallback:
                 val_str = fallback
         match = re.search(r"(\d+(\.\d+)?)", val_str or "")
-        return Decimal(match.group(1)) if match else None
+        if match:
+            return Decimal(match.group(1))
+        text_yield = self._extract_gross_yield_from_text(response)
+        if text_yield is not None:
+            return text_yield
+        annual_rent = self._parseAnnualRent(response, specs)
+        price = self._parsePrice(response, specs)
+        if annual_rent and price and price > 0:
+            return Decimal(str(round((annual_rent / price) * 100, 2)))
+        return None
 
     def _parseAnnualRent(self, response: BeautifulSoup, specs=None) -> int | None:
         if specs is None:
@@ -1747,7 +1778,7 @@ class TokyuInvestmentParser(InvestmentParser, InvestmentParserBase):
                 return converter.parse_price(raw)
         except (TypeError, ValueError, AttributeError):
             pass
-        return None
+        return self._extract_annual_rent_from_text(response)
 
     def _parseCurrentStatus(self, response: BeautifulSoup, specs=None) -> str:
         if specs is None: specs = self._scrape_specs(response)
