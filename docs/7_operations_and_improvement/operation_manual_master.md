@@ -203,3 +203,8 @@ python src/crawler/scripts/ops/run_ttl_expired_recrawl.py --ensure-local-prod-in
 - VM 起動直後や一時的なネットワーク揺らぎで `apt-get` / `pip` / DNS 解決（`Temporary failure resolving`、`5(REFUSED)` 等）が失敗しても、「Turbo mode が未有効」と誤認してタスク停止・ユーザーへの設定要求を行ってはならない。15〜30 秒待機してリトライし、疎通回復後に最後まで自律継続する。
 - セキュリティフックにより `gcloud` CLI がブロックされる環境でも停止せず、`GCP_SA_KEY_JSON` から `/tmp/gcp_sa.json` を書き出して `GOOGLE_APPLICATION_CREDENTIALS=/tmp/gcp_sa.json` による Pure-Python GCE/IAP バックエンド（`package.utils.gcp_iap_tunnel.GceRestClient` / `PurePythonIapTunnelServer`）で続行する。
 
+## BuildingMaster バルク UPSERT の MySQL Error 2013 耐性強化 (Issue #2482)
+- `src/crawler/scripts/data_import/generate_building_master.py` の `generate_and_sync_building_master()` において、バルク `INSERT ... ON DUPLICATE KEY UPDATE` のチャンクサイズを `2000` から `DEFAULT_UPSERT_CHUNK_SIZE = 500` へ縮小し、単一クエリの実行時間およびロック保持時間を抑える。
+- `_execute_upsert_chunk_with_retry()` により、各チャンク実行前に `close_old_connections()` を呼び出し、MySQL の一時的接続断・ロック競合（`OperationalError` コード `2013` / `2006` / `1213` / `1205`）発生時は `connection.close()` で壊れたコネクションを破棄した上で指数バックオフ付きで最大3回リトライする。
+
+
