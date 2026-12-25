@@ -974,7 +974,7 @@ class KenbiyaParserBase(ParserBase):
         return False
 
     _IMPERSONATE_PROFILES = (
-        "chrome131", "chrome133a", "chrome136", "chrome142", "chrome145", "chrome146",
+        "chrome124", "chrome131", "chrome133a", "chrome136", "chrome142", "chrome145", "chrome146",
     )
     _ACCEPT_LANGUAGES = (
         "ja,en-US;q=0.9,en;q=0.8",
