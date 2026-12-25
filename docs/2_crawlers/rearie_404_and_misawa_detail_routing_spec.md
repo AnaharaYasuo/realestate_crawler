@@ -11,4 +11,7 @@
   - API レスポンスの JSON デコードに失敗し、先頭が HTML（`<!doctype html` または `<html`）である場合は `ListingEndedException` を送出する。
   - `res_json.get("data", res_json)` が空または dict 以外の場合も `ListingEndedException` を送出する。
 - `UrlRouter.ROUTES`:
-  - `realestate\.misawa\.co\.jp/search/sale/detail/` に対して `mansion` / `kodate` / `tochi` / `investment` / `invest_kodate` / `invest_apartment` の各パーサー・モデルルートを登録し、`property_type` 指定時に一意に解決する。
+  - `realestate\.misawa\.co\.jp/search/sale/detail/` に対して `mansion` / `kodate` / `tochi` / `investment` / `invest_kodate` / `invest_apartment` / `apartment` の各パーサー・モデルルートを登録し、`property_type` 指定時に一意に解決する (#2133, #2477)。
+- `UrlRouter._find_best_route`:
+  - `_PTYPE_CANDIDATES` により、`apartment` ⇔ `invest_apartment` ⇔ `investmentapartment`、および `invest_kodate` ⇔ `investmentkodate` ⇔ `kodate` の表記揺れを相互吸収して解決する (#2477)。
+
