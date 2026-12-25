@@ -491,10 +491,11 @@ class KenbiyaParserBase(ParserBase):
             await cls._rotate_pppoe_ip(url, wait_sec, state_path, lock_path, interface=iface)
         elif sleep_duration > 0:
             while sleep_duration > 0:
+                chunk_sleep = min(sleep_duration, 1.0)
                 logging.info(
-                    f"[Kenbiya503Recovery] Another process is rotating PPPoE; sleeping {sleep_duration:.1f}s before resuming ({url})"
+                    f"[Kenbiya503Recovery] Another process is rotating PPPoE; sleeping {chunk_sleep:.1f}s (rem {sleep_duration:.1f}s) before resuming ({url})"
                 )
-                await asyncio.sleep(sleep_duration)
+                await asyncio.sleep(chunk_sleep)
                 sleep_duration = cls.get_active_rotation_remaining_seconds(state_url)
             await cls._sleep_recovery_resume_jitter(url)
         return True
@@ -1223,7 +1224,7 @@ class KenbiyaParserBase(ParserBase):
                 rot_waits = getattr(self, "_proxy_rotation_waits", 0) + 1
                 self._proxy_rotation_waits = rot_waits
                 if rot_waits <= 30:
-                    wait_sec = max(10.0, rot_rem + 5.0)
+                    wait_sec = min(max(1.0, rot_rem), 2.0)
                     logging.warning(
                         f"[KenbiyaProxyRetry] Peer PPPoE rotation in progress ({url}); "
                         f"sleeping {wait_sec:.1f}s without counting toward ServerDown "

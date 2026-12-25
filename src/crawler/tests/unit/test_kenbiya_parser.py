@@ -1081,3 +1081,41 @@ async def test_persistent_waf_browser_reuses_and_recovers(monkeypatch):
 
     KenbiyaParserBase._waf_pw = None
     KenbiyaParserBase._waf_browsers = {}
+
+
+@pytest.mark.asyncio
+async def test_follower_wakes_immediately_when_rotation_ends(tmp_path, monkeypatch):
+    """フォロワーが rotating_until 解除を <=1.0s 刻みで検知して即復帰すること (#2472)"""
+    import time
+    from unittest.mock import AsyncMock
+    from package.parser.kenbiyaParser import KenbiyaParserBase
+
+    state_file = tmp_path / "state.json"
+    monkeypatch.setenv("KENBIYA_THROTTLE_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_CROSS_PROCESS_LOCK_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_503_PPPOE_RECOVERY_DISABLED", "false")
+    monkeypatch.setenv("KENBIYA_RATE_LIMIT_STATE_FILE", str(state_file))
+    monkeypatch.setenv("GL_ROUTER_PASSWORD", "dummy")
+
+    # リーダーが rotating_until を 20秒後に設定した状態を模擬
+    now = time.time()
+    KenbiyaParserBase._write_shared_state(
+        str(state_file),
+        {"rotating_until": now + 20.0, "last_request_time": now + 20.0, "request_timestamps": []},
+    )
+
+    sleeps = []
+
+    async def fake_sleep(sec):
+        sleeps.append(sec)
+        # 1回目の 1.0s スリープ中にリーダーがローテーション完了した想定
+        KenbiyaParserBase._write_shared_state(
+            str(state_file),
+            {"rotating_until": 0.0, "last_request_time": time.time(), "request_timestamps": []},
+        )
+
+    monkeypatch.setattr("asyncio.sleep", fake_sleep)
+
+    handled = await KenbiyaParserBase._handle_503_with_pppoe_recovery("https://www.kenbiya.com/pp1/s/tokyo/")
+    assert handled is True
+    assert sleeps == [1.0]
