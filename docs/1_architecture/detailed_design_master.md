@@ -1126,3 +1126,8 @@ stateDiagram-v2
 ### 健美家 PPPoE ローテーション時のフォロワー待機短縮 (#2472)
 - `KenbiyaParserBase._handle_503_with_pppoe_recovery()` のフォロワー待機ループを最大 1.0 秒刻みポーリングに変更し、リーダーの高速ローテーション完了（`rotating_until=0.0`）直後に即復帰できるようにした。
 - `KenbiyaProxyRetry` の `Peer PPPoE rotation in progress` 待機時間を `min(max(1.0, rot_rem), 2.0)` に上限設定し、10〜32 秒の過剰スリープを解消した。
+
+
+### 健美家 curl_cffi TLS/UA 整合性・自然な Referer / Sec-Fetch ヘッダ付与 (#2474)
+- WAF Cookie と User-Agent を実 Chrome から取得しているため、`KenbiyaParserBase._IMPERSONATE_PROFILES` を Chrome 系プロファイルのみに統一し、Safari/Firefox TLS フィンガープリントとの矛盾による 503 ブロックを防止する。
+- 詳細ページ取得時の `Referer` を親一覧パス（例: `/pp3/s/tokyo/setagaya-ku/`）から自然導出し、標準の `Sec-Fetch-Site/Mode/Dest/User` ナビゲーションヘッダを付与する。
