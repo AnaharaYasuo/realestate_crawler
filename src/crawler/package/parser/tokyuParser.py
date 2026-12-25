@@ -1720,7 +1720,7 @@ class TokyuInvestmentParser(InvestmentParser, InvestmentParserBase):
     def _extract_annual_rent_from_text(response: BeautifulSoup) -> int | None:
         text = response.get_text(" ", strip=True) if response else ""
         match = re.search(
-            r"(?:年間収入|満室想定賃料|年間想定賃料|想定年収|満室時想定年収)\s*[：:]\s*([0-9,]+(?:\.[0-9]+)?)\s*(万円|円)",
+            r"(?:年間収入|満室想定賃料|年間想定賃料|想定年収|満室時想定年収)\s*[：:]\s*([\d,]+(?:\.\d+)?)\s*(万円|円)",
             text,
         )
         if not match:
