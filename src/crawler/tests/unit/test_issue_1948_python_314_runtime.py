@@ -26,3 +26,14 @@ def test_dockerfile_excludes_unused_os_packages():
     for pkg in ("cron", "curl", "git"):
         assert pkg not in apt_lines, f"Dockerfile に不要な OS パッケージ {pkg} が含まれています"
 
+
+def test_dockerfile_removes_cached_poetry_manifests_after_install():
+    """キャッシュ用に /app へコピーした pyproject.toml / poetry.lock を poetry install 後に削除すること (Issue #2496)"""
+    dockerfile = (_repo_root() / "Dockerfile").read_text(encoding="utf-8")
+    install_idx = dockerfile.find("poetry install")
+    assert install_idx != -1, "Dockerfile に poetry install が見つかりません"
+    after_install = dockerfile[install_idx:]
+    assert "rm -f /app/pyproject.toml /app/poetry.lock" in after_install, (
+        "Dockerfile で poetry install 後に /app/pyproject.toml と /app/poetry.lock を削除する必要があります"
+    )
+
