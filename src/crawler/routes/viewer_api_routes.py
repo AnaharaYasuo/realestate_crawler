@@ -734,7 +734,8 @@ def handle_viewer_profiles():
         created = create_user_profile(user_email, payload)
         return jsonify(created), 201
     except ValueError as exc:
-        return _error_response(str(exc), 400)
+        logger.warning("Invalid viewer profile payload: %s", exc)
+        return _error_response("Invalid profile payload.", 400)
     except Exception:
         logger.exception("Failed to handle viewer profiles")
         return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
@@ -764,7 +765,8 @@ def handle_viewer_profile_detail(profile_id: int):
             return _error_response("Profile not found.", 404)
         return jsonify(updated), 200
     except ValueError as exc:
-        return _error_response(str(exc), 400)
+        logger.warning("Invalid viewer profile update payload: %s", exc)
+        return _error_response("Invalid profile payload.", 400)
     except Exception:
         logger.exception("Failed to update/delete viewer profile")
         return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
@@ -787,7 +789,8 @@ def put_viewer_triage(evaluation_id: int):
             return _error_response("Property evaluation not found.", 404)
         return jsonify(result), 200
     except ValueError as exc:
-        return _error_response(str(exc), 400)
+        logger.warning("Invalid viewer triage payload: %s", exc)
+        return _error_response("Invalid triage payload.", 400)
     except Exception:
         logger.exception("Failed to upsert viewer triage")
         return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
