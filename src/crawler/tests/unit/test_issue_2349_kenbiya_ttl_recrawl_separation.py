@@ -74,7 +74,8 @@ class TestRunKenbiyaTtlRecrawl:
         assert ns.exclude_company is None
         assert ns.include_kenbiya is True
         assert ns.ttl_days == 14
-        assert ns.company_ratio_quota == 14
+        assert ns.company_ratio_quota is None
+        assert ns.daily_quota is None
         assert ns.concurrency == 1
         assert ns.domain_concurrency == 1
         assert ns.weak_domain_concurrency == 1
@@ -154,6 +155,13 @@ def test_windows_scheduled_task_scripts_exist_and_separate_kenbiya() -> None:
     kenbiya_text = kenbiya_ps1.read_text(encoding="utf-8")
     assert "RealEstateCrawler_DailyKenbiyaTtlRecrawl" in kenbiya_text
     assert "run_kenbiya_ttl_recrawl.py" in kenbiya_text
+    assert "--ttl-days 14" in kenbiya_text
+    assert "--company-ratio-quota" not in kenbiya_text
+    assert "--daily-quota" not in kenbiya_text
 
     all_text = all_ps1.read_text(encoding="utf-8")
     assert "--exclude-company kenbiya" in all_text
+    assert "--ttl-days 14" in all_text
+    assert "--company-ratio-quota" not in all_text
+    assert "--daily-quota" not in all_text
+

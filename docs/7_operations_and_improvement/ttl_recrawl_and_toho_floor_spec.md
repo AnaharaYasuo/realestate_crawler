@@ -213,6 +213,18 @@ Issue #2220 / #2232 で純 Python の GCE REST API / IAP WebSocket v4 トンネ�
   - `all_urls` に `entry.target.property_url` と `entry.item.pageUrl` の双方を含め、`PropertyEvaluation` の一括検索条件に `Q(property_url__in=url_candidates) | Q(pk__in=eval_ids)` を適用する（`eval_ids` が空の場合は従来通り `property_url__in` のみで後方互換維持）。
   - 同一正規化URLキーに属する全 `PropertyEvaluation` 行および `entry.target.evaluation_id` 該当行のうち、正規化済み代表行（`canonical_eval`）へ最新状態（`active`/`delisted`/`parser_failed`）を反映した上で、残余の重複行すべてを `is_published=False`・`delisted_at` 設定・`last_detail_fetched_at=now_ts`・`needs_recrawl=False` で自動退避（`bulk_update`）する。
 
+---
 
+## 追記 (2026-12-26 / Issue #2513): 14日TTL超過物件の日次再クロールにおける 1/14・日次上限クォータ制限の撤廃（全件対象化）
 
+### 1. 背景
+初期の大量未更新物件スパイク消化が完了し、定常運用フェーズでは 14日TTL を超過した掲載中物件を毎日全件対象としても処理可能となったため、全社 1/14 平準化制限（`--company-ratio-quota 14`）および日次上限（`--daily-quota 8500`）を標準運用から撤廃する。
 
+### 2. 仕様
+- **標準日次運用方針**:
+  - 14日TTL（`--ttl-days 14`）を超過している掲載中物件は、全社・全件を毎日の再クロール対象とする（`--company-ratio-quota` / `--daily-quota` は標準運用では指定しない）。
+  - CLI オプション（`--company-ratio-quota`, `--daily-quota`, `--company-quota`）自体は緊急時の手動制御および後方互換性のために引き続き保持する（デフォルト `None`）。
+- **健美家専用ローカルランナー (`src/crawler/scripts/ops/run_kenbiya_ttl_recrawl.py`)**:
+  - `DEFAULT_KENBIYA_COMPANY_RATIO_QUOTA` を `14` から `None` に変更し、未指定時は 14日超過した健美家物件を全件対象とする。
+- **定期タスク登録スクリプト (`setup_daily_ttl_recrawl_task.ps1`, `setup_daily_kenbiya_ttl_recrawl_task.ps1`)**:
+  - `--company-ratio-quota 14` および `--daily-quota 8500` を引数から削除し、`--ttl-days 14` 全件対象で登録する。
