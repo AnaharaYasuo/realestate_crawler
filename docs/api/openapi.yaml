@@ -332,6 +332,118 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
         '500':
           $ref: '#/components/responses/ErrorResponse'
+  /api/viewer/recommendation-filters:
+    get:
+      tags:
+      - Viewer & Tax Simulation
+      summary: 割安物件ピックアップ用フィルタ設定・デフォルト値・UIスキーマを取得
+      description: 'Cloud SQL（recommendation_filter_config）に永続化された割安物件ピックアップ一次フィルタ設定、ビルトインデフォルト値、および将来UI編集画面向けのフォームスキーマ定義を返却します
+        (Issue #2495)。'
+      security: *id001
+      parameters:
+      - name: config_key
+        in: query
+        required: false
+        schema:
+          type: string
+          default: default
+        description: '対象の設定キー（デフォルト: default）'
+      responses:
+        '200':
+          description: フィルタ設定取得成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecommendationFilterConfigResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/ErrorResponse'
+    put:
+      tags:
+      - Viewer & Tax Simulation
+      summary: 割安物件ピックアップ用フィルタ設定を全量更新または初期値リセット
+      description: '割安物件ピックアップ一次フィルタ設定をバリデーションの上 Cloud SQL に保存します。expected_version 指定時は楽観ロックを検証し、競合時は 409 Conflict を返します。reset=true
+        指定時はビルトインデフォルト値へリセットします (Issue #2495)。'
+      security: *id001
+      parameters:
+      - name: config_key
+        in: query
+        required: false
+        schema:
+          type: string
+          default: default
+        description: '対象の設定キー（デフォルト: default）'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecommendationFilterConfigWriteRequest'
+      responses:
+        '200':
+          description: フィルタ設定更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecommendationFilterConfigResponse'
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          description: 楽観ロックバージョン競合
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecommendationFilterConfigConflictResponse'
+        '500':
+          $ref: '#/components/responses/ErrorResponse'
+    patch:
+      tags:
+      - Viewer & Tax Simulation
+      summary: 割安物件ピックアップ用フィルタ設定を部分更新
+      description: '現在の Cloud SQL 設定をベースに指定フィールドのみ部分マージ更新します。expected_version による楽観ロックに対応します (Issue #2495)。'
+      security: *id001
+      parameters:
+      - name: config_key
+        in: query
+        required: false
+        schema:
+          type: string
+          default: default
+        description: '対象の設定キー（デフォルト: default）'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecommendationFilterConfigWriteRequest'
+      responses:
+        '200':
+          description: フィルタ設定更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecommendationFilterConfigResponse'
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          description: 楽観ロックバージョン競合
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecommendationFilterConfigConflictResponse'
+        '500':
+          $ref: '#/components/responses/ErrorResponse'
 components:
   schemas:
     ViewerPropertyItem:
@@ -586,6 +698,81 @@ components:
               nullable: true
         profile:
           type: object
+    RecommendationFilterConfigWriteRequest:
+      type: object
+      properties:
+        config:
+          type: object
+          description: 更新対象のフィルタ設定（common / categories）。reset=true でない場合は必須。
+        expected_version:
+          type: integer
+          nullable: true
+          minimum: 0
+          description: 楽観ロック用の期待バージョン番号
+        reset:
+          type: boolean
+          default: false
+          description: true の場合はビルトインデフォルト値へリセット
+        note:
+          type: string
+          description: 変更理由・運用メモ
+    RecommendationFilterConfigResponse:
+      type: object
+      required:
+      - config_key
+      - source
+      - version
+      - config
+      - defaults
+      - schema
+      properties:
+        config_key:
+          type: string
+          example: default
+        source:
+          type: string
+          enum:
+          - db
+          - default
+        version:
+          type: integer
+          example: 1
+        updated_by:
+          type: string
+          nullable: true
+        updated_at:
+          type: string
+          format: date-time
+          nullable: true
+        note:
+          type: string
+          nullable: true
+        config:
+          type: object
+          description: 現在有効なフィルタ設定（common / categories）
+        defaults:
+          type: object
+          description: ビルトインデフォルト設定
+        schema:
+          type: object
+          description: 将来UIフォーム描画用メタデータ・スキーマ
+    RecommendationFilterConfigConflictResponse:
+      type: object
+      required:
+      - success
+      - message
+      - expected_version
+      - actual_version
+      properties:
+        success:
+          type: boolean
+          example: false
+        message:
+          type: string
+        expected_version:
+          type: integer
+        actual_version:
+          type: integer
     InteriorScore:
       type: number
       description: 内装評価スコア (1.0〜5.0)。二次予測で使用。

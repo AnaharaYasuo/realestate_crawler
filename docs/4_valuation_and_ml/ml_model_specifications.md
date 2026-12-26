@@ -1084,3 +1084,55 @@ AI定性評価（`report_generator.py`）ではプロンプトに上記除外ル
 - **Viewer API (`routes/viewer_api_routes.py`)**:
   - `GET /api/viewer/tax-profile/schema`: UIフォーム定義メタデータおよび現在の有効設定（プロファイル値）を返却する。
   - `POST /api/viewer/tax-simulate`: 任意の物件スペックおよび画面から送信された `profile_override` を受け取り、リアルタイムにシミュレーションJSONを返却する。
+
+---
+
+## 25. 割安物件ピックアップ・フィルタ条件のDB設定化 ＆ 将来UI向けAPI仕様 (Issue #2495)
+
+割安物件ピックアップの一次フィルタ・DB事前除外・Stage 1/2 配信枠・AI定性評価プロンプトおよび二次防御ガードの各条件をコード内ハードコードから切り離し、**Cloud SQL 永続化設定**としてコード修正・再デプロイなしに即時変更可能とする。また、将来の Next.js Viewer UI から直接編集できる REST API と運用 CLI を提供する。
+
+### 25.1. 永続化モデル (`package/models/recommendation_filter_config.py`)
+- テーブル名: `recommendation_filter_config`（マイグレーション: `0077_add_recommendation_filter_config.py`）
+- カラム:
+  - `config_key` (`CharField(max_length=64, unique=True, db_index=True, default="default")`): プロファイル識別子（既定 `"default"`）
+  - `config_json` (`JSONField(default=dict)`): 構造化フィルタ設定本体
+  - `version` (`IntegerField(default=1)`): 更新ごとに単調増加する楽観ロック・監査バージョン
+  - `updated_by` (`CharField(max_length=255, blank=True, default="")`): 最終更新者（`X-Viewer-User-Email` / CLI / system）
+  - `note` (`TextField(blank=True, default="")`): 変更理由メモ
+  - `created_at` / `updated_at` (`DateTimeField`)
+
+### 25.2. 設定スキーマ・バリデーション・フォールバック (`package/ml/recommendation_filter_config.py`)
+1. **共通フィルタ (`common`)**:
+   - 数値閾値: `lookback_days` (30), `min_discount_pct` (15.0), `max_realistic_discount_pct` (85.0), `max_realistic_valuation_ratio` (6.0), `max_walk_minutes` (14), `min_station_passenger_volume` (10000), `min_road_width_m` (3.0)
+   - ハード除外ON/OFFトグル: `exclude_already_reported`, `exclude_leasehold`, `exclude_non_rebuildable`, `exclude_missing_road_frontage`, `exclude_narrow_road`, `exclude_retaining_wall`, `exclude_urbanization_control_area`, `exclude_severe_cliff_or_hazard`, `exclude_rural_area`, `exclude_bus_access`（既定すべて `True`）
+   - 除外都道府県リスト: `excluded_prefectures`（既定: 関西2府4県 `["大阪府", "京都府", "兵庫県", "奈良県", "滋賀県", "和歌山県"]`）
+2. **種別別フィルタ (`categories.<category>`)**:
+   - 対象5種別: `invest_apartment`, `invest_kodate`, `mansion`, `kodate`, `tochi`
+   - 統一フィールド: `enabled` (`bool`), `stage1_quota` (`int`), `stage2_quota` (`int`), `min_units` (`int | None`), `require_units_known` (`bool`), `min_price_man` (`int | None`), `max_price_man` (`int | None`), `max_price_inclusive` (`bool`: `False`=未満, `True`=以下)
+   - 既定値: `invest_apartment` は `stage1_quota=70`, `stage2_quota=5`, `min_units=8`, `require_units_known=True`, `max_price_man=8000`, `max_price_inclusive=False`（現行仕様と完全一致）。`invest_kodate` は `70/5`、`mansion` / `kodate` / `tochi` は `10/1`。
+3. **前方互換ディープマージ ＆ 安全フォールバック**:
+   - DB レコードに一部キーが欠落していてもビルトインデフォルトと自動マージする。
+   - DB 未接続・テーブル未作成・レコード未存在・例外発生時はビルトインデフォルト設定へ安全にフォールバックする（`source="default"`）。
+4. **厳格バリデーション**:
+   - 未知キー、不正型、範囲外値、`min_discount_pct >= max_realistic_discount_pct`、`min_price_man >= max_price_man` 等を拒否し詳細エラーを返す。
+5. **UIフォームメタデータ (`get_recommendation_filter_schema()`)**:
+   - 将来の管理UIが設定フォームを自動生成できるよう、各フィールドのラベル・説明・型・単位・最小/最大値を返却する。
+
+### 25.3. バッチ・AI評価の動的設定連動 (`send_recommendations.py` / `report_generator.py`)
+- `send_recommendations()` 開始時に `load_recommendation_filter_config()` を1回実行し、取得した設定オブジェクトを以下の全段階へ一貫引き渡しする：
+  1. DB 候補抽出 (`_fetch_recommendation_candidates`)
+  2. 一次フィルタ (`_evaluate_candidate`) — 共通条件＋全5種別ごとの `enabled`・戸数・価格帯条件
+  3. Stage 1 / Stage 2 枠選抜 (`_select_stage1_candidates`, `_select_two_stage_recommendations`)
+  4. AI鑑定プロンプト (`_build_rag_prompt`) — 現在の動的設定に応じた除外ルール文を動的生成
+  5. AI二次防御ガード (`_apply_pickup_exclusion_guard`) — 現在の動的設定による除外強制
+- 各関数で `filter_config=None` が指定された場合はビルトインデフォルト設定を用い、既存テストおよび既存呼び出し元との完全後方互換を維持する。
+
+### 25.4. 将来 UI 向け Viewer API (`routes/viewer_api_routes.py`) ＆ 運用 CLI (`scripts/ops/manage_recommendation_filters.py`)
+- **`GET /api/viewer/recommendation-filters`**: 現在の有効設定（`config`）、`defaults`、`schema`、およびメタ情報（`version`, `source`, `updated_at`, `updated_by`, `note`）を返却する。
+- **`PUT / PATCH /api/viewer/recommendation-filters`**:
+  - `PUT` は全量設定更新（部分省略時はデフォルトとマージ）、`PATCH` は現在のDB設定に対する部分マージ更新を行う。
+  - `reset: true` 指定時はデフォルト設定へリセット保存する。
+  - `expected_version` 指定時に DB の `version` と不一致なら `409 Conflict` を返し、UI からの同時編集競合を防止する。
+  - `main.py` の `Access-Control-Allow-Methods` に `PUT, PATCH` を追加し、Viewer UI からのブラウザリクエストを許可する。
+- **運用 CLI (`src/crawler/scripts/ops/manage_recommendation_filters.py`)**: `--show` / `--set key=value` / `--file <json>` / `--reset` で即時変更可能。
+

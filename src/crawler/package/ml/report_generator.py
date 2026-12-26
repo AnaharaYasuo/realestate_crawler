@@ -186,25 +186,34 @@ def extract_effective_road_width_m(prop: Any, eval_rec: Any = None) -> float | N
     return max(widths) if widths else None
 
 
-def detect_unsuitable_text_reason(text: str | None) -> str | None:
-    """Web本文等から借地・再建築不可・擁壁・狭小道路(3m未満)の明記を検出し、該当理由を返す (Issue #1941, #2279, #2386)。"""
+def _detect_narrow_road_in_text(text: str, min_width: float) -> str | None:
+    road_widths = extract_road_widths_from_text(text, require_road_context=True)
+    if road_widths and max(road_widths) < min_width:
+        return f"前面道路幅員{min_width:g}m未満({max(road_widths):.2f}m)"
+    return None
+
+
+def detect_unsuitable_text_reason(
+    text: str | None,
+    *,
+    filter_config: Any = None,
+) -> str | None:
+    """Web本文等から借地・再建築不可・擁壁・狭小道路の明記を検出し、該当理由を返す (Issue #1941, #2279, #2386, #2495)。"""
     if not text or not isinstance(text, str):
         return None
-    reasons: list[str] = []
-    cleaned = _SITE_LEASEHOLD_NEGATION_RE.sub("", text)
-    if _SITE_LEASEHOLD_RE.search(cleaned):
-        reasons.append("借地権")
-    if _SITE_NON_REBUILDABLE_RE.search(text):
-        reasons.append("再建築不可")
-    cleaned_wall = _SITE_RETAINING_WALL_NEGATION_RE.sub("", text)
-    if _SITE_RETAINING_WALL_RE.search(cleaned_wall):
-        reasons.append("擁壁")
-    road_widths = extract_road_widths_from_text(text, require_road_context=True)
-    if road_widths and max(road_widths) < MIN_RECOMMEND_ROAD_WIDTH_M:
-        reasons.append(f"前面道路幅員3m未満({max(road_widths):.2f}m)")
-    if not reasons:
-        return None
-    return "Web本文に" + "・".join(reasons) + "の記載あり"
+    common = filter_config.common if filter_config is not None else None
+    checks = (
+        (common is None or common.exclude_leasehold, lambda: bool(_SITE_LEASEHOLD_RE.search(_SITE_LEASEHOLD_NEGATION_RE.sub("", text))), "借地権"),
+        (common is None or common.exclude_non_rebuildable, lambda: bool(_SITE_NON_REBUILDABLE_RE.search(text)), "再建築不可"),
+        (common is None or common.exclude_retaining_wall, lambda: bool(_SITE_RETAINING_WALL_RE.search(_SITE_RETAINING_WALL_NEGATION_RE.sub("", text))), "擁壁"),
+    )
+    reasons = [label for enabled, pred, label in checks if enabled and pred()]
+    if common is None or common.exclude_narrow_road:
+        min_width = float(common.min_road_width_m) if common is not None else MIN_RECOMMEND_ROAD_WIDTH_M
+        narrow = _detect_narrow_road_in_text(text, min_width)
+        if narrow:
+            reasons.append(narrow)
+    return ("Web本文に" + "・".join(reasons) + "の記載あり") if reasons else None
 
 
 def _is_mock_value(val: Any) -> bool:
@@ -247,15 +256,19 @@ def _detect_missing_road_reason(prop: Any, property_type: str | None = None) -> 
 
 
 def _detect_narrow_road_reason(
-    prop: Any, eval_rec: Any = None, property_type: str | None = None
+    prop: Any,
+    eval_rec: Any = None,
+    property_type: str | None = None,
+    *,
+    min_road_width_m: float = MIN_RECOMMEND_ROAD_WIDTH_M,
 ) -> str | None:
-    """区分マンション以外の物件で前面道路幅員が3m未満の場合に除外理由を返す (Issue #2386)。"""
+    """区分マンション以外の物件で前面道路幅員が閾値未満の場合に除外理由を返す (Issue #2386, #2495)。"""
     ptype_norm = (property_type or "").lower().replace("_", "")
     if "mansion" in ptype_norm and "invest" not in ptype_norm:
         return None
     width_m = extract_effective_road_width_m(prop, eval_rec=eval_rec)
-    if width_m is not None and 0.0 < width_m < MIN_RECOMMEND_ROAD_WIDTH_M:
-        return f"前面道路幅員が3m未満（{width_m:.2f}m）"
+    if width_m is not None and 0.0 < width_m < min_road_width_m:
+        return f"前面道路幅員が{min_road_width_m:g}m未満（{width_m:.2f}m）"
     return None
 
 
@@ -302,14 +315,23 @@ _KANSAI_PREFECTURES: tuple[str, ...] = (
 )
 
 
+def _detect_excluded_prefecture_reason(
+    address: str | None,
+    excluded_prefectures: tuple[str, ...] = _KANSAI_PREFECTURES,
+) -> str | None:
+    """所在地が除外都道府県リストに該当する場合に除外理由を返す (Issue #2064, #2495)。"""
+    if not address or not isinstance(address, str) or not excluded_prefectures:
+        return None
+    for pref in excluded_prefectures:
+        if pref in address:
+            label = "関西エリア対象外" if pref in _KANSAI_PREFECTURES else "対象外エリア"
+            return f"{label}（{pref}）"
+    return None
+
+
 def _detect_kansai_address_reason(address: str | None) -> str | None:
     """所在地が関西エリア（2府4県）に該当する場合に除外理由を返す (Issue #2064)。"""
-    if not address or not isinstance(address, str):
-        return None
-    for pref in _KANSAI_PREFECTURES:
-        if pref in address:
-            return f"関西エリア対象外（{pref}）"
-    return None
+    return _detect_excluded_prefecture_reason(address, excluded_prefectures=_KANSAI_PREFECTURES)
 
 
 def _parse_positive_units(raw: Any) -> int | None:
@@ -451,6 +473,98 @@ def is_invest_apartment_property_type(
     return ptype_norm == "investment" and _matches_building_model_or_name(prop, raw_name)
 
 
+def _resolve_report_category_key(
+    property_type: str | None, prop: Any = None, eval_rec: Any = None
+) -> str:
+    """物件種別からフィルタ設定の5カテゴリキーを解決する (Issue #2495)。"""
+    raw_name = getattr(prop, "propertyName", "") if prop is not None else ""
+    if _is_kenbiya_pp8_url(eval_rec, prop) or _is_kodate_chintai_name(raw_name):
+        return "invest_kodate"
+    ptype_norm = (property_type or "").lower().replace("_", "")
+    if ptype_norm in ("investkodate", "investmentkodate"):
+        return "invest_kodate"
+    if is_invest_apartment_property_type(property_type, prop=prop, eval_rec=eval_rec):
+        return "invest_apartment"
+    if "mansion" in ptype_norm:
+        return "mansion"
+    if "kodate" in ptype_norm or "house" in ptype_norm:
+        return "kodate"
+    if "tochi" in ptype_norm or "land" in ptype_norm:
+        return "tochi"
+    return "other"
+
+
+def _check_category_price_reason(cat_label: str, cat_cfg: Any, price_man: int) -> str | None:
+    if price_man <= 0:
+        return None
+    if cat_cfg.min_price_man is not None and price_man < cat_cfg.min_price_man:
+        return f"{cat_label}売出価格が{cat_cfg.min_price_man:,}万円未満（{price_man:,}万円）"
+    if cat_cfg.max_price_man is None:
+        return None
+    over = price_man > cat_cfg.max_price_man if cat_cfg.max_price_inclusive else price_man >= cat_cfg.max_price_man
+    if over:
+        op_label = "超" if cat_cfg.max_price_inclusive else "以上"
+        return f"{cat_label}売出価格が{cat_cfg.max_price_man:,}万円{op_label}（{price_man:,}万円）"
+    return None
+
+
+def _check_category_units_reason(cat_label: str, cat_cfg: Any, prop: Any, site_text: str) -> str | None:
+    if cat_cfg.min_units is None and not cat_cfg.require_units_known:
+        return None
+    if prop is None or _is_unconfigured_mock_units(prop):
+        return None
+    units = extract_property_units(prop)
+    if units is None and site_text:
+        units = _extract_units_from_free_text(site_text)
+    if units is None:
+        if cat_cfg.require_units_known:
+            min_txt = f"（{cat_cfg.min_units}室以上基準を満たさず）" if cat_cfg.min_units else ""
+            return f"{cat_label}総戸数が未記載{min_txt}"
+        return None
+    if cat_cfg.min_units is not None and units < cat_cfg.min_units:
+        return f"{cat_label}総戸数が{cat_cfg.min_units}室未満（{units}室）"
+    return None
+
+
+def _detect_category_criteria_reason(
+    prop: Any,
+    asking_price_man: int | None = None,
+    site_text: str = "",
+    property_type: str | None = None,
+    eval_rec: Any = None,
+    filter_config: Any = None,
+) -> str | None:
+    """動的カテゴリ設定（有効フラグ・価格帯・最小総戸数）に抵触する場合に除外理由を返す (Issue #2487, #2495)。"""
+    from package.ml.recommendation_filter_config import (
+        CATEGORY_LABELS,
+        get_default_recommendation_filter_config,
+    )
+
+    cfg = filter_config or get_default_recommendation_filter_config()
+    cat_key = _resolve_report_category_key(property_type, prop=prop, eval_rec=eval_rec)
+    cat_cfg = cfg.get_category(cat_key)
+    if cat_cfg is None:
+        return None
+
+    cat_label = CATEGORY_LABELS.get(cat_key, cat_key)
+    if not cat_cfg.enabled:
+        return f"{cat_label}はピックアップ対象外設定"
+
+    price_man = asking_price_man if (isinstance(asking_price_man, int) and asking_price_man > 0) else 0
+    if price_man <= 0 and prop is not None:
+        price_man = _normalize_price_man_value(getattr(prop, "price", None))
+
+    reasons = [
+        r
+        for r in (
+            _check_category_price_reason(cat_label, cat_cfg, price_man),
+            _check_category_units_reason(cat_label, cat_cfg, prop, site_text),
+        )
+        if r
+    ]
+    return "・".join(reasons) if reasons else None
+
+
 def _detect_invest_apartment_criteria_reason(
     prop: Any,
     asking_price_man: int | None = None,
@@ -458,27 +572,126 @@ def _detect_invest_apartment_criteria_reason(
     property_type: str | None = None,
     eval_rec: Any = None,
 ) -> str | None:
-    """一棟アパートにおいて総戸数8室未満/未記載または売出価格8,000万円以上の場合に除外理由を返す (Issue #2487)。"""
+    """後方互換ラッパー: 一棟アパートの規模・価格基準外を判定する (Issue #2487)。"""
     if not is_invest_apartment_property_type(property_type, prop=prop, eval_rec=eval_rec):
         return None
+    return _detect_category_criteria_reason(
+        prop,
+        asking_price_man=asking_price_man,
+        site_text=site_text,
+        property_type=property_type,
+        eval_rec=eval_rec,
+    )
 
-    reasons: list[str] = []
-    price_man = asking_price_man if (isinstance(asking_price_man, int) and asking_price_man > 0) else 0
-    if price_man <= 0 and prop is not None:
-        price_man = _normalize_price_man_value(getattr(prop, "price", None))
-    if price_man >= MAX_INVEST_APARTMENT_PRICE_MAN:
-        reasons.append(f"一棟アパート売出価格が{MAX_INVEST_APARTMENT_PRICE_MAN:,}万円以上（{price_man:,}万円）")
 
-    if prop is not None and not _is_unconfigured_mock_units(prop):
-        units = extract_property_units(prop)
-        if units is None and site_text:
-            units = _extract_units_from_free_text(site_text)
-        if units is None:
-            reasons.append(f"一棟アパート総戸数が未記載（{MIN_INVEST_APARTMENT_UNITS}室以上基準を満たさず）")
-        elif units < MIN_INVEST_APARTMENT_UNITS:
-            reasons.append(f"一棟アパート総戸数が{MIN_INVEST_APARTMENT_UNITS}室未満（{units}室）")
+def _format_category_rule_clause(cat_label: str, cat_cfg: Any) -> str | None:
+    parts: list[str] = []
+    if cat_cfg.min_units is not None:
+        missing_txt = "または総戸数未記載" if cat_cfg.require_units_known else ""
+        parts.append(f"総戸数が{cat_cfg.min_units}室未満{missing_txt}")
+    if cat_cfg.min_price_man is not None:
+        parts.append(f"売出価格が{cat_cfg.min_price_man:,}万円未満")
+    if cat_cfg.max_price_man is not None:
+        op_txt = "超" if cat_cfg.max_price_inclusive else "以上"
+        parts.append(f"売出価格が{cat_cfg.max_price_man:,}万円{op_txt}")
+    if not parts:
+        return None
+    return f"{cat_label}の規模・価格基準外物件（{cat_label}の場合、{'、あるいは'.join(parts)}の物件は対象外）"
 
-    return "・".join(reasons) if reasons else None
+
+def _append_category_exclusion_rules(rules: list[str], cfg: Any) -> None:
+    from package.ml.recommendation_filter_config import CATEGORY_LABELS, CATEGORY_ORDER
+
+    for cat_key in CATEGORY_ORDER:
+        cat_cfg = cfg.get_category(cat_key)
+        if cat_cfg is None or not cat_cfg.enabled:
+            continue
+        clause = _format_category_rule_clause(CATEGORY_LABELS.get(cat_key, cat_key), cat_cfg)
+        if clause:
+            rules.append(clause)
+
+
+def _build_dynamic_exclusion_rules_block(filter_config: Any = None) -> str:
+    """有効な動的フィルタ設定から AI 鑑定プロンプト用のピックアップ除外ルール文を生成する (Issue #2495)。"""
+    from package.ml.recommendation_filter_config import (
+        get_default_recommendation_filter_config,
+    )
+
+    cfg = filter_config or get_default_recommendation_filter_config()
+    common = cfg.common
+    walk_excl = common.max_walk_minutes + 1
+    bus_txt = "、バス利用前提" if common.exclude_bus_access else ""
+    rural_txt = "、郡部・村" if common.exclude_rural_area else ""
+
+    optional_rules = (
+        (common.exclude_leasehold, "借地権物件（旧法借地権・新法借地権・定期借地権・賃借権・地上権・底地等）"),
+        (common.exclude_non_rebuildable, "再建築不可物件（建築不可・建替不可・無道路地・未接道・43条但し書き等）"),
+        (True, f"駅距離が遠い物件（最寄り駅徒歩{walk_excl}分以上{bus_txt}、または車移動前提）"),
+        (True, f"田舎・過疎エリアの物件（最寄り駅乗降客数{common.min_station_passenger_volume:,}人未満{rural_txt}、需要希薄エリア）"),
+    )
+    rules = [text for enabled, text in optional_rules if enabled]
+    if common.excluded_prefectures:
+        prefs_str = "・".join(common.excluded_prefectures)
+        area_label = (
+            "関西エリアの物件"
+            if set(_KANSAI_PREFECTURES).issubset(common.excluded_prefectures)
+            else "対象外エリアの物件"
+        )
+        rules.append(f"{area_label}（{prefs_str}）")
+
+    road_wall_rules = (
+        (
+            common.exclude_missing_road_frontage,
+            "接道記載がない物件（区分マンションを除く。接道状況・前面道路が未記載、または「-」「不明」「なし」等の場合は再建築不可の可能性が高いため除外）",
+        ),
+        (
+            common.exclude_retaining_wall,
+            "擁壁がある物件（擁壁・よう壁・間知ブロック・間知石・玉石積・大谷石擁壁・二段擁壁・空積み・がけ条例対象等）",
+        ),
+        (
+            common.exclude_narrow_road,
+            f"前面道路幅員が{common.min_road_width_m:g}m未満の狭小道路物件（区分マンションを除く。前面道路の最大幅員が{common.min_road_width_m:.1f}m未満の場合はセットバック・再建築制約・車両進入不可リスクが高いため除外）",
+        ),
+    )
+    rules.extend(text for enabled, text in road_wall_rules if enabled)
+    _append_category_exclusion_rules(rules, cfg)
+
+    return "\n".join(f"  {idx}. {rule}" for idx, rule in enumerate(rules, 1))
+
+
+def _collect_guard_reasons(
+    cfg: Any,
+    *,
+    site_text: str,
+    address: str,
+    prop: Any,
+    property_type: str | None,
+    eval_rec: Any,
+    asking_price_man: int | None,
+) -> list[str]:
+    common = cfg.common
+    candidates = (
+        detect_unsuitable_text_reason(site_text, filter_config=cfg),
+        _detect_excluded_prefecture_reason(address, excluded_prefectures=common.excluded_prefectures),
+        _detect_missing_road_reason(prop, property_type=property_type) if common.exclude_missing_road_frontage else None,
+        (
+            _detect_narrow_road_reason(
+                prop, eval_rec=eval_rec, property_type=property_type, min_road_width_m=common.min_road_width_m
+            )
+            if common.exclude_narrow_road
+            else None
+        ),
+        _detect_prop_retaining_wall_reason(prop, eval_rec=eval_rec) if common.exclude_retaining_wall else None,
+        _detect_category_criteria_reason(
+            prop,
+            asking_price_man=asking_price_man,
+            site_text=site_text,
+            property_type=property_type,
+            eval_rec=eval_rec,
+            filter_config=cfg,
+        ),
+    )
+    return [r for r in candidates if r]
 
 
 def _apply_pickup_exclusion_guard(
@@ -489,39 +702,31 @@ def _apply_pickup_exclusion_guard(
     property_type: str | None = None,
     eval_rec: Any = None,
     asking_price_man: int | None = None,
+    filter_config: Any = None,
 ) -> None:
-    """AI判定およびWeb本文・所在地・物件属性の補完判定に基づきピックアップ除外フラグとレーティング上限を強制する (Issue #1941, #2064, #2279, #2386, #2487)。"""
-    ai_excluded = bool(report_data.get("exclude_from_pickup"))
-    ai_reason = str(report_data.get("exclude_reason") or "").strip()
-    text_reason = detect_unsuitable_text_reason(site_text)
-    kansai_reason = _detect_kansai_address_reason(address)
-    road_reason = _detect_missing_road_reason(prop, property_type=property_type)
-    narrow_road_reason = _detect_narrow_road_reason(prop, eval_rec=eval_rec, property_type=property_type)
-    wall_reason = _detect_prop_retaining_wall_reason(prop, eval_rec=eval_rec)
-    apt_reason = _detect_invest_apartment_criteria_reason(
-        prop,
-        asking_price_man=asking_price_man,
-        site_text=site_text,
-        property_type=property_type,
-        eval_rec=eval_rec,
+    """AI判定およびWeb本文・所在地・物件属性の補完判定に基づきピックアップ除外フラグとレーティング上限を強制する (Issue #1941, #2064, #2279, #2386, #2487, #2495)。"""
+    from package.ml.recommendation_filter_config import (
+        get_default_recommendation_filter_config,
     )
 
-    extra_reasons = [
-        r
-        for r in (text_reason, kansai_reason, road_reason, narrow_road_reason, wall_reason, apt_reason)
-        if r
-    ]
+    cfg = filter_config or get_default_recommendation_filter_config()
+    ai_excluded = bool(report_data.get("exclude_from_pickup"))
+    ai_reason = str(report_data.get("exclude_reason") or "").strip()
+    extra_reasons = _collect_guard_reasons(
+        cfg,
+        site_text=site_text,
+        address=address,
+        prop=prop,
+        property_type=property_type,
+        eval_rec=eval_rec,
+        asking_price_man=asking_price_man,
+    )
     if ai_excluded or extra_reasons:
         report_data["exclude_from_pickup"] = True
-        merged_reasons: list[str] = []
-        if ai_reason:
-            merged_reasons.append(ai_reason)
-        for reason in extra_reasons:
-            if reason not in ai_reason:
-                merged_reasons.append(reason)
+        merged_reasons = ([ai_reason] if ai_reason else []) + [r for r in extra_reasons if r not in ai_reason]
         report_data["exclude_reason"] = (
             " / ".join(merged_reasons)
-            or "不適格・対象外物件（借地・再建築不可・接道未記載・擁壁・駅遠・田舎・関西エリア・アパート基準外）"
+            or "不適格・対象外物件（借地・再建築不可・接道未記載・擁壁・駅遠・田舎・対象外エリア・種別基準外）"
         )
         report_data["investment_rating"] = "B"
         try:
@@ -667,7 +872,8 @@ def _build_rag_prompt(
     address: str, access: str, matched_kb: list, far_slack: float | None, matched_laws: list | None = None,
     site_text: str = "",
     appraisal_ctx: dict | None = None,
-    rent_mesh_items: list | None = None
+    rent_mesh_items: list | None = None,
+    filter_config: Any = None,
 ) -> str:
     sekisan_price = float(eval_rec.estimated_sekisan_price or 0.0)
     dcf_line = _format_dcf_context_line(eval_rec, prop=prop)
@@ -712,6 +918,8 @@ def _build_rag_prompt(
 {format_appraisal_context_text(appraisal_ctx)}
 """
 
+    exclusion_rules_block = _build_dynamic_exclusion_rules_block(filter_config=filter_config)
+
     return f"""あなたは百戦錬磨の不動産鑑定士であり、かつ伝説の不動産投資家『狼旅団の団長（メカ団長）』の直系弟子です。
 以下の物件について、不動産鑑定評価基準（地域要因・駅ポテンシャル・個別物件スペック・ハザード・過去取引事例）に準拠した
 精緻な客観分析と、団長の辛口実戦目利きを融合させた最高峰の多面鑑定評価レポートを作成してください。
@@ -737,17 +945,9 @@ def _build_rag_prompt(
 
 【出力要件】
 ※公的基準地価、国交省ハザード情報、自治体マクロ、駅乗降客数、マンションレビュー過去取引事例（ある場合）の基礎データを必ず各評価項目に織り込んでください。
-※【重要：割安物件ピックアップ除外ルール (Issue #1941, #2064, #2279, #2386, #2487)】
+※【重要：割安物件ピックアップ除外ルール (Issue #1941, #2064, #2279, #2386, #2487, #2495)】
 以下のいずれかに該当する場合（物件概要またはWeb本文に記載がある場合を含む）は、割安に見えてもピックアップ対象外として判定してください：
-  1. 借地権物件（旧法借地権・新法借地権・定期借地権・賃借権・地上権・底地等）
-  2. 再建築不可物件（建築不可・建替不可・無道路地・未接道・43条但し書き等）
-  3. 駅距離が遠い物件（最寄り駅徒歩15分以上、バス利用前提、または車移動前提）
-  4. 田舎・過疎エリアの物件（最寄り駅乗降客数1万人未満、郡部・村、需要希薄エリア）
-  5. 関西エリアの物件（大阪府・京都府・兵庫県・奈良県・滋賀県・和歌山県）
-  6. 接道記載がない物件（区分マンションを除く。接道状況・前面道路が未記載、または「-」「不明」「なし」等の場合は再建築不可の可能性が高いため除外）
-  7. 擁壁がある物件（擁壁・よう壁・間知ブロック・間知石・玉石積・大谷石擁壁・二段擁壁・空積み・がけ条例対象等）
-  8. 前面道路幅員が3m未満の狭小道路物件（区分マンションを除く。前面道路の最大幅員が3.0m未満の場合はセットバック・再建築制約・車両進入不可リスクが高いため除外）
-  9. 一棟アパートの規模・価格基準外物件（一棟アパートの場合、総戸数が8室未満または総戸数未記載、あるいは売出価格が8,000万円以上の物件は対象外）
+{exclusion_rules_block}
 上記に1つでも該当する場合は、必ず `"exclude_from_pickup": true`、`"exclude_reason"` に具体的理由を記載し、`"investment_rating": "B"`、`"capital_gain_score"` は 20 以下としてください。
 必ず以下のJSONフォーマットのみを返してください。Markdownのコードブロック(```json)は含めないでください。
 {{
@@ -1240,7 +1440,14 @@ def _execute_gemini_report_call(
 
 
 def generate_professional_and_danchou_report(
-    eval_rec, prop, ptype_jp: str, asking_price_man: int, address: str, access: str, **_kwargs: Any
+    eval_rec,
+    prop,
+    ptype_jp: str,
+    asking_price_man: int,
+    address: str,
+    access: str,
+    filter_config: Any = None,
+    **_kwargs: Any,
 ) -> dict[str, Any] | None:
     """選別された通知対象物件に対して、Web本文・プロ鑑定分析および団長RAGレビューを生成し、eval_recに反映して保存する。"""
     sekisan_price = float(eval_rec.estimated_sekisan_price or 0.0)
@@ -1272,7 +1479,8 @@ def generate_professional_and_danchou_report(
             matched_laws=matched_laws,
             site_text=site_text,
             appraisal_ctx=appraisal_ctx,
-            rent_mesh_items=rent_mesh_items
+            rent_mesh_items=rent_mesh_items,
+            filter_config=filter_config,
         )
         report_data = _execute_gemini_report_call(prompt, api_key, model_name)
 
@@ -1292,6 +1500,7 @@ def generate_professional_and_danchou_report(
         property_type=getattr(eval_rec, "property_type", None),
         eval_rec=eval_rec,
         asking_price_man=asking_price_man,
+        filter_config=filter_config,
     )
     _persist_report(eval_rec, report_data, far_slack)
     return report_data
