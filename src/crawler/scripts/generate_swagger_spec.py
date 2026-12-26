@@ -293,7 +293,7 @@ def get_openapi_spec_dict():
     return {
         "openapi": "3.0.0",
         "info": {
-            "title": "Realestate Price Estimation & Viewer API",
+            "title": "Realestate Price Estimation API",
             "description": "不動産の価格推定（ML/DCF）・評価済み物件取得（Viewer）・税引後CF/減価償却/名義配分シミュレーションを提供する統合API。",
             "version": "1.1.0"
         },
