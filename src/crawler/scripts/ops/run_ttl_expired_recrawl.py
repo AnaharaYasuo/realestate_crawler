@@ -58,6 +58,7 @@ for _parent in _CUR_FILE.parents:
 import setup_env  # noqa: E402, F401
 from asgiref.sync import sync_to_async  # noqa: E402
 from django.db import DatabaseError, InterfaceError, OperationalError, close_old_connections, connection, connections  # noqa: E402
+from django.db.models import Q  # noqa: E402
 from django.utils import timezone  # noqa: E402
 
 from package.api.adaptive_concurrency import AdaptiveConcurrencyController  # noqa: E402
@@ -1033,6 +1034,10 @@ def _build_url_lookup_candidates(urls: list[str]) -> list[str]:
         if not raw:
             continue
         candidates.add(raw)
+        if "?" in raw:
+            base, query = raw.split("?", 1)
+            toggled_base = base[:-1] if base.endswith("/") else f"{base}/"
+            candidates.add(f"{toggled_base}?{query}")
         norm = UrlMatcher.normalize(raw)
         candidates.add(norm)
         candidates.add(norm.rstrip("/"))
@@ -1055,6 +1060,39 @@ def _index_existing_by_norm_url(rows: list[Any], url_attr: str) -> dict[str, Any
         if raw == UrlMatcher.normalize(raw) and existing_raw != UrlMatcher.normalize(existing_raw):
             indexed[key] = row
     return indexed
+
+
+def _group_existing_by_norm_url(rows: list[Any], url_attr: str) -> dict[str, list[Any]]:
+    grouped: dict[str, list[Any]] = defaultdict(list)
+    for row in rows:
+        raw = str(getattr(row, url_attr, "") or "")
+        key = _normalize_url_key(raw)
+        if key:
+            grouped[key].append(row)
+    return grouped
+
+
+def _retire_duplicate_eval_rows(
+    candidate_rows: list[PropertyEvaluation],
+    canonical_pk: int | None,
+    now_ts: datetime.datetime,
+    eval_updates: dict[int, PropertyEvaluation],
+) -> None:
+    """Retire redundant duplicate PropertyEvaluation rows sharing the same normalized URL."""
+    for dup in candidate_rows:
+        dup_pk = int(dup.pk)
+        if canonical_pk is not None and dup_pk == canonical_pk:
+            continue
+        if dup_pk in eval_updates:
+            continue
+        dup.is_published = False
+        if dup.delisted_at is None:
+            dup.delisted_at = now_ts
+        dup.last_detail_fetched_at = now_ts
+        dup.needs_recrawl = False
+        if not dup.needs_parser_fix:
+            dup.heal_status = "healthy"
+        eval_updates[dup_pk] = dup
 
 
 def _updatable_model_field_names(model_class: Any) -> list[str]:
@@ -1339,6 +1377,44 @@ def _apply_eval_entry_mutation(
     return _apply_active_eval_mutation(entry, eval_rec, key, comp, ptype, now_ts, cur_sha, eval_updates, eval_creates)
 
 
+def _load_batch_eval_rows(batch: list[_FetchedOutcomeItem]) -> list[PropertyEvaluation]:
+    all_urls: list[str] = []
+    eval_ids: list[int] = []
+    for entry in batch:
+        item_url = str(getattr(entry.item, "pageUrl", "") or "")
+        if item_url:
+            all_urls.append(item_url)
+        if entry.target.property_url:
+            all_urls.append(entry.target.property_url)
+        if entry.target.evaluation_id:
+            eval_ids.append(int(entry.target.evaluation_id))
+
+    url_candidates = _build_url_lookup_candidates(all_urls)
+    if eval_ids:
+        return list(
+            PropertyEvaluation.objects.filter(Q(property_url__in=url_candidates) | Q(pk__in=eval_ids))
+        )
+    return list(PropertyEvaluation.objects.filter(property_url__in=url_candidates))
+
+
+def _resolve_entry_eval_and_duplicates(
+    entry: _FetchedOutcomeItem,
+    eval_map: dict[str, Any],
+    eval_groups: dict[str, list[Any]],
+    eval_by_pk: dict[int, Any],
+) -> tuple[PropertyEvaluation | None, list[PropertyEvaluation]]:
+    lookup_url = str(getattr(entry.item, "pageUrl", "") or entry.target.property_url)
+    norm_key = _normalize_url_key(lookup_url)
+    existing_eval = eval_map.get(norm_key)
+    target_ev = eval_by_pk.get(int(entry.target.evaluation_id)) if entry.target.evaluation_id else None
+    if existing_eval is None:
+        existing_eval = target_ev
+    dup_candidates = list(eval_groups.get(norm_key, ()))
+    if target_ev is not None and target_ev not in dup_candidates:
+        dup_candidates.append(target_ev)
+    return existing_eval, dup_candidates
+
+
 def _flush_fetched_batch_sync_once(
     batch: list[_FetchedOutcomeItem],
     batch_size: int,
@@ -1355,14 +1431,10 @@ def _flush_fetched_batch_sync_once(
     if price_revisions:
         PropertyPriceHistory.objects.bulk_create(price_revisions, batch_size=batch_size)
 
-    all_urls = [
-        str(getattr(e.item, "pageUrl", "") or e.target.property_url)
-        for e in batch
-    ]
-    eval_rows = list(
-        PropertyEvaluation.objects.filter(property_url__in=_build_url_lookup_candidates(all_urls))
-    )
+    eval_rows = _load_batch_eval_rows(batch)
     eval_map = _index_existing_by_norm_url(eval_rows, "property_url")
+    eval_groups = _group_existing_by_norm_url(eval_rows, "property_url")
+    eval_by_pk = {int(row.pk): row for row in eval_rows if getattr(row, "pk", None) is not None}
 
     now_ts = timezone.now()
     cur_sha = get_current_git_sha()
@@ -1371,8 +1443,9 @@ def _flush_fetched_batch_sync_once(
     outcomes: list[str] = []
 
     for entry in batch:
-        lookup_url = str(getattr(entry.item, "pageUrl", "") or entry.target.property_url)
-        existing_eval = eval_map.get(_normalize_url_key(lookup_url))
+        existing_eval, dup_candidates = _resolve_entry_eval_and_duplicates(
+            entry, eval_map, eval_groups, eval_by_pk
+        )
         outcomes.append(
             _apply_eval_entry_mutation(
                 entry,
@@ -1383,6 +1456,9 @@ def _flush_fetched_batch_sync_once(
                 eval_creates,
             )
         )
+        if dup_candidates:
+            canonical_pk = int(existing_eval.pk) if existing_eval is not None else None
+            _retire_duplicate_eval_rows(dup_candidates, canonical_pk, now_ts, eval_updates)
 
     if eval_updates:
         sorted_evals = [eval_updates[pk] for pk in sorted(eval_updates)]

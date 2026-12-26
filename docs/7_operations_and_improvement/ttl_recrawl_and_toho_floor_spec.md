@@ -195,5 +195,24 @@ Issue #2220 / #2232 で純 Python の GCE REST API / IAP WebSocket v4 トンネ�
   - Windows タスクスケジューラに `RealEstateCrawler_DailyKenbiyaTtlRecrawl` として健美家専用 TTL 再クロールをヘッドレス独立登録する。
   - 既存の `setup_daily_ttl_recrawl_task.ps1` にも `--exclude-company kenbiya` を明示する。
 
+---
+
+## 追記 (2026-12-26 / Issue #2509): 重複・未正規化 `PropertyEvaluation` 行のバッチフラッシュ時自動退避（無限再クロール防止）
+
+### 1. 背景
+`PropertyEvaluation` テーブルに同一正規化URLの旧クエリ付きレコード（例: `https://www.athome.co.jp/buy_other/1000513491/?BKLISTID=001LPC&SEARCHDIV=1&sref=list_simple`, `is_published=True`, `last_detail_fetched_at=None`）と正規化済みレコード（`https://www.athome.co.jp/buy_other/1000513491/`）が併存する場合、従来の `_flush_fetched_batch_sync_once` は以下2点の不備により旧クエリ付きレコードを一切更新せず放置していた：
+1. `all_urls` に `item.pageUrl` のみを採用し `target.property_url` および `target.evaluation_id`（PK）を検索条件に含めていなかった。
+2. `_index_existing_by_norm_url` で正規化済み代表行 1 件のみを取り出して更新し、同一正規化キーに属する重複行を破棄していた。
+
+その結果、旧クエリ付き重複行が毎回 `is_published=True, last_detail_fetched_at=None` のまま残留し、同一URL群が日次TTL再クロールで無限に再取得され続けていた。
+
+### 2. 仕様
+- **`_build_url_lookup_candidates` (`src/crawler/scripts/ops/run_ttl_expired_recrawl.py`)**:
+  - 元URL・正規化URL（末尾スラッシュ有無）に加え、クエリ文字列付きURLのパス末尾スラッシュ有無バリエーション（`path/?query` ⇄ `path?query`）も検索候補に含める。
+- **`_flush_fetched_batch_sync_once` (`src/crawler/scripts/ops/run_ttl_expired_recrawl.py`)**:
+  - `all_urls` に `entry.target.property_url` と `entry.item.pageUrl` の双方を含め、`PropertyEvaluation` の一括検索条件に `Q(property_url__in=url_candidates) | Q(pk__in=eval_ids)` を適用する（`eval_ids` が空の場合は従来通り `property_url__in` のみで後方互換維持）。
+  - 同一正規化URLキーに属する全 `PropertyEvaluation` 行および `entry.target.evaluation_id` 該当行のうち、正規化済み代表行（`canonical_eval`）へ最新状態（`active`/`delisted`/`parser_failed`）を反映した上で、残余の重複行すべてを `is_published=False`・`delisted_at` 設定・`last_detail_fetched_at=now_ts`・`needs_recrawl=False` で自動退避（`bulk_update`）する。
+
+
 
 
