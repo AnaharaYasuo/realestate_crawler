@@ -680,3 +680,103 @@ def post_viewer_tax_simulate():
         logger.exception("Failed to run tax simulation")
         return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
 
+
+def _build_filter_config_response(cfg: Any, meta: dict[str, Any]) -> dict[str, Any]:
+    from package.ml.recommendation_filter_config import (
+        get_default_recommendation_filter_config,
+        get_recommendation_filter_schema,
+    )
+
+    return {
+        **meta,
+        "config": cfg.to_dict(),
+        "defaults": get_default_recommendation_filter_config().to_dict(),
+        "schema": get_recommendation_filter_schema(),
+    }
+
+
+def _parse_expected_version(payload: dict[str, Any]) -> int | None:
+    raw_ver = payload.get("expected_version")
+    if raw_ver is None:
+        return None
+    if isinstance(raw_ver, bool) or not isinstance(raw_ver, int) or raw_ver < 0:
+        raise ValueError("'expected_version' must be a non-negative integer.")
+    return raw_ver
+
+
+def _handle_recommendation_filters_write(config_key: str) -> tuple[Any, int]:
+    from package.ml.recommendation_filter_config import (
+        ConfigVersionConflictError,
+        reset_recommendation_filter_config,
+        save_recommendation_filter_config,
+    )
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _error_response("JSON payload is required.", 400)
+
+    actor = (request.headers.get("X-Viewer-User-Email") or "api").strip()[:255]
+    note = str(payload.get("note") or "").strip()
+
+    try:
+        expected_version = _parse_expected_version(payload)
+        if payload.get("reset") is True:
+            cfg, meta = reset_recommendation_filter_config(
+                config_key=config_key,
+                expected_version=expected_version,
+                updated_by=actor,
+                note=note or "Reset to defaults via API",
+            )
+            return jsonify(_build_filter_config_response(cfg, meta)), 200
+
+        raw_cfg = payload.get("config")
+        if not isinstance(raw_cfg, dict):
+            return _error_response("'config' object is required unless 'reset' is true.", 400)
+
+        cfg, meta = save_recommendation_filter_config(
+            raw_cfg,
+            config_key=config_key,
+            partial=(request.method == "PATCH"),
+            expected_version=expected_version,
+            updated_by=actor,
+            note=note,
+        )
+        return jsonify(_build_filter_config_response(cfg, meta)), 200
+    except ConfigVersionConflictError as exc:
+        return jsonify(
+            {
+                "success": False,
+                "message": str(exc),
+                "expected_version": exc.expected,
+                "actual_version": exc.actual,
+            }
+        ), 409
+    except ValueError as exc:
+        return _error_response(str(exc), 400)
+
+
+@viewer_api_bp.route(
+    "/api/viewer/recommendation-filters",
+    methods=["GET", "PUT", "PATCH", "OPTIONS"],
+)
+def manage_viewer_recommendation_filters():
+    """Get or update persisted recommendation pickup filter settings for the Viewer UI (Issue #2495)."""
+    from package.ml.recommendation_filter_config import (
+        DEFAULT_CONFIG_KEY,
+        load_recommendation_filter_config_with_meta,
+    )
+
+    close_old_connections()
+    try:
+        config_key = (request.args.get("config_key") or DEFAULT_CONFIG_KEY).strip() or DEFAULT_CONFIG_KEY
+        if request.method == "GET":
+            cfg, meta = load_recommendation_filter_config_with_meta(config_key=config_key)
+            return jsonify(_build_filter_config_response(cfg, meta)), 200
+        return _handle_recommendation_filters_write(config_key)
+    except Exception:
+        logger.exception("Failed to handle recommendation filter config request")
+        return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+    finally:
+        close_old_connections()
+
+
