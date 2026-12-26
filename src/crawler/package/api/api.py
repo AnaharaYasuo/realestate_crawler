@@ -1526,6 +1526,8 @@ class ApiAsyncProcBase(metaclass=ABCMeta):
             record_thread_activity("local_worker_dispatch", current_url=str(detail_url), parent_list_url=str(getattr(self, "url", "")))
             try:
                 target_class().main(detail_url)
+            except SiteCrawlAbortedException as exc:
+                logger.info("Skipping local background dispatch for %s (%s): %s", path, detail_url, exc)
             except Exception as exc:
                 child_errors.append(exc)
                 _record_fire_and_forget_failure(path, detail_url, exc)
@@ -1805,7 +1807,7 @@ LOG_FAILED_TO_PARSE_MIDDLE_PAGE = "Failed to parse middle page: %s"
 class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
 
     async def _fetch_middle_page_response(self, session, current_url):
-        from package.parser.baseParser import RateLimitedException, ServiceUnavailableException
+        from package.parser.baseParser import RateLimitedException, ServerBusyException
 
         site_key = self._check_site_aborted()
         record_thread_activity("middle_page_fetch", current_url=str(current_url), parent_list_url=str(getattr(self, "url", "")))
@@ -1814,7 +1816,7 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
             if self._isBsMiddlePage():
                 return await self.parser.getResponseBs(session, current_url, self.parser.getCharset())
             return await self.parser.getResponse(session, current_url, self.parser.getCharset())
-        except (RateLimitedException, ServiceUnavailableException) as abort_exc:
+        except (RateLimitedException, ServerBusyException) as abort_exc:
             self.mark_site_aborted(site_key, str(abort_exc))
             raise SiteCrawlAbortedException(f"Crawl aborted for site '{site_key}': {abort_exc}") from abort_exc
         except SiteCrawlAbortedException:
@@ -2301,7 +2303,7 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
 
     async def _run(self, _url):
         """詳細ページURLを受け取り、適切なパーサーでパース・保存を実行"""
-        from package.parser.baseParser import RateLimitedException, ServiceUnavailableException
+        from package.parser.baseParser import RateLimitedException, ServerBusyException
 
         # Update parser dynamically based on current URL
         try:
@@ -2317,7 +2319,7 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
         async with aiohttp.ClientSession(headers=header, connector=_connector, timeout=_timeout) as session:
             try:
                 item = await self._treatPage(session, self._getTreatPageArg())
-            except (RateLimitedException, ServiceUnavailableException) as abort_exc:
+            except (RateLimitedException, ServerBusyException) as abort_exc:
                 self.mark_site_aborted(site_key, str(abort_exc))
                 raise SiteCrawlAbortedException(f"Crawl aborted for site '{site_key}': {abort_exc}") from abort_exc
             except SiteCrawlAbortedException:
