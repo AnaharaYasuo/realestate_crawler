@@ -29,6 +29,8 @@ jobs:
           pip install --no-cache-dir -r src/crawler/requirements.txt
 
       - name: Run makemigrations
+        env:
+          FORCE_SQLITE: "true"
         run: |
           python src/crawler/manage.py makemigrations --noinput
 

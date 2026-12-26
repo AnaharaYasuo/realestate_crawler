@@ -1144,7 +1144,7 @@ stateDiagram-v2
    - `dcf_valuation.py:_resolve_rent_areas()` に物件種別ごとの物理面積上限キャップ（区分 `500㎡`、戸建 `1,500㎡`、土地/一棟 `10,000㎡`）を導入し、面積桁ズレによる `dcf_theoretical_price` 数百億円爆発を発生源で遮断する。
    - `investment_evaluator.py:_calculate_investment_scores()` において `sekisan_ratio > 500%` の異常積算比率をスコア加算対象から制限し、`total_investment_score = 100.0` 独占を防止する。
    - `package/ml/anomaly_detector.py:evaluate_property_anomaly()` により、`heal_status != 'healthy'`・`needs_parser_fix`・売出価格異常（`<= 50万` / `>= 50億`）・予測乖離異常（`> 3.0倍` / `< 0.33倍`）・DCF乖離異常（`> 4.0倍`）・積算比率異常（`> 500%`）・投資表面利回り異常（`< 1%` / `> 35%`）を一元判定し、`isAnomaly` / `anomalyReason` として隔離する。
-2. **高速検索リードモデル ＆ ユーザー永続化テーブル (`package/models/viewer.py`, Migration `0077`)**:
+2. **高速検索リードモデル ＆ ユーザー永続化テーブル (`package/models/viewer.py`, Migration `0078`)**:
    - `ViewerPropertyIndex` (`viewer_property_index`): `PropertyEvaluation` と 1:1 で価格・エリア・駅徒歩・構造・築年・室数・利回り・P10割安度・積算比率・CF・DSCR・値下げ履歴集計・異常値/リスクフラグを非正規化保持し、複合 B-Tree インデックスにより 14秒 filesort を解消する。`package/ml/viewer_index_sync.py` および `scripts/maintenance/backfill_viewer_property_index.py` で同期・初期バックフィルを行う。
    - `ViewerSearchProfile` (`viewer_search_profile`): ユーザー単位の事前条件3点セット（`constraints_json`, `financing_json`, `criteria_json`）を複数プロファイル永続化。
    - `ViewerPropertyTriage` (`viewer_property_triage`): `(user_email, evaluation)` 単位で `status`（`unreviewed|shortlisted|watching|passed`）・`pass_reason`・`target_bid_price_man`・`reappear_price_man`・`brief_status` を永続化。

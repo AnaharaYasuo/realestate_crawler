@@ -392,6 +392,91 @@ def _get_viewer_api_paths():
                 },
             }
         },
+        "/api/viewer/recommendation-filters": _get_recommendation_filters_path_spec(viewer_security),
+    }
+
+
+def _get_recommendation_filters_path_spec(viewer_security):
+    ref_response = "#/components/schemas/RecommendationFilterConfigResponse"
+    ref_write_request = "#/components/schemas/RecommendationFilterConfigWriteRequest"
+    ref_conflict = "#/components/schemas/RecommendationFilterConfigConflictResponse"
+
+    def _config_key_param():
+        return {
+            "name": "config_key",
+            "in": "query",
+            "required": False,
+            "schema": {"type": TYPE_STRING, "default": "default"},
+            "description": "対象の設定キー（デフォルト: default）",
+        }
+
+    def _write_request_body():
+        return {
+            "required": True,
+            "content": {MIME_APPLICATION_JSON: {"schema": {"$ref": ref_write_request}}},
+        }
+
+    def _write_responses():
+        return {
+            "200": {
+                "description": "フィルタ設定更新成功",
+                "content": {MIME_APPLICATION_JSON: {"schema": {"$ref": ref_response}}},
+            },
+            "400": {"$ref": REF_ERROR_RESPONSE},
+            "401": {"$ref": REF_ERROR_RESPONSE},
+            "403": {"$ref": REF_ERROR_RESPONSE},
+            "409": {
+                "description": "楽観ロックバージョン競合",
+                "content": {MIME_APPLICATION_JSON: {"schema": {"$ref": ref_conflict}}},
+            },
+            "500": {"$ref": REF_ERROR_RESPONSE},
+        }
+
+    return {
+        "get": {
+            "tags": [TAG_VIEWER],
+            "summary": "割安物件ピックアップ用フィルタ設定・デフォルト値・UIスキーマを取得",
+            "description": (
+                "Cloud SQL（recommendation_filter_config）に永続化された割安物件ピックアップ一次フィルタ設定、"
+                "ビルトインデフォルト値、および将来UI編集画面向けのフォームスキーマ定義を返却します (Issue #2495)。"
+            ),
+            "security": viewer_security,
+            "parameters": [_config_key_param()],
+            "responses": {
+                "200": {
+                    "description": "フィルタ設定取得成功",
+                    "content": {MIME_APPLICATION_JSON: {"schema": {"$ref": ref_response}}},
+                },
+                "401": {"$ref": REF_ERROR_RESPONSE},
+                "403": {"$ref": REF_ERROR_RESPONSE},
+                "500": {"$ref": REF_ERROR_RESPONSE},
+            },
+        },
+        "put": {
+            "tags": [TAG_VIEWER],
+            "summary": "割安物件ピックアップ用フィルタ設定を全量更新または初期値リセット",
+            "description": (
+                "割安物件ピックアップ一次フィルタ設定をバリデーションの上 Cloud SQL に保存します。"
+                "expected_version 指定時は楽観ロックを検証し、競合時は 409 Conflict を返します。"
+                "reset=true 指定時はビルトインデフォルト値へリセットします (Issue #2495)。"
+            ),
+            "security": viewer_security,
+            "parameters": [_config_key_param()],
+            "requestBody": _write_request_body(),
+            "responses": _write_responses(),
+        },
+        "patch": {
+            "tags": [TAG_VIEWER],
+            "summary": "割安物件ピックアップ用フィルタ設定を部分更新",
+            "description": (
+                "現在の Cloud SQL 設定をベースに指定フィールドのみ部分マージ更新します。"
+                "expected_version による楽観ロックに対応します (Issue #2495)。"
+            ),
+            "security": viewer_security,
+            "parameters": [_config_key_param()],
+            "requestBody": _write_request_body(),
+            "responses": _write_responses(),
+        },
     }
 
 
@@ -632,6 +717,55 @@ def _get_viewer_api_schemas():
                     },
                 },
                 "profile": {"type": TYPE_OBJECT},
+            },
+        },
+        "RecommendationFilterConfigWriteRequest": {
+            "type": TYPE_OBJECT,
+            "properties": {
+                "config": {
+                    "type": TYPE_OBJECT,
+                    "description": "更新対象のフィルタ設定（common / categories）。reset=true でない場合は必須。",
+                },
+                "expected_version": {
+                    "type": TYPE_INTEGER,
+                    "nullable": True,
+                    "minimum": 0,
+                    "description": "楽観ロック用の期待バージョン番号",
+                },
+                "reset": {
+                    "type": TYPE_BOOLEAN,
+                    "default": False,
+                    "description": "true の場合はビルトインデフォルト値へリセット",
+                },
+                "note": {
+                    "type": TYPE_STRING,
+                    "description": "変更理由・運用メモ",
+                },
+            },
+        },
+        "RecommendationFilterConfigResponse": {
+            "type": TYPE_OBJECT,
+            "required": ["config_key", "source", "version", "config", "defaults", "schema"],
+            "properties": {
+                "config_key": {"type": TYPE_STRING, "example": "default"},
+                "source": {"type": TYPE_STRING, "enum": ["db", "default"]},
+                "version": {"type": TYPE_INTEGER, "example": 1},
+                "updated_by": {"type": TYPE_STRING, "nullable": True},
+                "updated_at": {"type": TYPE_STRING, "format": "date-time", "nullable": True},
+                "note": {"type": TYPE_STRING, "nullable": True},
+                "config": {"type": TYPE_OBJECT, "description": "現在有効なフィルタ設定（common / categories）"},
+                "defaults": {"type": TYPE_OBJECT, "description": "ビルトインデフォルト設定"},
+                "schema": {"type": TYPE_OBJECT, "description": "将来UIフォーム描画用メタデータ・スキーマ"},
+            },
+        },
+        "RecommendationFilterConfigConflictResponse": {
+            "type": TYPE_OBJECT,
+            "required": ["success", "message", "expected_version", "actual_version"],
+            "properties": {
+                "success": {"type": TYPE_BOOLEAN, "example": False},
+                "message": {"type": TYPE_STRING},
+                "expected_version": {"type": TYPE_INTEGER},
+                "actual_version": {"type": TYPE_INTEGER},
             },
         },
     }

@@ -30,4 +30,5 @@ from .building_master import *
 from .mid_brokers import *
 from .reguide import *
 from .external_data_sync_audit import *
+from .recommendation_filter_config import *
 from .viewer import *

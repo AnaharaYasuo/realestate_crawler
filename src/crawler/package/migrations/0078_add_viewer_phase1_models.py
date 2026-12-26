@@ -7,10 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        (
-            "package",
-            "0076_smtrcinvestment_kaisu_alter_externaldatasyncaudit_id_and_more",
-        ),
+        ("package", "0077_add_recommendation_filter_config"),
     ]
 
     operations = [
