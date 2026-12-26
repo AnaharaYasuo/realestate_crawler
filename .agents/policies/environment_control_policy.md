@@ -39,3 +39,7 @@
 - エージェントおよびスクリプトは、ターミナルの `gcloud` CLI コマンド（`gcloud compute ...`、`gcloud auth ...` 等）に依存してはならず、その直接実行は機械的に全面禁止される（`.agents/scripts/hook_guard.py` による PreToolUse Deny）。
 - GCE インスタンス（ProxySQL 等）の状態確認・起動・停止、IAP トンネル開設、Cloud Monitoring メトリクス取得、Cloud Run ジョブ状態確認等は、すべて `GOOGLE_APPLICATION_CREDENTIALS=/tmp/gcp_sa.json` に基づく Pure-Python 実装（`package.utils.gcp_iap_tunnel.GceRestClient`、`package.utils.proxysql_safety`、`scripts/ops/check_proxysql_status.py` 等）を用いて実行しなければならない。
 
+### 2.7. 14日TTL超過物件の日次再クロール全件対象原則 (Full-Target Daily TTL Recrawl, Issue #2513)
+- 14日TTL（`--ttl-days 14`）を超過している掲載中物件の日次再クロール（`run_ttl_expired_recrawl.py` / `run_kenbiya_ttl_recrawl.py`）では、従来の全社 1/14 平準化制限（`--company-ratio-quota 14`）および日次上限（`--daily-quota 8500`）は**廃止済み**であり、標準の定期実行では付与してはならない。
+- 14日を超過している掲載中物件は**毎日全社・全件を対象**として消化する（`--company-ratio-quota` / `--daily-quota` / `--limit` は障害時の緊急絞り込みやスモークテスト等の明示的な手動指定時のみ後方互換オプションとして利用可能）。
+

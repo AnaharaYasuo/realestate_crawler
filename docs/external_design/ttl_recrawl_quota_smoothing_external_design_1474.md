@@ -11,10 +11,10 @@
 
 ### 1.2 実行例
 ```bash
-# 14日均等配分（社別 1/14 クォータ配分 ＋ 全体 8,500件上限）
-python src/crawler/scripts/ops/run_ttl_expired_recrawl.py --ensure-local-prod-infra --company-ratio-quota 14 --daily-quota 8500
+# 標準の日次運用（Issue #2513 以降: 14日TTL超過物件を制限なく全件対象）
+python src/crawler/scripts/ops/run_ttl_expired_recrawl.py --ensure-local-prod-infra --ttl-days 14
 
-# ドライランで配分件数の確認
+# （任意オプション）一時的に負荷平滑化が必要な場合のみ明示指定
 python src/crawler/scripts/ops/run_ttl_expired_recrawl.py --ensure-local-prod-infra --company-ratio-quota 14 --daily-quota 8500 --dry-run
 ```
 
