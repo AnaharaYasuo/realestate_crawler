@@ -1136,3 +1136,15 @@ AI定性評価（`report_generator.py`）ではプロンプトに上記除外ル
   - `main.py` の `Access-Control-Allow-Methods` に `PUT, PATCH` を追加し、Viewer UI からのブラウザリクエストを許可する。
 - **運用 CLI (`src/crawler/scripts/ops/manage_recommendation_filters.py`)**: `--show` / `--set key=value` / `--file <json>` / `--reset` で即時変更可能。
 
+
+
+---
+
+## 追記: ML 再学習パイプライン OOM 防止・メモリ最適化仕様 (Issue #1871 / #2039)
+
+- **対象種別スコープ絞り込み (`get_evaluation_and_duplicate_caches`)**:
+  - 曜日ローテーションによる単一種別学習（例: `--property-type tochi` / `kodate`）時は、`PropertyEvaluation` キャッシュ取得を `property_type__in=types_to_train` に限定し、全種別 44 万件の全量ロードを回避して常駐メモリを約 75% 削減する。
+- **ステージ間ヒープ返却 (`_trim_process_memory`)**:
+  - 一次モデル・二次モデルそれぞれの解放直後に `gc.collect()` および glibc `malloc_trim(0)` を呼び出し、OS へ空きヒープを即時返却する。
+- **Cloud Run Job メモリ容量 (`realestate-ml-pipeline-prod`)**:
+  - `deploy-production.yml` における `realestate-ml-pipeline-prod` のメモリ割り当てを `4Gi` 以上とし、土地・戸建て 25,000 件規模の 4 アルゴリズム + P10 分位点回帰および各種オープンデータキャッシュ常駐時の SIGKILL (`exit code -9`) OOM を根絶する。
