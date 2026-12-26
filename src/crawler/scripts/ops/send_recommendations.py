@@ -35,6 +35,11 @@ from package.utils.property_type_detector import PropertyTypeDetector
 from package.utils.url_matcher import UrlMatcher
 from decimal import Decimal
 from package.ml.inference.ensemble import compute_risk_adjusted_bargain_score
+from package.ml.recommendation_filter_config import (
+    RecommendationFilterSettings,
+    get_default_recommendation_filter_config,
+    load_recommendation_filter_config_with_meta,
+)
 from package.ml.report_generator import (
     MAX_INVEST_APARTMENT_PRICE_MAN,
     MIN_INVEST_APARTMENT_UNITS,
@@ -632,10 +637,22 @@ def _compute_p10_priority_bonus(eval_rec, asking_price_man: int, pred_price: flo
     return float(bonus), float(p10_disc_pct)
 
 
-def _evaluate_investment_candidate(eval_rec, prop=None) -> tuple:
+def _resolve_valuation_thresholds(
+    filter_config: RecommendationFilterSettings | None,
+) -> tuple[float, float, float]:
+    if filter_config is None:
+        return MIN_RECOMMEND_DISCOUNT_PCT, MAX_REALISTIC_DISCOUNT_PCT, MAX_REALISTIC_VALUATION_RATIO
+    c = filter_config.common
+    return c.min_discount_pct, c.max_realistic_discount_pct, c.max_realistic_valuation_ratio
+
+
+def _evaluate_investment_candidate(
+    eval_rec, prop=None, filter_config: RecommendationFilterSettings | None = None
+) -> tuple:
     asking_price = getattr(prop, "price", 0) if prop else 0
     asking_price_man = normalize_asking_price_man(asking_price)
     pred_price = float(eval_rec.second_stage_predicted_price or eval_rec.first_stage_predicted_price or 0.0)
+    min_disc, max_disc, max_ratio = _resolve_valuation_thresholds(filter_config)
 
     # 理論予測価格が未算出（0以下）または売出価格が無効な場合は推奨しない（割安判定必須）
     if pred_price <= 0 or asking_price_man <= 0:
@@ -651,30 +668,30 @@ def _evaluate_investment_candidate(eval_rec, prop=None) -> tuple:
     # 二次スクリーニングが存在するため一次スクリーニングでの割安度上限閾値は不要 (Issue #1348)
     # ただし、モデル推論異常やデータ欠損等による非現実的な極端外れ値は安全弁として除外 (Issue #1509)
     discount_pct = (pred_price - asking_price_man) / pred_price * 100.0
-    if discount_pct >= MAX_REALISTIC_DISCOUNT_PCT:
+    if discount_pct >= max_disc:
         logger.warning(
-            f"Skipping investment alert (unrealistic discount outlier >= {MAX_REALISTIC_DISCOUNT_PCT}%): "
+            f"Skipping investment alert (unrealistic discount outlier >= {max_disc}%): "
             f"Pred {pred_price:.0f}万 vs Asking {asking_price_man:.0f}万 ({discount_pct:.1f}% discount)"
         )
         return False, "", 0.0
 
-    # 積算価格およびDCF理論価格の極端乖離（売出価格の6倍超）も安全弁として除外
+    # 積算価格およびDCF理論価格の極端乖離（売出価格のN倍超）も安全弁として除外
     sekisan_val = getattr(eval_rec, "estimated_sekisan_price", None)
     dcf_val = getattr(eval_rec, "dcf_theoretical_price", None)
-    if sekisan_val and float(sekisan_val) > asking_price_man * MAX_REALISTIC_VALUATION_RATIO:
+    if sekisan_val and float(sekisan_val) > asking_price_man * max_ratio:
         logger.warning(
-            f"Skipping investment alert (unrealistic sekisan outlier > {MAX_REALISTIC_VALUATION_RATIO}x asking): "
+            f"Skipping investment alert (unrealistic sekisan outlier > {max_ratio}x asking): "
             f"Sekisan {float(sekisan_val):.0f}万 vs Asking {asking_price_man:.0f}万"
         )
         return False, "", 0.0
-    if dcf_val and float(dcf_val) > asking_price_man * MAX_REALISTIC_VALUATION_RATIO:
+    if dcf_val and float(dcf_val) > asking_price_man * max_ratio:
         logger.warning(
-            f"Skipping investment alert (unrealistic DCF outlier > {MAX_REALISTIC_VALUATION_RATIO}x asking): "
+            f"Skipping investment alert (unrealistic DCF outlier > {max_ratio}x asking): "
             f"DCF {float(dcf_val):.0f}万 vs Asking {asking_price_man:.0f}万"
         )
         return False, "", 0.0
 
-    if discount_pct >= MIN_RECOMMEND_DISCOUNT_PCT:
+    if discount_pct >= min_disc:
         score = eval_rec.total_investment_score or eval_rec.investment_score or 0.0
         p10_bonus, p10_disc_pct = _compute_p10_priority_bonus(eval_rec, asking_price_man, pred_price)
         calc_priority = 70.0 + discount_pct + (float(score) * 0.1) + p10_bonus
@@ -684,20 +701,28 @@ def _evaluate_investment_candidate(eval_rec, prop=None) -> tuple:
 
     return False, "", 0.0
 
-def _evaluate_residential_candidate(prop, asking_price_man: int, pred_price: float, eval_rec=None) -> tuple:
+def _evaluate_residential_candidate(
+    prop,
+    asking_price_man: int,
+    pred_price: float,
+    eval_rec=None,
+    filter_config: RecommendationFilterSettings | None = None,
+) -> tuple:
     if pred_price <= 0 or asking_price_man <= 0:
         return False, "", 0.0
+    min_disc = filter_config.common.min_discount_pct if filter_config is not None else MIN_RECOMMEND_DISCOUNT_PCT
+    max_disc = filter_config.common.max_realistic_discount_pct if filter_config is not None else MAX_REALISTIC_DISCOUNT_PCT
     discount_pct = (pred_price - asking_price_man) / pred_price * 100.0
     # 二次スクリーニングが存在するため一次スクリーニングでの割安度上限閾値は不要 (Issue #1348)
     # ただし、モデル推論異常やデータ欠損等による非現実的な極端外れ値は安全弁として除外 (Issue #1509)
-    if discount_pct >= MAX_REALISTIC_DISCOUNT_PCT:
+    if discount_pct >= max_disc:
         logger.warning(
-            f"Skipping residential alert (unrealistic discount outlier >= {MAX_REALISTIC_DISCOUNT_PCT}%): "
+            f"Skipping residential alert (unrealistic discount outlier >= {max_disc}%): "
             f"Pred {pred_price:.0f}万 vs Asking {asking_price_man:.0f}万 ({discount_pct:.1f}% discount)"
         )
         return False, "", 0.0
 
-    if discount_pct >= MIN_RECOMMEND_DISCOUNT_PCT:
+    if discount_pct >= min_disc:
         p10_bonus, p10_disc_pct = _compute_p10_priority_bonus(eval_rec, asking_price_man, pred_price)
         p10_tag = f" / P10下限比 {p10_disc_pct:.1f}%割安" if p10_disc_pct > 0 else ""
         return True, f"【市場予測価格より {discount_pct:.1f}% 割安{p10_tag}（超お宝物件！）】", discount_pct + p10_bonus
@@ -1082,13 +1107,19 @@ def is_missing_road_frontage(prop, property_type: str | None = None) -> bool:
     return saw_concrete_value
 
 
-def is_narrow_road_property(prop, eval_rec=None, property_type: str | None = None) -> bool:
+def is_narrow_road_property(
+    prop,
+    eval_rec=None,
+    property_type: str | None = None,
+    *,
+    min_road_width_m: float = MIN_RECOMMEND_ROAD_WIDTH_M,
+) -> bool:
     """
-    前面道路幅員が MIN_RECOMMEND_ROAD_WIDTH_M (3.0m) 未満の狭小道路物件かを判定する (Issue #2386)。
+    前面道路幅員が閾値（既定 3.0m）未満の狭小道路物件かを判定する (Issue #2386, #2495)。
     - 区分マンション（mansion）は敷地全体の接道構造が異なるため除外対象外（False）。
     - 物件属性（roadWidth / douroHaba / roadWidthStr / douroHabaStr / setsudou / douro / roadStructure）
       および eval_rec.road_width_est から有効な最大前面道路幅員を抽出し、
-      0 < width < 3.0 の場合は True（Stage 1 一次フィルタで即座に除外）。
+      0 < width < min_road_width_m の場合は True（Stage 1 一次フィルタで即座に除外）。
     - 幅員が未取得・0・MagicMock のみの場合は False（接道未記載は is_missing_road_frontage が担当）。
     """
     if _get_property_category(property_type) == "mansion":
@@ -1096,7 +1127,7 @@ def is_narrow_road_property(prop, eval_rec=None, property_type: str | None = Non
     width_m = extract_effective_road_width_m(prop, eval_rec=eval_rec)
     if width_m is None:
         return False
-    return 0.0 < width_m < MIN_RECOMMEND_ROAD_WIDTH_M
+    return 0.0 < width_m < min_road_width_m
 
 
 def is_retaining_wall_property(prop, eval_rec=None) -> bool:
@@ -1147,10 +1178,20 @@ KANSAI_PREFECTURES: tuple[str, ...] = (
 )
 
 
+def is_excluded_prefecture_property(
+    prop,
+    excluded_prefectures: tuple[str, ...] = KANSAI_PREFECTURES,
+) -> bool:
+    """所在地が除外対象都道府県リストに該当する物件かを判定する (Issue #2064, #2495)。"""
+    if not excluded_prefectures:
+        return False
+    texts = _collect_property_texts(prop, ("prefecture", "address", "shozaichi", "city"))
+    return any(pref in text for text in texts for pref in excluded_prefectures)
+
+
 def is_kansai_area_property(prop) -> bool:
     """関西エリア（2府4県: 大阪・京都・兵庫・奈良・滋賀・和歌山）の物件を判定する (Issue #2064)。"""
-    texts = _collect_property_texts(prop, ("prefecture", "address", "shozaichi", "city"))
-    return any(pref in text for text in texts for pref in KANSAI_PREFECTURES)
+    return is_excluded_prefecture_property(prop, excluded_prefectures=KANSAI_PREFECTURES)
 
 
 def is_rural_area_property(prop) -> bool:
@@ -1175,10 +1216,10 @@ def _has_car_only_access(prop) -> bool:
     return any(_CAR_ACCESS_RE.search(text) for text in access_texts)
 
 
-def is_excessive_walk_minutes(prop) -> bool:
+def is_excessive_walk_minutes(prop, *, max_walk_minutes: int = MAX_RECOMMEND_WALK_MINUTES) -> bool:
     """
-    最寄り駅から徒歩15分以上（または車移動前提）の物件か判定する (Issue #1551, #1941)。
-    - 有効な駅徒歩情報が存在し、最短徒歩分数が MAX_RECOMMEND_WALK_MINUTES (14分) を超える（>= 15分）場合は True
+    最寄り駅から徒歩上限超過（既定15分以上、または車移動前提）の物件か判定する (Issue #1551, #1941, #2495)。
+    - 有効な駅徒歩情報が存在し、最短徒歩分数が max_walk_minutes を超える場合は True
     - 徒歩のみの経路が存在する場合はその最短を優先。
     - 徒歩分数が取得できず車移動前提（車○分等）の場合は True
     - 徒歩情報が一切ない場合は除外しない（False）。
@@ -1199,23 +1240,31 @@ def is_excessive_walk_minutes(prop) -> bool:
         return _has_car_only_access(prop)
 
     min_walk = min(walk_mins)
-    return min_walk > MAX_RECOMMEND_WALK_MINUTES
+    return min_walk > max_walk_minutes
 
-def is_depopulated_station_area(prop) -> bool:
+def is_depopulated_station_area(
+    prop,
+    *,
+    max_walk_minutes: int = MAX_RECOMMEND_WALK_MINUTES,
+    min_passenger_volume: int = MIN_RECOMMEND_PASSENGER_VOLUME,
+) -> bool:
     """
-    最寄り駅が1日の乗降客数1万人未満の過疎駅、または乗降客数データなし/非公開の駅か判定する (Issue #1551, #1565)。
+    最寄り駅が1日の乗降客数閾値未満の過疎駅、または乗降客数データなし/非公開の駅か判定する (Issue #1551, #1565, #2495)。
+    - min_passenger_volume <= 0 の場合は本チェックを無効化する（False）。
     - 有効な駅名が記載されている経路が存在しない場合は、駅自体の判定ができないため除外しない (False: Issue #1244等の互換性)
-    - 徒歩14分以内の有効な駅のうち、いずれかが1万人以上の主要駅であれば False（合格）
-    - 徒歩14分以内の有効な駅に乗降客数1万人以上の駅が存在しない場合（全駅1万人未満、またはデータ未登録・非公開のみ）は True（足切り除外）
+    - 徒歩圏内の有効な駅のうち、いずれかが閾値以上の主要駅であれば False（合格）
+    - 徒歩圏内の有効な駅に閾値以上の駅が存在しない場合（全駅閾値未満、またはデータ未登録・非公開のみ）は True（足切り除外）
     """
+    if min_passenger_volume <= 0:
+        return False
     routes = get_valid_station_routes(prop)
     if not routes:
         return False
 
-    # 徒歩14分以内の駅を優先抽出
+    # 徒歩圏内の駅を優先抽出
     accessible_routes = [
         r for r in routes
-        if r["walk_min"] is not None and r["walk_min"] <= MAX_RECOMMEND_WALK_MINUTES and r["station"]
+        if r["walk_min"] is not None and r["walk_min"] <= max_walk_minutes and r["station"]
     ]
     if not accessible_routes:
         # 徒歩分数不明または全駅遠い場合は全駅を対象
@@ -1224,14 +1273,14 @@ def is_depopulated_station_area(prop) -> bool:
     if not accessible_routes:
         return False
 
-    # 徒歩圏内の駅の中に1日1万人以上の乗降客数が確認できる駅が1つでもあれば合格
+    # 徒歩圏内の駅の中に閾値以上の乗降客数が確認できる駅が1つでもあれば合格
     for r in accessible_routes:
         st_name = r["station"]
         vol = query_station_volume(st_name)
-        if vol is not None and vol >= MIN_RECOMMEND_PASSENGER_VOLUME:
+        if vol is not None and vol >= min_passenger_volume:
             return False
 
-    # 駅名が存在するにもかかわらず、1万人以上の主要駅が1つも確認できない（過疎駅または非公開/データなし駅）場合は足切り除外
+    # 駅名が存在するにもかかわらず、閾値以上の主要駅が1つも確認できない場合は足切り除外
     return True
 
 def _is_invest_apartment_candidate(eval_rec, prop) -> bool:
@@ -1244,6 +1293,14 @@ def _is_invest_apartment_candidate(eval_rec, prop) -> bool:
     )
 
 
+def _resolve_candidate_category_key(eval_rec, prop) -> str:
+    """候補の5種別カテゴリキー（invest_apartment / invest_kodate / mansion / kodate / tochi）を解決する (Issue #2495)。"""
+    cat = _get_property_category(getattr(eval_rec, "property_type", None), eval_rec=eval_rec, prop=prop)
+    if cat == "investment":
+        return _classify_investment_subchannel(eval_rec, prop)
+    return cat
+
+
 def _is_unconfigured_mock_units(prop) -> bool:
     mock_names = ("MagicMock", "AsyncMock", "Mock")
     return (
@@ -1252,9 +1309,11 @@ def _is_unconfigured_mock_units(prop) -> bool:
     )
 
 
-def is_invest_apartment_below_min_units(prop, eval_rec=None) -> bool:
+def is_invest_apartment_below_min_units(
+    prop, eval_rec=None, *, min_units: int = MIN_INVEST_APARTMENT_UNITS, require_units_known: bool = True
+) -> bool:
     """
-    一棟アパートにおいて総戸数が MIN_INVEST_APARTMENT_UNITS (8室) 未満または未記載かを判定する (Issue #2487)。
+    一棟アパートにおいて総戸数が下限（既定 8室）未満または未記載かを判定する (Issue #2487, #2495)。
     - 一棟アパート（invest_apartment）以外の種別は対象外（False）。
     - レガシー単体テストの未設定 MagicMock 物件は後方互換のため除外しない（False）。
     """
@@ -1263,24 +1322,138 @@ def is_invest_apartment_below_min_units(prop, eval_rec=None) -> bool:
     if _is_unconfigured_mock_units(prop):
         return False
     units = extract_property_units(prop)
-    return units is None or units < MIN_INVEST_APARTMENT_UNITS
+    if units is None:
+        return require_units_known
+    return units < min_units
 
 
-def is_invest_apartment_price_over_limit(prop, eval_rec=None) -> bool:
+def is_invest_apartment_price_over_limit(
+    prop,
+    eval_rec=None,
+    *,
+    max_price_man: int = MAX_INVEST_APARTMENT_PRICE_MAN,
+    inclusive: bool = False,
+) -> bool:
     """
-    一棟アパートにおいて売出価格が MAX_INVEST_APARTMENT_PRICE_MAN (8,000万円) 以上かを判定する (Issue #2487)。
+    一棟アパートにおいて売出価格が上限（既定 8,000万円未満）を超過しているかを判定する (Issue #2487, #2495)。
     - 一棟アパート（invest_apartment）以外の種別は対象外（False）。
-    - 8,000万円未満（7,999万円以下）は通過（False）、8,000万円以上は除外（True）。
     """
     if not _is_invest_apartment_candidate(eval_rec, prop):
         return False
     asking_price_man = normalize_asking_price_man(getattr(prop, "price", 0))
-    return asking_price_man >= MAX_INVEST_APARTMENT_PRICE_MAN
+    return asking_price_man > max_price_man if inclusive else asking_price_man >= max_price_man
 
 
-def _evaluate_candidate(eval_rec, prop) -> tuple:
-    # レポート作成済み物件は Stage 1 候補から除外 (Issue #2302)
-    if is_report_generated(eval_rec):
+def _check_category_price_exclusion(cat_key: str, cat_cfg: Any, prop: Any) -> str | None:
+    asking_price_man = normalize_asking_price_man(getattr(prop, "price", 0))
+    if cat_cfg.min_price_man is not None and asking_price_man < cat_cfg.min_price_man:
+        return f"{cat_key} price < {cat_cfg.min_price_man}万"
+    if cat_cfg.max_price_man is None:
+        return None
+    over = (
+        asking_price_man > cat_cfg.max_price_man
+        if cat_cfg.max_price_inclusive
+        else asking_price_man >= cat_cfg.max_price_man
+    )
+    if not over:
+        return None
+    op = ">" if cat_cfg.max_price_inclusive else ">="
+    return f"{cat_key} price {op} {cat_cfg.max_price_man}万"
+
+
+def _check_category_units_exclusion(cat_key: str, cat_cfg: Any, prop: Any) -> str | None:
+    if (cat_cfg.min_units is None and not cat_cfg.require_units_known) or _is_unconfigured_mock_units(prop):
+        return None
+    units = extract_property_units(prop)
+    if units is None:
+        return f"{cat_key} units missing (< {cat_cfg.min_units or 1})" if cat_cfg.require_units_known else None
+    if cat_cfg.min_units is not None and units < cat_cfg.min_units:
+        return f"{cat_key} units < {cat_cfg.min_units}"
+    return None
+
+
+def _check_category_filter_exclusion(
+    eval_rec, prop, cfg: RecommendationFilterSettings
+) -> str | None:
+    """種別別の動的フィルタ（有効フラグ・価格上下限・最小戸数）に抵触した場合にログ用除外理由を返す (Issue #2495)。"""
+    cat_key = _resolve_candidate_category_key(eval_rec, prop)
+    cat_cfg = cfg.get_category(cat_key)
+    if cat_cfg is None:
+        return None
+    if not cat_cfg.enabled:
+        return f"category disabled ({cat_key})"
+    return _check_category_price_exclusion(cat_key, cat_cfg, prop) or _check_category_units_exclusion(
+        cat_key, cat_cfg, prop
+    )
+
+
+def _check_common_hard_filter_exclusion(
+    eval_rec, prop, cfg: RecommendationFilterSettings
+) -> str | None:
+    """全種別共通の動的ハードフィルタ群を評価し、除外該当時にログ用理由を返す (Issue #2495)。"""
+    common = cfg.common
+    ptype = getattr(eval_rec, "property_type", None)
+    checks = (
+        (common.exclude_leasehold, lambda: is_leasehold_property(prop), "leasehold property"),
+        (common.exclude_non_rebuildable, lambda: is_non_rebuildable_property(prop), "non-rebuildable property"),
+        (
+            common.exclude_missing_road_frontage,
+            lambda: is_missing_road_frontage(prop, property_type=ptype),
+            "missing road frontage",
+        ),
+        (
+            common.exclude_narrow_road,
+            lambda: is_narrow_road_property(
+                prop, eval_rec=eval_rec, property_type=ptype, min_road_width_m=common.min_road_width_m
+            ),
+            f"narrow road width < {common.min_road_width_m}m",
+        ),
+        (common.exclude_retaining_wall, lambda: is_retaining_wall_property(prop, eval_rec=eval_rec), "retaining wall property"),
+        (
+            common.exclude_urbanization_control_area,
+            lambda: is_urbanization_control_area_property(prop, eval_rec=eval_rec),
+            "urbanization control area",
+        ),
+        (
+            common.exclude_severe_cliff_or_hazard,
+            lambda: is_severe_cliff_or_hazard_property(prop, eval_rec=eval_rec, property_type=ptype),
+            "severe cliff or landslide hazard",
+        ),
+        (
+            bool(common.excluded_prefectures),
+            lambda: is_excluded_prefecture_property(prop, excluded_prefectures=common.excluded_prefectures),
+            "excluded prefecture property",
+        ),
+        (common.exclude_rural_area, lambda: is_rural_area_property(prop), "rural area property"),
+        (common.exclude_bus_access, lambda: is_bus_access_property(prop), "bus access property"),
+        (
+            True,
+            lambda: is_excessive_walk_minutes(prop, max_walk_minutes=common.max_walk_minutes),
+            f"excessive walk minutes > {common.max_walk_minutes}min",
+        ),
+        (
+            common.min_station_passenger_volume > 0,
+            lambda: is_depopulated_station_area(
+                prop,
+                max_walk_minutes=common.max_walk_minutes,
+                min_passenger_volume=common.min_station_passenger_volume,
+            ),
+            f"depopulated station area < {common.min_station_passenger_volume:,} passengers/day",
+        ),
+    )
+    for enabled, predicate, reason in checks:
+        if enabled and predicate():
+            return reason
+    return None
+
+
+def _evaluate_candidate(
+    eval_rec, prop, filter_config: RecommendationFilterSettings | None = None
+) -> tuple:
+    cfg = filter_config or get_default_recommendation_filter_config()
+
+    # レポート作成済み物件は Stage 1 候補から除外 (Issue #2302, #2495)
+    if cfg.common.exclude_already_reported and is_report_generated(eval_rec):
         logger.info(f"Skipping alert (report already generated): {getattr(prop, 'pageUrl', '')}")
         return False, "", 0.0
 
@@ -1288,89 +1461,22 @@ def _evaluate_candidate(eval_rec, prop) -> tuple:
     if not asking_price or asking_price <= 0:
         return False, "", 0.0
 
-    # 一棟アパート専用一次フィルタ: 売出価格8,000万円未満・総戸数8室以上 (Issue #2487)
-    if is_invest_apartment_price_over_limit(prop, eval_rec=eval_rec):
-        logger.info(
-            f"Skipping alert (invest_apartment price >= {MAX_INVEST_APARTMENT_PRICE_MAN}万): {getattr(prop, 'pageUrl', '')}"
-        )
+    cat_excl = _check_category_filter_exclusion(eval_rec, prop, cfg)
+    if cat_excl:
+        logger.info(f"Skipping alert ({cat_excl}): {getattr(prop, 'pageUrl', '')}")
         return False, "", 0.0
 
-    if is_invest_apartment_below_min_units(prop, eval_rec=eval_rec):
-        logger.info(
-            f"Skipping alert (invest_apartment units < {MIN_INVEST_APARTMENT_UNITS} or missing): {getattr(prop, 'pageUrl', '')}"
-        )
-        return False, "", 0.0
-
-    # 借地権物件はピックアップ対象外 (Issue #1941)
-    if is_leasehold_property(prop):
-        logger.info(f"Skipping alert (leasehold property): {getattr(prop, 'pageUrl', '')}")
-        return False, "", 0.0
-
-    # 再建築不可物件はピックアップ対象外 (Issue #1941)
-    if is_non_rebuildable_property(prop):
-        logger.info(f"Skipping alert (non-rebuildable property): {getattr(prop, 'pageUrl', '')}")
-        return False, "", 0.0
-
-    # 接道未記載物件は再建築不可リスクが高いためピックアップ対象外 (マンション除く, Issue #2279)
-    if is_missing_road_frontage(prop, property_type=getattr(eval_rec, "property_type", None)):
-        logger.info(f"Skipping alert (missing road frontage): {getattr(prop, 'pageUrl', '')}")
-        return False, "", 0.0
-
-    # 前面道路幅員3m未満の狭小道路物件はピックアップ対象外 (マンション除く, Issue #2386)
-    if is_narrow_road_property(prop, eval_rec=eval_rec, property_type=getattr(eval_rec, "property_type", None)):
-        logger.info(
-            f"Skipping alert (narrow road width < {MIN_RECOMMEND_ROAD_WIDTH_M}m): {getattr(prop, 'pageUrl', '')}"
-        )
-        return False, "", 0.0
-
-    # 擁壁がある物件はピックアップ対象外 (Issue #2279)
-    if is_retaining_wall_property(prop, eval_rec=eval_rec):
-        logger.info(f"Skipping alert (retaining wall property): {getattr(prop, 'pageUrl', '')}")
-        return False, "", 0.0
-
-    # 市街化調整区域の物件はピックアップ対象外 (Issue #2352)
-    if is_urbanization_control_area_property(prop, eval_rec=eval_rec):
-        logger.info(f"Skipping alert (urbanization control area): {getattr(prop, 'pageUrl', '')}")
-        return False, "", 0.0
-
-    # 土砂災害特別警戒区域・極端な崖地・階段のみ/車進入不可の物件はピックアップ対象外 (Issue #2352)
-    if is_severe_cliff_or_hazard_property(
-        prop, eval_rec=eval_rec, property_type=getattr(eval_rec, "property_type", None)
-    ):
-        logger.info(f"Skipping alert (severe cliff or landslide hazard): {getattr(prop, 'pageUrl', '')}")
-        return False, "", 0.0
-
-    # 関西エリア（2府4県）の物件はピックアップ対象外 (Issue #2064)
-    if is_kansai_area_property(prop):
-        logger.info(f"Skipping alert (Kansai area property): {getattr(prop, 'pageUrl', '')}")
-        return False, "", 0.0
-
-    # 郡部・村などの田舎・過疎エリアはピックアップ対象外 (Issue #1941)
-    if is_rural_area_property(prop):
-        logger.info(f"Skipping alert (rural area property): {getattr(prop, 'pageUrl', '')}")
-        return False, "", 0.0
-
-    # バス利用物件はピックアップ対象外 (Issue #1244)
-    if is_bus_access_property(prop):
-        logger.info(f"Skipping alert (bus access property): {getattr(prop, 'pageUrl', '')}")
-        return False, "", 0.0
-
-    # 最寄り駅徒歩15分以上の物件は足切り除外 (Issue #1551)
-    if is_excessive_walk_minutes(prop):
-        logger.info(f"Skipping alert (excessive walk minutes >= 15min): {getattr(prop, 'pageUrl', '')}")
-        return False, "", 0.0
-
-    # 1日の乗降客数1万人未満の過疎駅エリアは足切り除外 (Issue #1551)
-    if is_depopulated_station_area(prop):
-        logger.info(f"Skipping alert (depopulated station area < 10,000 passengers/day): {getattr(prop, 'pageUrl', '')}")
+    common_excl = _check_common_hard_filter_exclusion(eval_rec, prop, cfg)
+    if common_excl:
+        logger.info(f"Skipping alert ({common_excl}): {getattr(prop, 'pageUrl', '')}")
         return False, "", 0.0
 
     if is_investment_type(eval_rec.property_type) or is_kenbiya_invest_kodate(eval_rec, prop):
-        return _evaluate_investment_candidate(eval_rec, prop)
+        return _evaluate_investment_candidate(eval_rec, prop, filter_config=cfg)
 
     asking_price_man = normalize_asking_price_man(asking_price)
     pred_price = float(eval_rec.second_stage_predicted_price or eval_rec.first_stage_predicted_price or 0.0)
-    return _evaluate_residential_candidate(prop, asking_price_man, pred_price, eval_rec=eval_rec)
+    return _evaluate_residential_candidate(prop, asking_price_man, pred_price, eval_rec=eval_rec, filter_config=cfg)
 
 def _get_target_slack_channel(eval_rec, prop, p_name: str) -> str:
     if is_kenbiya_invest_kodate(eval_rec, prop) or (
@@ -1817,16 +1923,52 @@ def _execute_candidate_query_with_retry(qs_factory, label: str, max_attempts: in
     return []
 
 
-def _fetch_recommendation_candidates(limit: int = 8000):
+def _build_candidate_exclude_q(cfg: RecommendationFilterSettings):
+    """動的フィルタ設定に基づき DB 事前除外 Q 条件を組み立てる (Issue #2495)。"""
+    from django.db.models import Q
+
+    common = cfg.common
+    exclude_q = (
+        Q(is_first_stage_passed=False)
+        | Q(first_stage_predicted_price=0)
+        | Q(
+            heal_status__in=[
+                "detected",
+                "heal_requested",
+                "ready_for_recrawl",
+                "recrawled_pending_ml",
+                "source_data_invalid",
+            ]
+        )
+    )
+    if common.exclude_already_reported:
+        exclude_q |= Q(ai_evaluation_summary__gt="") | Q(investment_rating__gt="")
+    if common.exclude_non_rebuildable:
+        exclude_q |= Q(is_unbuildable=True)
+    if common.exclude_urbanization_control_area:
+        exclude_q |= Q(is_urbanization_control_area=True)
+    if common.exclude_leasehold:
+        exclude_q |= Q(monthly_land_rent__gt=0)
+    if common.exclude_retaining_wall:
+        exclude_q |= Q(retaining_wall_risk__in=["rc_legal", "stone_masonry", "two_tier_illegal"])
+    if common.exclude_narrow_road and common.min_road_width_m > 0:
+        exclude_q |= ~Q(property_type="mansion") & Q(road_width_est__gt=0, road_width_est__lt=common.min_road_width_m)
+    return exclude_q
+
+
+def _fetch_recommendation_candidates(
+    limit: int = 8000,
+    filter_config: RecommendationFilterSettings | None = None,
+):
     """
-    全種別の候補をバランスよく取得する (Issue #1087, #1343, #1887, #2316)
+    全種別の候補をバランスよく取得する (Issue #1087, #1343, #1887, #2316, #2495)
     住居系（マンション、戸建て、土地）と投資系（区分、一棟、戸建て）のそれぞれについて
     一次スクリーニング合格済み・非重複・DB事前ハードフィルタ通過済みの最新公開物件をロードし、
     不適格レコードによる取得枠の圧迫を防ぐ。
     """
-    from django.db.models import Q
-
-    lookback_cutoff = timezone.now() - datetime.timedelta(days=RECOMMENDATION_LOOKBACK_DAYS)
+    cfg = filter_config or get_default_recommendation_filter_config()
+    lookback_cutoff = timezone.now() - datetime.timedelta(days=cfg.common.lookback_days)
+    exclude_q = _build_candidate_exclude_q(cfg)
 
     def _build_base_qs():
         return PropertyEvaluation.objects.filter(
@@ -1836,18 +1978,7 @@ def _fetch_recommendation_candidates(limit: int = 8000):
             needs_parser_fix=False,
             duplicate_of__isnull=True,
             analyzed_at__gte=lookback_cutoff,
-        ).exclude(
-            Q(is_first_stage_passed=False)
-            | Q(first_stage_predicted_price=0)
-            | Q(heal_status__in=["detected", "heal_requested", "ready_for_recrawl", "recrawled_pending_ml", "source_data_invalid"])
-            | Q(ai_evaluation_summary__gt="")
-            | Q(investment_rating__gt="")
-            | Q(is_unbuildable=True)
-            | Q(is_urbanization_control_area=True)
-            | Q(monthly_land_rent__gt=0)
-            | Q(retaining_wall_risk__in=["rc_legal", "stone_masonry", "two_tier_illegal"])
-            | (~Q(property_type="mansion") & Q(road_width_est__gt=0, road_width_est__lt=MIN_RECOMMEND_ROAD_WIDTH_M))
-        )
+        ).exclude(exclude_q)
 
     all_types = [
         'mansion', 'kodate', 'tochi',
@@ -1953,13 +2084,26 @@ def _matches_target_categories(eval_rec, prop, target_categories: set[str]) -> b
     return cat in target_categories
 
 
-def send_recommendations(target_categories: set[str] | None = None):
+def send_recommendations(
+    target_categories: set[str] | None = None,
+    filter_config: RecommendationFilterSettings | None = None,
+):
     close_old_connections()
     connections.close_all()
     bound_mysql_timeouts()
     metrics = BatchMetrics(job_name="Slack Recommendation")
+    if filter_config is not None:
+        active_cfg = filter_config
+        cfg_meta = {"source": "override", "version": 0}
+    else:
+        active_cfg, cfg_meta = load_recommendation_filter_config_with_meta()
     cat_label = f" (対象カテゴリ: {', '.join(sorted(target_categories))})" if target_categories else ""
-    logger.info("Scanning for new hot recommendation properties to send via Slack...%s", cat_label)
+    logger.info(
+        "Scanning for new hot recommendation properties to send via Slack...%s (filter_config: source=%s, v%s)",
+        cat_label,
+        cfg_meta.get("source"),
+        cfg_meta.get("version"),
+    )
     _notify_status(f"🔍 【お宝物件スクリーニング開始】 未通知の割安物件・高利回り優良物件の抽出を開始します...{cat_label}")
 
     if ensure_station_cache() is False:
@@ -1975,7 +2119,7 @@ def send_recommendations(target_categories: set[str] | None = None):
             raise RuntimeError(
                 "Failed to load StationPotential cache; aborting recommendation screening."
             )
-    candidates = _fetch_recommendation_candidates()
+    candidates = _fetch_recommendation_candidates(filter_config=active_cfg)
     metrics.total_count = len(candidates)
     matched_candidates = []
 
@@ -1987,7 +2131,7 @@ def send_recommendations(target_categories: set[str] | None = None):
             continue
         if target_categories and not _matches_target_categories(eval_rec, prop, target_categories):
             continue
-        is_rec, reason, priority = _evaluate_candidate(eval_rec, prop)
+        is_rec, reason, priority = _evaluate_candidate(eval_rec, prop, filter_config=active_cfg)
         if is_rec:
             matched_candidates.append((priority, eval_rec, prop, reason))
 
@@ -2024,18 +2168,20 @@ def send_recommendations(target_categories: set[str] | None = None):
         logger.info("\n" + banner)
         return
 
+    base_stage1_quotas = active_cfg.stage1_quotas()
+    base_stage2_quotas = active_cfg.stage2_quotas()
     effective_stage1_quotas = (
-        {k: (v if k in target_categories else 0) for k, v in STAGE1_CATEGORY_QUOTAS.items()}
+        {k: (v if k in target_categories else 0) for k, v in base_stage1_quotas.items()}
         if target_categories
-        else STAGE1_CATEGORY_QUOTAS
+        else base_stage1_quotas
     )
     effective_stage2_quotas = (
-        {k: (v if k in target_categories else 0) for k, v in STAGE2_CATEGORY_QUOTAS.items()}
+        {k: (v if k in target_categories else 0) for k, v in base_stage2_quotas.items()}
         if target_categories
-        else STAGE2_CATEGORY_QUOTAS
+        else base_stage2_quotas
     )
 
-    # Stage 1: レポート作成済み物件を除外し、種別別ピックアップ上限（投資アパート70件・投資戸建70件・その他各10件）で抽出 (Issue #1311, #1327, #1343, #2279, #2302)
+    # Stage 1: レポート作成済み物件を除外し、種別別ピックアップ上限で抽出 (Issue #1311, #1327, #1343, #2279, #2302, #2495)
     candidates_by_category = _select_stage1_candidates(
         matched_candidates,
         category_quotas=effective_stage1_quotas,
@@ -2048,7 +2194,7 @@ def send_recommendations(target_categories: set[str] | None = None):
         f"🎯 【お宝物件検出】 {len(matched_candidates)} 件の候補物件を検出しました。優先度上位 {stage1_total} 件を一次選抜しました。"
     )
 
-    # 二次スクリーニング：投資アパート5件・投資戸建5件・その他各1件の種別別配信枠で選抜 (Issue #1327, #2279)
+    # 二次スクリーニング：種別別配信枠で選抜 (Issue #1327, #2279, #2495)
     top_candidates = _select_two_stage_recommendations(
         candidates_by_category,
         category_quotas=effective_stage2_quotas,
@@ -2093,6 +2239,7 @@ def send_recommendations(target_categories: set[str] | None = None):
                         asking_price_man=asking_price_man,
                         address=address,
                         access=access,
+                        filter_config=active_cfg,
                     )
                     rep = future.result(timeout=single_timeout)
                     if rep:
