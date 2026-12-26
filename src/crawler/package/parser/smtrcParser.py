@@ -765,36 +765,73 @@ class SmtrcInvestmentParser(SmtrcParser, InvestmentParserBase):
         item.propertyType = PropertyTypeDetector.detect_investment_type(item.propertyName or "")
         return item
 
-    @staticmethod
-    def _extract_yield_from_remarks(remarks: str) -> str:
+    _REMARKS_YIELD_LABELS: tuple[str, ...] = (
+        "表面利回り",
+        "想定利回り",
+        "予定利回り",
+        "現行利回り",
+        "満室時利回り",
+        "満室利回り",
+        "実質利回り",
+        "利回り",
+    )
+    _REMARKS_ANNUAL_RENT_LABELS: tuple[str, ...] = (
+        "想定年間賃料収入",
+        "想定年間家賃収入",
+        "想定年間収入",
+        "年間想定賃料収入",
+        "年間想定家賃収入",
+        "年間想定収入",
+        "年間予定賃料収入",
+        "年間予定収入",
+        "現行年間賃料収入",
+        "現行年間収入",
+        "満室時想定年収",
+        "満室想定年収",
+        "年間賃料収入",
+        "年間家賃収入",
+        "年間賃料",
+        "年間収入",
+    )
+    _REMARKS_MONTHLY_RENT_LABELS: tuple[str, ...] = (
+        "月額想定賃料",
+        "月額現行賃料",
+        "月額賃料",
+        "月額家賃",
+        "月間賃料",
+        "月間家賃",
+    )
+
+    @classmethod
+    def _extract_yield_from_remarks(cls, remarks: str) -> str:
         if not remarks:
             return ""
-        m = re.search(
-            r"(?:表面|想定|予定|現行|満室時?|実質)?利回り[】\]：:\s約]*(\d+(?:\.\d+)?)\s*%",
-            remarks,
-        )
-        return f"{m.group(1)}%" if m else ""
+        for label in cls._REMARKS_YIELD_LABELS:
+            m = re.search(rf"{label}[】\]：:\s約]*(\d+(?:\.\d+)?)\s*%", remarks)
+            if m:
+                return f"{m.group(1)}%"
+        return ""
 
-    @staticmethod
-    def _extract_rent_from_remarks(remarks: str) -> tuple[int | None, int | None]:
+    @classmethod
+    def _extract_labeled_rent(cls, remarks: str, labels: tuple[str, ...]) -> int | None:
+        for label in labels:
+            m = re.search(rf"{label}[】\]：:\s約]*([\d.,]+)\s*(万円|円)", remarks)
+            if m:
+                val = converter.parse_rent(f"{m.group(1)}{m.group(2)}")
+                if val:
+                    return val
+        return None
+
+    @classmethod
+    def _extract_rent_from_remarks(cls, remarks: str) -> tuple[int | None, int | None]:
         if not remarks:
             return None, None
-        annual_m = re.search(
-            r"(?:年間(?:予定|想定|現行)?(?:賃料|家賃)?(?:収入)?|想定年間(?:賃料|家賃)?収入|現行年間(?:賃料|家賃)?収入|満室(?:時)?想定年収)[】\]：:\s約]*([\d.,]+)\s*(万円|円)",
-            remarks,
-        )
-        if annual_m:
-            annual_val = converter.parse_rent(f"{annual_m.group(1)}{annual_m.group(2)}")
-            if annual_val:
-                return annual_val, annual_val // 12
-        monthly_m = re.search(
-            r"(?:月額(?:予定|想定|現行)?(?:賃料|家賃)|月間(?:賃料|家賃))[】\]：:\s約]*([\d.,]+)\s*(万円|円)",
-            remarks,
-        )
-        if monthly_m:
-            monthly_val = converter.parse_rent(f"{monthly_m.group(1)}{monthly_m.group(2)}")
-            if monthly_val:
-                return monthly_val * 12, monthly_val
+        annual_val = cls._extract_labeled_rent(remarks, cls._REMARKS_ANNUAL_RENT_LABELS)
+        if annual_val:
+            return annual_val, annual_val // 12
+        monthly_val = cls._extract_labeled_rent(remarks, cls._REMARKS_MONTHLY_RENT_LABELS)
+        if monthly_val:
+            return monthly_val * 12, monthly_val
         return None, None
 
     @classmethod
