@@ -1535,10 +1535,17 @@ class AthomeInvestmentApartmentParser(AthomeParser, InvestmentParserBase):
             specs.get("利回り", "")
             or specs.get("表面利回り", "")
             or specs.get("想定利回り", "")
+            or specs.get("予定利回り", "")
+            or specs.get("現行利回り", "")
+            or specs.get("満室想定利回り", "")
+            or specs.get("実質利回り", "")
         )
         if yield_str:
             return yield_str
-        m = re.search(r"利回り[：:\s]*(\d+(?:\.\d+)?)\s*[％%]?", biko)
+        m = re.search(r"(?:表面|想定|予定|現行|満室時?|実質)?利回り[】］\]：:\s]*(\d+(?:\.\d+)?)\s*[％%]", biko)
+        if m:
+            return m.group(1) + "%"
+        m = re.search(r"利回り[】］\]：:\s]*(\d+(?:\.\d+)?)\s*[％%]?", biko)
         return (m.group(1) + "%") if m else ""
 
     def _athome_parse_rent_str(self, specs: dict, biko: str) -> str:
@@ -1546,11 +1553,21 @@ class AthomeInvestmentApartmentParser(AthomeParser, InvestmentParserBase):
             specs.get("想定賃料", "")
             or specs.get("想定年間収入", "")
             or specs.get("年間想定収入", "")
+            or specs.get("年間予定賃料収入", "")
+            or specs.get("年間予定収入", "")
             or specs.get("満室想定年収", "")
+            or specs.get("満室時想定年収", "")
             or specs.get("年間想定家賃収入", "")
+            or specs.get("年間収入", "")
         )
         if rent_str:
             return rent_str
+        m = re.search(r"(?:年間(?:予定|想定)?(?:賃料|家賃)?収入|満室(?:時)?想定年収)[】］\]：:\s]*([\d.,]+)\s*万円", biko)
+        if m:
+            return m.group(1) + "万円"
+        m = re.search(r"(?:年間(?:予定|想定)?(?:賃料|家賃)?収入|満室(?:時)?想定年収)[】］\]：:\s]*([\d,]+)\s*円", biko)
+        if m:
+            return m.group(1) + "円"
         m = re.search(r"年間想定(?:家賃)?収入[：:\s]*([\d.,]+)\s*万円", biko)
         return (m.group(1) + "万円") if m else ""
 
@@ -1633,6 +1650,12 @@ class AthomeInvestmentApartmentParser(AthomeParser, InvestmentParserBase):
         item.chimoku = self._parseChimoku(response, specs)
         item.youtoChiiki = self._parseYoutoChiiki(response, specs)
         item.tochikenri = self._parseRights(response, specs)
+
+        if not item.grossYield and not item.annualRent and not item.monthlyRent:
+            raise SkipPropertyException(
+                f"Athome investment listing missing both yield and rent: {getattr(item, 'pageUrl', '')}",
+                permanent=True,
+            )
 
         return item
 
