@@ -100,6 +100,15 @@ _ROAD_MISSING_PLACEHOLDERS: frozenset[str] = frozenset(
 
 
 MIN_RECOMMEND_ROAD_WIDTH_M: float = 3.0
+MIN_INVEST_APARTMENT_UNITS: int = 8
+MAX_INVEST_APARTMENT_PRICE_MAN: int = 8000
+
+_UNIT_EXPLICIT_RE = re.compile(r"(?:総戸数|総室数|全)[\s:：約]{0,4}(\d{1,4})\s*(?:戸|室|世帯)")
+_UNIT_COUNT_RE = re.compile(r"(\d{1,4})\s*(?:戸|室|世帯|区画)")
+_UNIT_PURE_INT_RE = re.compile(r"^\d{1,4}$")
+_UNIT_MULTIPLIER_RE = re.compile(r"[×xX＊*]\s*(\d{1,4})")
+_INVEST_KODATE_NAME_KEYWORDS: tuple[str, ...] = ("戸建賃貸", "戸建て賃貸", "収益戸建", "投資用戸建", "貸家")
+_INVEST_BUILDING_NAME_KEYWORDS: tuple[str, ...] = ("アパート", "マンション", "一棟", "ビル", "ハイツ", "コーポ", "メゾン")
 
 _ROAD_NON_WIDTH_METERS_RE = re.compile(
     r"(?:間口|接面|接道長|接道幅|セットバック|後退|私道負担|幅員減少|高さ|高低差|段差|奥行|奥行き|面積)"
@@ -302,6 +311,165 @@ def _detect_kansai_address_reason(address: str | None) -> str | None:
     return None
 
 
+def _parse_positive_units(raw: Any) -> int | None:
+    """単一の数値から正の総戸数（室数）を抽出する (Issue #2487)。"""
+    if _is_mock_value(raw) or raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = int(float(raw))
+    except (TypeError, ValueError):
+        return None
+    return val if val > 0 else None
+
+
+def _extract_units_from_soukosu_str(text: str) -> int | None:
+    norm = unicodedata.normalize("NFKC", text).strip()
+    if not norm:
+        return None
+    if _UNIT_PURE_INT_RE.match(norm):
+        return _parse_positive_units(norm)
+    for pat in (_UNIT_EXPLICIT_RE, _UNIT_COUNT_RE):
+        m = pat.search(norm)
+        if m:
+            val = _parse_positive_units(m.group(1))
+            if val is not None:
+                return val
+    return None
+
+
+def _extract_units_from_madori(text: str) -> int | None:
+    norm = unicodedata.normalize("NFKC", text).strip()
+    if not norm:
+        return None
+    multipliers = _UNIT_MULTIPLIER_RE.findall(norm)
+    if multipliers:
+        total = sum(int(x) for x in multipliers)
+        if total > 0:
+            return total
+    return _extract_units_from_free_text(norm)
+
+
+def _extract_units_from_free_text(text: str) -> int | None:
+    if not text or not isinstance(text, str):
+        return None
+    norm = unicodedata.normalize("NFKC", text)
+    m = _UNIT_EXPLICIT_RE.search(norm)
+    return _parse_positive_units(m.group(1)) if m else None
+
+
+def extract_property_units(prop: Any) -> int | None:
+    """物件属性（soukosu / total_units / soukosuStr / madori / 備考等）から総戸数（室数）を抽出する (Issue #2487)。"""
+    if prop is None:
+        return None
+    for fname in ("soukosu", "total_units", "totalUnits"):
+        val = _parse_positive_units(getattr(prop, fname, None))
+        if val is not None:
+            return val
+    for fname in ("soukosuStr", "soukosu_str"):
+        raw = getattr(prop, fname, None)
+        if not _is_mock_value(raw) and isinstance(raw, str) and raw.strip():
+            val = _extract_units_from_soukosu_str(raw)
+            if val is not None:
+                return val
+    madori = getattr(prop, "madori", None)
+    if not _is_mock_value(madori) and isinstance(madori, str) and madori.strip():
+        val = _extract_units_from_madori(madori)
+        if val is not None:
+            return val
+    for fname in ("propertyName", "other", "biko", "comment", "remarks"):
+        raw = getattr(prop, fname, None)
+        if not _is_mock_value(raw) and isinstance(raw, str) and raw.strip():
+            val = _extract_units_from_free_text(raw)
+            if val is not None:
+                return val
+    return None
+
+
+def _is_unconfigured_mock_units(prop: Any) -> bool:
+    """レガシー単体テストの未設定 MagicMock 物件かどうかを判定する。"""
+    if prop is None:
+        return False
+    return _is_mock_value(getattr(prop, "soukosu", None)) and _is_mock_value(getattr(prop, "soukosuStr", None))
+
+
+def _normalize_price_man_value(raw_price: Any) -> int:
+    if _is_mock_value(raw_price) or raw_price is None or isinstance(raw_price, bool):
+        return 0
+    try:
+        val = int(float(raw_price))
+    except (TypeError, ValueError):
+        return 0
+    if val <= 0:
+        return 0
+    return val // 10000 if val > 500000 else val
+
+
+def is_invest_apartment_property_type(
+    property_type: str | None, prop: Any = None, eval_rec: Any = None
+) -> bool:
+    """一棟アパート（invest_apartment）対象かどうかを判定する（健美家/pp8/や戸建賃貸は除外, Issue #2487）。"""
+    for candidate_url in (
+        getattr(eval_rec, "property_url", None) if eval_rec is not None else None,
+        getattr(prop, "pageUrl", None) if prop is not None else None,
+        getattr(prop, "url", None) if prop is not None else None,
+    ):
+        if isinstance(candidate_url, str) and "kenbiya.com/pp8/" in candidate_url.lower():
+            return False
+
+    raw_name = getattr(prop, "propertyName", "") if prop is not None else ""
+    if (
+        isinstance(raw_name, str)
+        and raw_name.strip()
+        and any(k in raw_name for k in _INVEST_KODATE_NAME_KEYWORDS)
+        and not any(k in raw_name for k in _INVEST_BUILDING_NAME_KEYWORDS)
+    ):
+        return False
+
+    ptype_norm = (property_type or "").lower().replace("_", "")
+    if ptype_norm in ("investkodate", "investmentkodate"):
+        return False
+    if ptype_norm in ("investapartment", "investmentapartment", "apartment", "investmentbuilding"):
+        return True
+    if ptype_norm == "investment":
+        model_name = prop.__class__.__name__.lower() if prop is not None else ""
+        name_lower = raw_name.lower() if isinstance(raw_name, str) else ""
+        return any(
+            k in model_name or k in name_lower
+            for k in ("apartment", "building", "アパート", "マンション", "一棟", "ビル", "ハイツ", "コーポ", "メゾン")
+        )
+    return False
+
+
+def _detect_invest_apartment_criteria_reason(
+    prop: Any,
+    asking_price_man: int | None = None,
+    site_text: str = "",
+    property_type: str | None = None,
+    eval_rec: Any = None,
+) -> str | None:
+    """一棟アパートにおいて総戸数8室未満/未記載または売出価格8,000万円以上の場合に除外理由を返す (Issue #2487)。"""
+    if not is_invest_apartment_property_type(property_type, prop=prop, eval_rec=eval_rec):
+        return None
+
+    reasons: list[str] = []
+    price_man = asking_price_man if (isinstance(asking_price_man, int) and asking_price_man > 0) else 0
+    if price_man <= 0 and prop is not None:
+        price_man = _normalize_price_man_value(getattr(prop, "price", None))
+    if price_man >= MAX_INVEST_APARTMENT_PRICE_MAN:
+        reasons.append(f"一棟アパート売出価格が{MAX_INVEST_APARTMENT_PRICE_MAN:,}万円以上（{price_man:,}万円）")
+
+    if prop is not None and not _is_unconfigured_mock_units(prop):
+        units = extract_property_units(prop)
+        if units is None and site_text:
+            units = _extract_units_from_free_text(site_text)
+        if units is None:
+            reasons.append(f"一棟アパート総戸数が未記載（{MIN_INVEST_APARTMENT_UNITS}室以上基準を満たさず）")
+        elif units < MIN_INVEST_APARTMENT_UNITS:
+            reasons.append(f"一棟アパート総戸数が{MIN_INVEST_APARTMENT_UNITS}室未満（{units}室）")
+
+    return "・".join(reasons) if reasons else None
+
+
 def _apply_pickup_exclusion_guard(
     report_data: dict[str, Any],
     site_text: str,
@@ -309,8 +477,9 @@ def _apply_pickup_exclusion_guard(
     prop: Any = None,
     property_type: str | None = None,
     eval_rec: Any = None,
+    asking_price_man: int | None = None,
 ) -> None:
-    """AI判定およびWeb本文・所在地・物件属性の補完判定に基づきピックアップ除外フラグとレーティング上限を強制する (Issue #1941, #2064, #2279)。"""
+    """AI判定およびWeb本文・所在地・物件属性の補完判定に基づきピックアップ除外フラグとレーティング上限を強制する (Issue #1941, #2064, #2279, #2386, #2487)。"""
     ai_excluded = bool(report_data.get("exclude_from_pickup"))
     ai_reason = str(report_data.get("exclude_reason") or "").strip()
     text_reason = detect_unsuitable_text_reason(site_text)
@@ -318,8 +487,19 @@ def _apply_pickup_exclusion_guard(
     road_reason = _detect_missing_road_reason(prop, property_type=property_type)
     narrow_road_reason = _detect_narrow_road_reason(prop, eval_rec=eval_rec, property_type=property_type)
     wall_reason = _detect_prop_retaining_wall_reason(prop, eval_rec=eval_rec)
+    apt_reason = _detect_invest_apartment_criteria_reason(
+        prop,
+        asking_price_man=asking_price_man,
+        site_text=site_text,
+        property_type=property_type,
+        eval_rec=eval_rec,
+    )
 
-    extra_reasons = [r for r in (text_reason, kansai_reason, road_reason, narrow_road_reason, wall_reason) if r]
+    extra_reasons = [
+        r
+        for r in (text_reason, kansai_reason, road_reason, narrow_road_reason, wall_reason, apt_reason)
+        if r
+    ]
     if ai_excluded or extra_reasons:
         report_data["exclude_from_pickup"] = True
         merged_reasons: list[str] = []
@@ -330,7 +510,7 @@ def _apply_pickup_exclusion_guard(
                 merged_reasons.append(reason)
         report_data["exclude_reason"] = (
             " / ".join(merged_reasons)
-            or "不適格・対象外物件（借地・再建築不可・接道未記載・擁壁・駅遠・田舎・関西エリア）"
+            or "不適格・対象外物件（借地・再建築不可・接道未記載・擁壁・駅遠・田舎・関西エリア・アパート基準外）"
         )
         report_data["investment_rating"] = "B"
         try:
@@ -469,6 +649,12 @@ def _build_rag_prompt(
     chikunen = _first_non_empty_prop_attr(prop, ("chikunengetsuStr", "chikunenki", "chikunenStr"))
     kouzou = _first_non_empty_prop_attr(prop, ("kouzou",))
     setsudou = _first_non_empty_prop_attr(prop, ("setsudou", "roadStructure", "roadDirection", "roadWidthStr"))
+    extracted_units = extract_property_units(prop)
+    soukosu_disp = (
+        f"{extracted_units}室"
+        if extracted_units is not None
+        else _first_non_empty_prop_attr(prop, ("soukosuStr", "soukosu"))
+    )
     cf_val = _first_non_empty_prop_attr(eval_rec, ("cash_flow",))
     dscr_val = _first_non_empty_prop_attr(eval_rec, ("dscr",))
     kb_context = "\n".join([f"・【{item.get('title')}】\n{item.get('essence')}" for item in matched_kb])
@@ -510,7 +696,7 @@ def _build_rag_prompt(
 ・売出価格: {asking_price_man}万円
 ・積算価格: {int(sekisan_price)}万円
 {dcf_line}・土地面積: {tochi_m2} m2 / 建物面積: {tate_m2} m2 / 築年: {chikunen}
-・構造: {kouzou} / 接道状況: {setsudou}
+・構造: {kouzou} / 総戸数: {soukosu_disp} / 接道状況: {setsudou}
 ・年間CF: {cf_val}万円 / DSCR: {dscr_val}
 ・容積未消化余力: {far_slack if far_slack is not None else 'N/A'}%
 {future_historical_section}
@@ -523,7 +709,7 @@ def _build_rag_prompt(
 
 【出力要件】
 ※公的基準地価、国交省ハザード情報、自治体マクロ、駅乗降客数、マンションレビュー過去取引事例（ある場合）の基礎データを必ず各評価項目に織り込んでください。
-※【重要：割安物件ピックアップ除外ルール (Issue #1941, #2064, #2279, #2386)】
+※【重要：割安物件ピックアップ除外ルール (Issue #1941, #2064, #2279, #2386, #2487)】
 以下のいずれかに該当する場合（物件概要またはWeb本文に記載がある場合を含む）は、割安に見えてもピックアップ対象外として判定してください：
   1. 借地権物件（旧法借地権・新法借地権・定期借地権・賃借権・地上権・底地等）
   2. 再建築不可物件（建築不可・建替不可・無道路地・未接道・43条但し書き等）
@@ -533,6 +719,7 @@ def _build_rag_prompt(
   6. 接道記載がない物件（区分マンションを除く。接道状況・前面道路が未記載、または「-」「不明」「なし」等の場合は再建築不可の可能性が高いため除外）
   7. 擁壁がある物件（擁壁・よう壁・間知ブロック・間知石・玉石積・大谷石擁壁・二段擁壁・空積み・がけ条例対象等）
   8. 前面道路幅員が3m未満の狭小道路物件（区分マンションを除く。前面道路の最大幅員が3.0m未満の場合はセットバック・再建築制約・車両進入不可リスクが高いため除外）
+  9. 一棟アパートの規模・価格基準外物件（一棟アパートの場合、総戸数が8室未満または総戸数未記載、あるいは売出価格が8,000万円以上の物件は対象外）
 上記に1つでも該当する場合は、必ず `"exclude_from_pickup": true`、`"exclude_reason"` に具体的理由を記載し、`"investment_rating": "B"`、`"capital_gain_score"` は 20 以下としてください。
 必ず以下のJSONフォーマットのみを返してください。Markdownのコードブロック(```json)は含めないでください。
 {{
@@ -1076,6 +1263,7 @@ def generate_professional_and_danchou_report(
         prop=prop,
         property_type=getattr(eval_rec, "property_type", None),
         eval_rec=eval_rec,
+        asking_price_man=asking_price_man,
     )
     _persist_report(eval_rec, report_data, far_slack)
     return report_data

@@ -19,6 +19,7 @@ def _make_valid_prop(**overrides):
     defaults = {
         "pageUrl": "https://example.com/prop/valid",
         "price": 30000000,
+        "soukosu": 8,
         "propertyName": "テスト一棟アパート",
         "address": "東京都世田谷区三軒茶屋1-1-1",
         "prefecture": "東京都",

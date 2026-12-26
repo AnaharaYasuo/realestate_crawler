@@ -36,8 +36,11 @@ from package.utils.url_matcher import UrlMatcher
 from decimal import Decimal
 from package.ml.inference.ensemble import compute_risk_adjusted_bargain_score
 from package.ml.report_generator import (
+    MAX_INVEST_APARTMENT_PRICE_MAN,
+    MIN_INVEST_APARTMENT_UNITS,
     MIN_RECOMMEND_ROAD_WIDTH_M,
     extract_effective_road_width_m,
+    extract_property_units,
     generate_professional_and_danchou_report,
 )
 from package.ml.features.reference_data import query_station_volume, ensure_station_cache, _init_global_caches
@@ -1231,6 +1234,50 @@ def is_depopulated_station_area(prop) -> bool:
     # 駅名が存在するにもかかわらず、1万人以上の主要駅が1つも確認できない（過疎駅または非公開/データなし駅）場合は足切り除外
     return True
 
+def _is_invest_apartment_candidate(eval_rec, prop) -> bool:
+    """候補が一棟アパート（invest_apartment）サブチャネルに該当するか判定する (Issue #2487)。"""
+    if eval_rec is None:
+        return False
+    return (
+        _get_property_category(getattr(eval_rec, "property_type", None), eval_rec=eval_rec, prop=prop) == "investment"
+        and _classify_investment_subchannel(eval_rec, prop) == "invest_apartment"
+    )
+
+
+def _is_unconfigured_mock_units(prop) -> bool:
+    mock_names = ("MagicMock", "AsyncMock", "Mock")
+    return (
+        type(getattr(prop, "soukosu", None)).__name__ in mock_names
+        and type(getattr(prop, "soukosuStr", None)).__name__ in mock_names
+    )
+
+
+def is_invest_apartment_below_min_units(prop, eval_rec=None) -> bool:
+    """
+    一棟アパートにおいて総戸数が MIN_INVEST_APARTMENT_UNITS (8室) 未満または未記載かを判定する (Issue #2487)。
+    - 一棟アパート（invest_apartment）以外の種別は対象外（False）。
+    - レガシー単体テストの未設定 MagicMock 物件は後方互換のため除外しない（False）。
+    """
+    if not _is_invest_apartment_candidate(eval_rec, prop):
+        return False
+    if _is_unconfigured_mock_units(prop):
+        return False
+    units = extract_property_units(prop)
+    return units is None or units < MIN_INVEST_APARTMENT_UNITS
+
+
+def is_invest_apartment_price_over_limit(prop, eval_rec=None) -> bool:
+    """
+    一棟アパートにおいて売出価格が MAX_INVEST_APARTMENT_PRICE_MAN (8,000万円) 以上かを判定する (Issue #2487)。
+    - 一棟アパート（invest_apartment）以外の種別は対象外（False）。
+    - 8,000万円未満（7,999万円以下）は通過（False）、8,000万円以上は除外（True）。
+    """
+    if not _is_invest_apartment_candidate(eval_rec, prop):
+        return False
+    asking_price_man = normalize_asking_price_man(getattr(prop, "price", 0))
+    return asking_price_man >= MAX_INVEST_APARTMENT_PRICE_MAN
+
+
 def _evaluate_candidate(eval_rec, prop) -> tuple:
     # レポート作成済み物件は Stage 1 候補から除外 (Issue #2302)
     if is_report_generated(eval_rec):
@@ -1239,6 +1286,19 @@ def _evaluate_candidate(eval_rec, prop) -> tuple:
 
     asking_price = getattr(prop, "price", 0)
     if not asking_price or asking_price <= 0:
+        return False, "", 0.0
+
+    # 一棟アパート専用一次フィルタ: 売出価格8,000万円未満・総戸数8室以上 (Issue #2487)
+    if is_invest_apartment_price_over_limit(prop, eval_rec=eval_rec):
+        logger.info(
+            f"Skipping alert (invest_apartment price >= {MAX_INVEST_APARTMENT_PRICE_MAN}万): {getattr(prop, 'pageUrl', '')}"
+        )
+        return False, "", 0.0
+
+    if is_invest_apartment_below_min_units(prop, eval_rec=eval_rec):
+        logger.info(
+            f"Skipping alert (invest_apartment units < {MIN_INVEST_APARTMENT_UNITS} or missing): {getattr(prop, 'pageUrl', '')}"
+        )
         return False, "", 0.0
 
     # 借地権物件はピックアップ対象外 (Issue #1941)

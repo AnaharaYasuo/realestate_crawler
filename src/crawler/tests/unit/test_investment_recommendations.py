@@ -6,11 +6,12 @@ from scripts.ops.send_recommendations import (
 )
 
 class MockProperty:
-    def __init__(self, pageUrl, price, propertyName="テスト物件", setsudou="南 4.5m 公道"):
+    def __init__(self, pageUrl, price, propertyName="テスト物件", setsudou="南 4.5m 公道", soukosu=8):
         self.pageUrl = pageUrl
         self.price = price
         self.propertyName = propertyName
         self.setsudou = setsudou
+        self.soukosu = soukosu
 
 class MockEvaluation:
     def __init__(self, property_type, investment_score=None, total_investment_score=None, first_stage_predicted_price=None, second_stage_predicted_price=None, property_url="https://example.com/test", id=1):
@@ -81,7 +82,7 @@ def test_evaluate_investment_candidate_extreme_prediction_gap():
         id=999
     )
     prop_outlier = MockProperty(rec_outlier.property_url, 35600000)
-    is_rec, reason, _priority = _evaluate_candidate(rec_outlier, prop_outlier)
+    is_rec, _reason, _priority = _evaluate_candidate(rec_outlier, prop_outlier)
     assert is_rec is False
 
     # 2. 現実的な高割安度物件 (例: 売出価格 3,000万円 に対し 理論予測価格 10,000万円 -> 割安度70.0%で通過)
@@ -104,7 +105,7 @@ def test_evaluate_investment_candidate_extreme_prediction_gap():
         id=1000
     )
     prop_low = MockProperty(rec_low.property_url, 30000000)
-    is_rec3, reason3, _priority3 = _evaluate_candidate(rec_low, prop_low)
+    is_rec3, _reason3, _priority3 = _evaluate_candidate(rec_low, prop_low)
     assert is_rec3 is False
 
 def test_evaluate_investment_candidate_by_discount():
