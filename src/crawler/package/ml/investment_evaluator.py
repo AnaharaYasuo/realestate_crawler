@@ -392,7 +392,7 @@ def _calculate_investment_scores(cf, price_man, down_payment, sekisan_ratio, dsc
     cf_yield_score = min(100.0, max(0.0, cf_yield / 2.0 * 100.0))
     cashflow_score = (coc_score + cf_yield_score) / 2.0
 
-    sekisan_score = min(100.0, max(0.0, (sekisan_ratio - 50.0) / 50.0 * 100.0))
+    sekisan_score = 0.0 if sekisan_ratio > 500.0 else min(100.0, max(0.0, (sekisan_ratio - 50.0) / 50.0 * 100.0))
     dscr_score_val = min(100.0, max(0.0, (dscr - 1.0) / 0.3 * 100.0))
     finance_score = (sekisan_score * 0.7) + (dscr_score_val * 0.3)
 

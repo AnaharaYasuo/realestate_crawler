@@ -1139,3 +1139,23 @@ stateDiagram-v2
 - **機械的強制（Architecture Harness Gate 7）**:
   - `src/crawler/tests/unit/test_architecture_harness.py` の `test_gate7_all_public_api_routes_documented_in_openapi` により、`src/crawler/routes/evaluation_routes.py` および `src/crawler/routes/viewer_api_routes.py` に登録された全 `/api/*` ルートおよびメソッド（`OPTIONS` 除く）が `docs/api/openapi.yaml` に定義済みであり、かつ `generate_swagger_spec.py` の生成結果と完全一致することを CI / ローカルで常時検証する。
 
+### EstateScope Phase 1 基盤仕様（外れ値隔離・高速リードモデル・IAP JWT認証・ユーザー状態永続化API）(Issue #2504)
+1. **外れ値自動隔離・上流サニティガード (`dcf_valuation.py`, `investment_evaluator.py`, `package/ml/anomaly_detector.py`)**:
+   - `dcf_valuation.py:_resolve_rent_areas()` に物件種別ごとの物理面積上限キャップ（区分 `500㎡`、戸建 `1,500㎡`、土地/一棟 `10,000㎡`）を導入し、面積桁ズレによる `dcf_theoretical_price` 数百億円爆発を発生源で遮断する。
+   - `investment_evaluator.py:_calculate_investment_scores()` において `sekisan_ratio > 500%` の異常積算比率をスコア加算対象から制限し、`total_investment_score = 100.0` 独占を防止する。
+   - `package/ml/anomaly_detector.py:evaluate_property_anomaly()` により、`heal_status != 'healthy'`・`needs_parser_fix`・売出価格異常（`<= 50万` / `>= 50億`）・予測乖離異常（`> 3.0倍` / `< 0.33倍`）・DCF乖離異常（`> 4.0倍`）・積算比率異常（`> 500%`）・投資表面利回り異常（`< 1%` / `> 35%`）を一元判定し、`isAnomaly` / `anomalyReason` として隔離する。
+2. **高速検索リードモデル ＆ ユーザー永続化テーブル (`package/models/viewer.py`, Migration `0078`)**:
+   - `ViewerPropertyIndex` (`viewer_property_index`): `PropertyEvaluation` と 1:1 で価格・エリア・駅徒歩・構造・築年・室数・利回り・P10割安度・積算比率・CF・DSCR・値下げ履歴集計・異常値/リスクフラグを非正規化保持し、複合 B-Tree インデックスにより 14秒 filesort を解消する。`package/ml/viewer_index_sync.py` および `scripts/maintenance/backfill_viewer_property_index.py` で同期・初期バックフィルを行う。
+   - `ViewerSearchProfile` (`viewer_search_profile`): ユーザー単位の事前条件3点セット（`constraints_json`, `financing_json`, `criteria_json`）を複数プロファイル永続化。
+   - `ViewerPropertyTriage` (`viewer_property_triage`): `(user_email, evaluation)` 単位で `status`（`unreviewed|shortlisted|watching|passed`）・`pass_reason`・`target_bid_price_man`・`reappear_price_man`・`brief_status` を永続化。
+   - `ViewerPropertyNote` (`viewer_property_note`): 仲介回答・現地メモ・銀行打診ログを永続化。
+3. **Cloud Run IAP JWT 認証対応 (`routes/viewer_api_routes.py`)**:
+   - `X-Goog-IAP-JWT-Assertion` を Google IAP JWK 公開鍵および環境変数 `IAP_AUDIENCE` で署名検証し、`flask.g.viewer_user_email` へ格納する。
+   - 認証優先順は `1. X-Goog-IAP-JWT-Assertion` > `2. Authorization: Bearer <Google ID Token>` > `3. X-API-KEY + X-Viewer-User-Email`（`REQUIRE_IAP_AUTH=true` 時は IAP JWT 必須）。全ユーザー単位 API は `g.viewer_user_email` で厳格パーティション隔離する。
+4. **Phase 1 Viewer API エンドポイント群（Swagger Gate 7 完全同期）**:
+   - `GET /api/viewer/properties`: `ViewerPropertyIndex` 優先検索（未同期環境・既存テスト向けフォールバック互換維持）、異常値既定除外（`include_anomalies`）、`profile_id` / `tab` / `cursor` / `limit` 対応、`riskFlags` / 値下げ集計 / `triage` / `qualificationTier` / `targetBidPriceMan` / `summary` / `nextCursor` を返却。
+   - `POST /api/viewer/properties/count`: 事前条件ドラフトに対する即時合格件数・指値準合格件数・異常値隔離件数・公開総件数を返却。
+   - `GET / POST /api/viewer/profiles`、`PUT / DELETE /api/viewer/profiles/{profile_id}`: ユーザー別事前条件プロファイル CRUD。
+   - `PUT /api/viewer/triage/{evaluation_id}`: ユーザー別仕分け状態 upsert 永続化。
+
+
