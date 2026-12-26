@@ -347,7 +347,7 @@ def train_property_type(
     )
     sys.stdout.flush()
     del second_ensemble
-    gc.collect()
+    _trim_process_memory()
     return summary
 
 
@@ -382,7 +382,9 @@ def run_training(
     types_to_train = resolve_target_property_types(target_property_types)
     logger.info("Target property types for ML training: %s", types_to_train)
 
-    eval_map, duplicate_urls = get_evaluation_and_duplicate_caches()
+    eval_map, duplicate_urls = get_evaluation_and_duplicate_caches(
+        property_types=types_to_train
+    )
     models_by_type = collect_model_classes_by_type()
 
     # 軽量 values_list 走査により取引事例比較マスタを事前構築

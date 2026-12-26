@@ -161,7 +161,7 @@ def test_run_training_syncs_metadata_before_save(monkeypatch, tmp_path):
 
     call_order: list[str] = []
 
-    monkeypatch.setattr(pipeline, "get_evaluation_and_duplicate_caches", lambda: ({}, set()))
+    monkeypatch.setattr(pipeline, "get_evaluation_and_duplicate_caches", lambda *a, **kw: ({}, set()))
     monkeypatch.setattr(pipeline, "collect_model_classes_by_type", lambda: {"apartment": []})
     monkeypatch.setattr(pipeline, "build_market_master_from_models", lambda *a, **kw: {})
     monkeypatch.setattr(pipeline, "stream_training_feature_chunks", lambda *a, **kw: iter([]))

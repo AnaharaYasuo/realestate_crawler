@@ -89,3 +89,44 @@ def test_tuning_cv_mape_runs_gc_collect_each_fold():
 
     assert mape == 0.0
     assert mock_gc.call_count == 2
+
+
+def test_get_evaluation_and_duplicate_caches_filters_by_property_types():
+    """Verify Issue #1871/#2039: eval_map query is scoped to target property_types to cut RAM usage."""
+    from package.ml.training import data_loader
+
+    mock_all_qs = MagicMock()
+    mock_filtered_qs = MagicMock()
+    mock_all_qs.filter.return_value = mock_filtered_qs
+    mock_filtered_qs.values_list.return_value = [("https://example.com/1", 4.0, 3.5)]
+
+    mock_dup_qs = MagicMock()
+    mock_dup_qs.values_list.return_value = []
+
+    with (
+        patch.object(data_loader.PropertyEvaluation.objects, "all", return_value=mock_all_qs),
+        patch.object(data_loader.PropertyEvaluation.objects, "filter", return_value=mock_dup_qs),
+    ):
+        eval_map, excluded = data_loader.get_evaluation_and_duplicate_caches(
+            property_types=["tochi"]
+        )
+
+    mock_all_qs.filter.assert_called_once_with(property_type__in=["tochi"])
+    assert eval_map == {"https://example.com/1": (4.0, 3.5)}
+    assert excluded == set()
+
+
+def test_deploy_production_ml_pipeline_memory_is_at_least_4gi():
+    """Verify Issue #1871/#2039: Cloud Run ML pipeline job allocates >= 4GiB RAM to prevent exit -9 OOM."""
+    import re
+    from pathlib import Path
+
+    wf_path = Path(__file__).resolve().parents[4] / ".github" / "workflows" / "deploy-production.yml"
+    content = wf_path.read_text(encoding="utf-8")
+    m = re.search(
+        r"gcloud run jobs update realestate-ml-pipeline-prod.*?--memory=(\d+)Gi",
+        content,
+        flags=re.DOTALL,
+    )
+    assert m is not None, "realestate-ml-pipeline-prod --memory flag not found"
+    assert int(m.group(1)) >= 4

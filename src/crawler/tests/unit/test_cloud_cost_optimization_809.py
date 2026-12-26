@@ -111,7 +111,7 @@ class TestDeployWorkflowResourceSync:
         content = _read(DEPLOY_WORKFLOW_PATH)
         ml_section = content.split("realestate-ml-pipeline-prod", 1)[1].split("gcloud run jobs", 1)[0]
         assert "--cpu=2" in ml_section
-        assert "--memory=2Gi" in ml_section
+        assert "--memory=4Gi" in ml_section
 
     def test_deploy_production_recrawl_anomalies_specs(self):
         content = _read(DEPLOY_WORKFLOW_PATH)
