@@ -981,29 +981,34 @@ Cloud Run ジョブ（2 vCPU / 2 GiB RAM）において全種別 ML 再学習（
 
 ---
 
-## 割安物件ピックアップ不適格物件の除外仕様 (Issue #1941, #2064, #2279)
+## 割安物件ピックアップ不適格物件の除外仕様 (Issue #1941, #2064, #2279, #2352, #2386, #2487)
 
-割安物件ピックアップ（`send_recommendations.py` および `report_generator.py`）において、以下の7類型の不適格・対象外物件を**プログラムでの一次スクリーニング**および**AIでの二次スクリーニング・定性評価**の双方で確実に除外する。
+割安物件ピックアップ（`send_recommendations.py` および `report_generator.py`）において、以下の不適格・対象外物件を**プログラムでの一次スクリーニング**および**AIでの二次スクリーニング・定性評価**の双方で確実に除外する。
 
 1. **借地権物件**: 土地権利・備考・Web本文に借地権・賃借権・地上権・定期借地・旧法借地・底地等が含まれる物件（`is_leasehold_property`）
-2. **再建築不可物件**: 接道・備考・Web本文に再建築不可・建築不可・建替不可・無道路地・未接道・43条但し書き等が含まれる物件（`is_non_rebuildable_property`）
+2. **再建築不可物件**: 接道・備考・Web本文に再建築不可・建築不可・建替不可・無道路地・未接道・43条但し書き・位置指定なし・法外道路等が含まれる物件（`is_non_rebuildable_property`）
 3. **駅距離が遠い物件**: 最寄り駅徒歩15分以上、全経路バス利用、または車移動前提（車○分等）の物件（`is_excessive_walk_minutes` / `is_bus_access_property`）
 4. **田舎・過疎エリアの物件**: 最寄り駅乗降客数1万人未満（または非公開・データなし）、および郡部・村エリアの物件（`is_depopulated_station_area` / `is_rural_area_property`）
 5. **関西エリアの物件 (Issue #2064)**: 所在地（`prefecture`, `city`, `address`, `shozaichi` 等）が関西2府4県（大阪府・京都府・兵庫県・奈良県・滋賀県・和歌山県）に該当する物件（`is_kansai_area_property`）
 6. **接道記載がない物件 (Issue #2279)**: 区分マンション（`mansion`）を除く土地を伴う物件（戸建・土地・投資アパート・投資戸建等）において、接道情報（`setsudou`, `roadStructure`, `roadDirection`, `roadWidthStr`, `roadWidth`, `roadType`）がいずれも未記載またはプレースホルダ（`-`, `なし`, `不明`, `未記載`, `確認中` 等）の物件（`is_missing_road_frontage`）。再建築不可リスクが高いため除外する。
 7. **擁壁がある物件 (Issue #2279)**: `PropertyEvaluation.retaining_wall_risk` が `none` 以外の有効値、または物件概要（地勢・備考・接道・法令等）・Web本文に擁壁（擁壁・よう壁・間知ブロック・間知石・玉石積・大谷石擁壁・二段擁壁・空積み・がけ条例等）の記載がある物件（`is_retaining_wall_property` / `detect_unsuitable_text_reason`）。ただし「擁壁なし」「擁壁不要」等の明確な否定表現は除外しない。
+8. **市街化調整区域・土砂災害特別警戒区域・極端な崖地物件 (Issue #2352)**: 評価レコード・物件テキスト・GIS座標・GSI DEM により市街化調整区域、レッドゾーン、階段のみ/車両進入不可、または非マンションで周辺30m高低差 8.0m 以上かつ傾斜 15.0° 以上の物件（`is_urbanization_control_area_property` / `is_severe_cliff_or_hazard_property`）。
+9. **前面道路幅員が3.0m未満の狭小道路物件 (Issue #2386)**: 区分マンション（`mansion`）を除く物件で、有効な最大前面道路幅員が `MIN_RECOMMEND_ROAD_WIDTH_M`（`3.0m`）未満の物件（`is_narrow_road_property`）。
+10. **一棟アパートの規模・価格基準外物件 (Issue #2487)**: 一棟アパート（`invest_apartment` サブチャネル該当物件）に限り、既存の全条件に加えて以下を一次フィルタ（`_evaluate_candidate`）および AI 二次防御（`_apply_pickup_exclusion_guard`）の必須条件として追加する（`mansion` / `kodate` / `tochi` / `invest_kodate` には適用しない）：
+    - **総戸数 8室以上 (`MIN_INVEST_APARTMENT_UNITS = 8`)**: `soukosu` / `total_units` / `soukosuStr` / `madori`（`1K×8` 等の合算）/ 明示的総戸数テキストから総戸数を抽出し、8室未満（`< 8`）または総戸数未記載・不明（`None` / `0`）の物件を除外する（`is_invest_apartment_below_min_units`）。
+    - **売出価格 8,000万円未満 (`MAX_INVEST_APARTMENT_PRICE_MAN = 8000`)**: 万円単位正規化後の売出価格が 8,000万円以上（`>= 8000`、8,000万円ちょうど含む）の物件を除外する（`is_invest_apartment_price_over_limit`）。
 
-AI定性評価（`report_generator.py`）ではプロンプトに上記除外ルールおよび `exclude_from_pickup` / `exclude_reason` JSON 出力を強制し、Web本文（`site_text`）や所在地のプログラム補完判定と合わせて `send_recommendations.py` Stage 2 配信でスキップする。詳細仕様は `docs/specs/issue_1941_exclude_unsuitable_pickup_properties.md` を参照。
+AI定性評価（`report_generator.py`）ではプロンプトに上記除外ルールおよび `exclude_from_pickup` / `exclude_reason` JSON 出力を強制し、Web本文（`site_text`）や所在地・物件属性のプログラム補完判定と合わせて `send_recommendations.py` Stage 2 配信でスキップする。詳細仕様は `docs/specs/issue_1941_exclude_unsuitable_pickup_properties.md` を参照。
 
 ---
 
-## 割安物件通知の種別別ピックアップ・配信枠仕様 (Issue #2279, #2302)
+## 割安物件通知の種別別ピックアップ・配信枠仕様 (Issue #2279, #2302, #2487)
 
 日次の割安物件Slack通知（`src/crawler/scripts/ops/send_recommendations.py`）において、投資用アパートおよびインベストメント戸建に注力し、かつ既評価済み物件の再ピックアップを防止するため、一次スクリーニング（Stage 1: `STAGE1_CATEGORY_QUOTAS`）および二次スクリーニング（Stage 2: `STAGE2_CATEGORY_QUOTAS`）の枠と除外条件を以下の通り定義する。
 
 | カテゴリ / サブ種別 | 通知先 Slack チャンネル | Stage 1 ピックアップ上限（件） | Stage 2 日次配信上限（件） | 備考 |
 | :--- | :--- | :---: | :---: | :--- |
-| 一棟アパート (`invest_apartment`) | `goodproperty-invest-apartment` | **70件** | **5件** | 注力種別。独立枠で上位を選抜 |
+| 一棟アパート (`invest_apartment`) | `goodproperty-invest-apartment` | **70件** | **5件** | 注力種別。独立枠で上位を選抜（一次フィルタ追加条件: **8室以上・8,000万円未満**） |
 | インベストメント戸建 (`invest_kodate`) | `goodproperty-invest-kodate` | **70件** | **5件** | 注力種別。独立枠で上位を選抜 |
 | 中古マンション (`mansion`) | `goodproperty-mansion` | **10件** | **1件** | 実需枠 |
 | 中古戸建 (`kodate`) | `goodproperty-kodate` | **10件** | **1件** | 実需枠 |
@@ -1011,7 +1016,7 @@ AI定性評価（`report_generator.py`）ではプロンプトに上記除外ル
 
 ### 選抜不変条件
 1. **レポート作成済み物件の Stage 1 除外 (Issue #2302)**: 既に AI 定性評価レポートが作成済み（`PropertyEvaluation.investment_rating` または `PropertyEvaluation.ai_evaluation_summary` が非空文字列）の物件は、DB 候補取得（`_fetch_recommendation_candidates`）、候補評価（`_evaluate_candidate`）、および Stage 1 選抜（`_select_stage1_candidates`）のすべてにおいて対象外とする（`is_report_generated`）。
-2. **Stage 1 前の全種別ハードフィルタ適用および DB 事前除外 (Issue #2316)**: 全種別において、DB クエリ段階（`_fetch_recommendation_candidates`）で `is_unbuildable=True`・`monthly_land_rent > 0`・`retaining_wall_risk != 'none'` を事前除外し、走査上限を拡大（既定 `limit=8000`、`per_type_limit >= 500`）した上で、Stage 1 選抜前に全ハードフィルタ（借地権・再建築不可・接道未記載・擁壁・関西・過疎エリア・バス・徒歩15分以上・過疎駅）を適用する。
+2. **Stage 1 前の全種別ハードフィルタ適用および DB 事前除外 (Issue #2316, #2352, #2386, #2487)**: 全種別において、DB クエリ段階（`_fetch_recommendation_candidates`）で `is_unbuildable=True`・`is_urbanization_control_area=True`・`monthly_land_rent > 0`・`retaining_wall_risk != 'none'`・`road_width_est < 3.0`（マンション除く）を事前除外し、走査上限を拡大（既定 `limit=8000`、`per_type_limit >= 500`）した上で、Stage 1 選抜前に全ハードフィルタ（借地権・再建築不可・接道未記載・狭小道路3m未満・擁壁・市街化調整区域・土砂災害/崖地・関西・過疎エリア・バス・徒歩15分以上・過疎駅、および一棟アパート専用の **総戸数8室以上・売出価格8,000万円未満**）を適用する。
 3. **健美家 `/pp8/`（戸建賃貸）の `invest_kodate` 分類保証 (Issue #2316)**: 健美家の戸建賃貸 URL（`kenbiya.com/pp8/`）および物件名に「戸建賃貸」等を含む投資物件は、`PropertyEvaluation.property_type` が `investmentapartment` や `kodate` であっても `investment` / `invest_kodate` として分類し、`#goodproperty-invest-kodate` チャンネル（ラベル「戸建（投資用）」）へ配信する。
 4. **Stage 1 種別別独立枠制御 (Issue #2302)**: `STAGE1_CATEGORY_QUOTAS` に従い、優先度降順で `invest_apartment` 70件・`invest_kodate` 70件・`mansion` / `kodate` / `tochi` 各10件（合計最大 **170件**）をピックアップする。投資サブ種別間で枠の相互侵食（overflow補充）は行わない。
 5. **Stage 2 投資サブ種別の独立枠制御 (Issue #2279)**: `invest_apartment` と `invest_kodate` は互いに枠を食い合わず、それぞれ独立して最大5件までキャピタルゲイン優先スコア（`_rank_by_capital_gain_score`）降順で選抜する。一方の候補が5件未満であっても、もう一方の上限（5件）を超えて補充しない。
