@@ -109,6 +109,7 @@ _UNIT_PURE_INT_RE = re.compile(r"^\d{1,4}$")
 _UNIT_MULTIPLIER_RE = re.compile(r"[×xX＊*]\s*(\d{1,4})")
 _INVEST_KODATE_NAME_KEYWORDS: tuple[str, ...] = ("戸建賃貸", "戸建て賃貸", "収益戸建", "投資用戸建", "貸家")
 _INVEST_BUILDING_NAME_KEYWORDS: tuple[str, ...] = ("アパート", "マンション", "一棟", "ビル", "ハイツ", "コーポ", "メゾン")
+_INVEST_BUILDING_MODEL_KEYWORDS: tuple[str, ...] = ("apartment", "building") + _INVEST_BUILDING_NAME_KEYWORDS
 
 _ROAD_NON_WIDTH_METERS_RE = re.compile(
     r"(?:間口|接面|接道長|接道幅|セットバック|後退|私道負担|幅員減少|高さ|高低差|段差|奥行|奥行き|面積)"
@@ -357,32 +358,39 @@ def _extract_units_from_free_text(text: str) -> int | None:
     return _parse_positive_units(m.group(1)) if m else None
 
 
-def extract_property_units(prop: Any) -> int | None:
-    """物件属性（soukosu / total_units / soukosuStr / madori / 備考等）から総戸数（室数）を抽出する (Issue #2487)。"""
-    if prop is None:
-        return None
+def _extract_units_from_attrs(
+    prop: Any, attr_names: tuple[str, ...], parser: Any
+) -> int | None:
+    for fname in attr_names:
+        raw = getattr(prop, fname, None)
+        if _is_mock_value(raw) or not isinstance(raw, str) or not raw.strip():
+            continue
+        val = parser(raw)
+        if val is not None:
+            return val
+    return None
+
+
+def _extract_numeric_units_attr(prop: Any) -> int | None:
     for fname in ("soukosu", "total_units", "totalUnits"):
         val = _parse_positive_units(getattr(prop, fname, None))
         if val is not None:
             return val
-    for fname in ("soukosuStr", "soukosu_str"):
-        raw = getattr(prop, fname, None)
-        if not _is_mock_value(raw) and isinstance(raw, str) and raw.strip():
-            val = _extract_units_from_soukosu_str(raw)
-            if val is not None:
-                return val
-    madori = getattr(prop, "madori", None)
-    if not _is_mock_value(madori) and isinstance(madori, str) and madori.strip():
-        val = _extract_units_from_madori(madori)
-        if val is not None:
-            return val
-    for fname in ("propertyName", "other", "biko", "comment", "remarks"):
-        raw = getattr(prop, fname, None)
-        if not _is_mock_value(raw) and isinstance(raw, str) and raw.strip():
-            val = _extract_units_from_free_text(raw)
-            if val is not None:
-                return val
     return None
+
+
+def extract_property_units(prop: Any) -> int | None:
+    """物件属性（soukosu / total_units / soukosuStr / madori / 備考等）から総戸数（室数）を抽出する (Issue #2487)。"""
+    if prop is None:
+        return None
+    return (
+        _extract_numeric_units_attr(prop)
+        or _extract_units_from_attrs(prop, ("soukosuStr", "soukosu_str"), _extract_units_from_soukosu_str)
+        or _extract_units_from_attrs(prop, ("madori",), _extract_units_from_madori)
+        or _extract_units_from_attrs(
+            prop, ("propertyName", "other", "biko", "comment", "remarks"), _extract_units_from_free_text
+        )
+    )
 
 
 def _is_unconfigured_mock_units(prop: Any) -> bool:
@@ -404,25 +412,35 @@ def _normalize_price_man_value(raw_price: Any) -> int:
     return val // 10000 if val > 500000 else val
 
 
+def _is_kenbiya_pp8_url(eval_rec: Any, prop: Any) -> bool:
+    candidates = (
+        getattr(eval_rec, "property_url", None) if eval_rec is not None else None,
+        getattr(prop, "pageUrl", None) if prop is not None else None,
+        getattr(prop, "url", None) if prop is not None else None,
+    )
+    return any(isinstance(url, str) and "kenbiya.com/pp8/" in url.lower() for url in candidates)
+
+
+def _is_kodate_chintai_name(raw_name: Any) -> bool:
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        return False
+    has_kodate_kw = any(k in raw_name for k in _INVEST_KODATE_NAME_KEYWORDS)
+    has_building_kw = any(k in raw_name for k in _INVEST_BUILDING_NAME_KEYWORDS)
+    return has_kodate_kw and not has_building_kw
+
+
+def _matches_building_model_or_name(prop: Any, raw_name: Any) -> bool:
+    model_name = prop.__class__.__name__.lower() if prop is not None else ""
+    name_lower = raw_name.lower() if isinstance(raw_name, str) else ""
+    return any(k in model_name or k in name_lower for k in _INVEST_BUILDING_MODEL_KEYWORDS)
+
+
 def is_invest_apartment_property_type(
     property_type: str | None, prop: Any = None, eval_rec: Any = None
 ) -> bool:
     """一棟アパート（invest_apartment）対象かどうかを判定する（健美家/pp8/や戸建賃貸は除外, Issue #2487）。"""
-    for candidate_url in (
-        getattr(eval_rec, "property_url", None) if eval_rec is not None else None,
-        getattr(prop, "pageUrl", None) if prop is not None else None,
-        getattr(prop, "url", None) if prop is not None else None,
-    ):
-        if isinstance(candidate_url, str) and "kenbiya.com/pp8/" in candidate_url.lower():
-            return False
-
     raw_name = getattr(prop, "propertyName", "") if prop is not None else ""
-    if (
-        isinstance(raw_name, str)
-        and raw_name.strip()
-        and any(k in raw_name for k in _INVEST_KODATE_NAME_KEYWORDS)
-        and not any(k in raw_name for k in _INVEST_BUILDING_NAME_KEYWORDS)
-    ):
+    if _is_kenbiya_pp8_url(eval_rec, prop) or _is_kodate_chintai_name(raw_name):
         return False
 
     ptype_norm = (property_type or "").lower().replace("_", "")
@@ -430,14 +448,7 @@ def is_invest_apartment_property_type(
         return False
     if ptype_norm in ("investapartment", "investmentapartment", "apartment", "investmentbuilding"):
         return True
-    if ptype_norm == "investment":
-        model_name = prop.__class__.__name__.lower() if prop is not None else ""
-        name_lower = raw_name.lower() if isinstance(raw_name, str) else ""
-        return any(
-            k in model_name or k in name_lower
-            for k in ("apartment", "building", "アパート", "マンション", "一棟", "ビル", "ハイツ", "コーポ", "メゾン")
-        )
-    return False
+    return ptype_norm == "investment" and _matches_building_model_or_name(prop, raw_name)
 
 
 def _detect_invest_apartment_criteria_reason(
