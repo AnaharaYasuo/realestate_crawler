@@ -1038,5 +1038,49 @@ AI定性評価（`report_generator.py`）ではプロンプトに上記除外ル
 3. **Linux glibc ヒープの OS 物理メモリ返却 (`pipeline.py:_trim_process_memory`)**:
    - 43 万件規模の `eval_map` / `duplicate_urls` キャッシュ解放直後（`_release_eval_caches`）および一次/二次モデル解放直後に、`gc.collect()` に加えて `ctypes.CDLL("libc.so.6").malloc_trim(0)` を安全に呼び出し、断片化したヒープページを Linux カーネルへ返却してコンテナ RSS を確実に引き下げる。
 
+---
 
+## 24. UI設定連携型 税引後CF・減価償却・名義配分シミュレーター仕様 (Issue #2490)
 
+従来の投資評価（`investment_evaluator.py`）は単一購入者・税引前CFのみを対象としていた。本仕様では、AI（LLM）不使用・100%決定論的かつDBマイグレーション不要で、**土地/建物積算内訳・中古簡便法減価償却・デッドクロス・税引後手残りCF・名義配分実効税率・配偶者健保扶養枠フィット判定**を算出し、将来的な管理画面（Next.js Viewer UI）から全パラメータを設定・再試算できるアーキテクチャを定義する。
+
+### 24.1. 積算内訳・中古簡便法減価償却 (`package/ml/investment_evaluator.py`)
+1. **`calculate_sekisan_breakdown(property_obj, prefecture, city)`**:
+   - `SekisanBreakdown`（`land_value_man`, `building_value_man`, `sekisan_price_man`, `building_ratio`, `struct_type`, `age`, `lifespan`）を返却する。
+   - 既存の `calculate_sekisan_price(...)` は本関数を呼び出し `int(breakdown.sekisan_price_man)` を返すことで完全な後方互換性を維持する。
+2. **`calculate_used_depreciation_years(structure_type, age)`**:
+   - 法定耐用年数（`RC`/`SRC`: 47年, `S`: 34年, `W`: 22年）に基づき、国税庁の中古資産簡便法で償却年数を算出する：
+     - `age >= lifespan`: `max(2, int(lifespan * 0.2))`（端数切捨て、最小2年。例：築古木造は4年）
+     - `0 < age < lifespan`: `max(2, int((lifespan - age) + age * 0.2))`（端数切捨て）
+     - `age == 0`: `lifespan`
+
+### 24.2. UI設定ファーストの階層化プロファイル設計 (`package/ml/tax_simulator.py`)
+将来の画面設定フォームとバックエンド計算の SSOT（Single Source of Truth）を確立するため、すべての設定可能項目を型付きデータモデル（`InvestorTaxProfile` / `TaxRuleConfig`）および JSON Schema 互換フォーム定義（`get_investor_tax_profile_schema()`）として定義する。
+
+- **設定読込の優先順位（プライバシー保護徹底）**:
+  1. 実行時オーバーライド辞書（`profile_override` — 将来の画面入力・APIリクエスト）
+  2. 環境変数 `INVESTOR_TAX_PROFILE_JSON`（JSON文字列、Cloud Run / Secret Manager 注入用）
+  3. ローカル非コミット設定ファイル `config/investor_tax_profile.local.json`（`.gitignore` 対象）
+  4. ビルトイン汎用デフォルト値（個人固有の所得・資産・健保組合名等はリポジトリへ一切含めない）
+- **設定テンプレート**: `config/investor_tax_profile.example.json` をリポジトリに同梱する。
+- **主要設定グループ（将来UIタブ対応）**:
+  - `household`: 本人限界税率、本人/配偶者の既存保有室数・既存不動産利益（控除前）・既存減価償却費・既存青色控除額
+  - `social_insurance`: 健保扶養上限（既定130万円）、直接現金経費控除可否、減価償却控除可否（既定不可）、修繕ゼロ年安全マージン、マイクロ法人最低等級社保（年額・本人負担・法人負担）
+  - `acquisition_scheme`: 3者共有スキーム有効フラグ、配偶者自己資金持分比率（既定30%）、本人融資持分比率（既定35%）、マイクロ法人融資持分比率（既定35%）、役員報酬年額、法人住民税均等割、法人実効税率、法人維持費、共有持分全室カウント通説フラグ
+  - `financing_and_ops`: 想定融資金利、購入諸費用率、標準運営経費率、融資期間上下限、デフォルト建物割合
+  - `tax_rules`: 年度別税制ルール（基礎控除、給与所得控除最低額、青色申告特別控除 65万/10万、5棟10室基準閾値、戸建て換算室数=2、住民税率・非課税ライン、所得税累進税率テーブル＋復興特別所得税率）
+
+### 24.3. 決定論的シミュレーション2モード (`simulate_property_tax`)
+1. **減価償却・デッドクロス・担保分析 (`DepreciationSummary`)**:
+   - 推定建物割合・建物取得価額・年間減価償却費・償却残年数・土地積算比率（`land_value / price`）および **デッドクロス到達年**（元利均等返済の年間元本返済額が年間減価償却費を上回る最初の年）を算出する。
+2. **モードA: 一棟アパート向け「3者共有＋マイクロ法人スキーム」試算 (`SharedSchemeTaxResult`)**:
+   - 配偶者自己資金（物件価格＋諸費用の持分比率）、本人融資、マイクロ法人融資の3者持分に対し、既存不動産利益合算後の名義別課税所得・税額、**世帯＋法人合算実効税率**、**限界実効税率（増税額 ÷ 増利益額）**、**税引後＆社保/均等割控除後手残りCF**、**償却終了後CF**、および **共有融資警戒フラグ**（土地積算比率低下・法定耐用年数超過）を算出する。
+3. **モードB: 区分マンション・戸建て向け「配偶者単独・健保扶養枠フィット判定」 (`SpouseDependentFitResult`)**:
+   - 健保ルールに基づき「総収入 − 直接現金経費（減価償却費・青色控除は設定に従い除外）」で **健保基準利益** を算出し、既存の健保基準収入との合算見込みを扶養上限および安全マージンと比較して `safe`（安全圏）/ `borderline`（修繕ゼロ年超過注意）/ `exceeds`（扶養超過・法人化検討）を判定する。
+
+### 24.4. パイプライン＆将来画面向け Viewer API 統合
+- **Slack 通知 (`send_recommendations.py:_build_recommendation_msg`)**: 価格・割安度ブロック直下に、減価償却・建物割合・デッドクロスおよび物件種別に応じた30:35:35試算または配偶者扶養枠フィット判定のサマリー行をフォールバック安全設計で追加する。
+- **AI 鑑定プロンプト (`report_generator.py:_build_rag_prompt`)**: 建物割合・償却残年数・デッドクロス年・税引後CF・実効税率の決定論的数値をプロンプトへ注入し、出口戦略・修繕費/資本的支出のDD助言精度を高める。
+- **Viewer API (`routes/viewer_api_routes.py`)**:
+  - `GET /api/viewer/tax-profile/schema`: UIフォーム定義メタデータおよび現在の有効設定（プロファイル値）を返却する。
+  - `POST /api/viewer/tax-simulate`: 任意の物件スペックおよび画面から送信された `profile_override` を受け取り、リアルタイムにシミュレーションJSONを返却する。

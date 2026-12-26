@@ -602,3 +602,81 @@ def get_viewer_properties():
         return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
     finally:
         close_old_connections()
+
+
+@viewer_api_bp.route("/api/viewer/tax-profile/schema", methods=["GET", "OPTIONS"])
+def get_viewer_tax_profile_schema():
+    """Return UI form schema metadata and active investor tax profile (Issue #2490)."""
+    try:
+        from package.ml.tax_simulator import (
+            get_investor_tax_profile_schema,
+            load_investor_tax_profile,
+        )
+
+        profile = load_investor_tax_profile()
+        return jsonify(
+            {
+                "schema": get_investor_tax_profile_schema(),
+                "profile": profile.to_dict(),
+            }
+        ), 200
+    except Exception:
+        logger.exception("Failed to load investor tax profile schema")
+        return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+
+
+def _extract_optional_float(payload: dict[str, Any], key: str) -> float | None:
+    raw = payload.get(key)
+    return _to_float(raw) if raw is not None else None
+
+
+def _extract_optional_int(payload: dict[str, Any], key: str) -> int | None:
+    raw = payload.get(key)
+    return _to_int(raw) if raw is not None else None
+
+
+@viewer_api_bp.route("/api/viewer/tax-simulate", methods=["POST", "OPTIONS"])
+def post_viewer_tax_simulate():
+    """Run deterministic post-tax/depreciation/scheme simulation with optional UI profile overrides (Issue #2490)."""
+    try:
+        from package.ml.tax_simulator import (
+            load_investor_tax_profile,
+            simulate_property_tax,
+        )
+
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return _error_response("JSON payload is required.", 400)
+
+        prop_data = payload.get("property")
+        if not isinstance(prop_data, dict):
+            return _error_response("'property' object is required.", 400)
+
+        raw_price = _to_float(prop_data.get("price"))
+        asking_price_man = _extract_optional_float(payload, "asking_price_man")
+        if (raw_price is None or raw_price <= 0.0) and (asking_price_man is None or asking_price_man <= 0.0):
+            return _error_response("A positive property price or asking_price_man is required.", 400)
+
+        profile_override = payload.get("profile_override")
+        if profile_override is not None and not isinstance(profile_override, dict):
+            return _error_response("'profile_override' must be an object.", 400)
+
+        active_profile = load_investor_tax_profile(override=profile_override)
+        sim_result = simulate_property_tax(
+            prop_data,
+            asking_price_man=asking_price_man,
+            annual_rent_man=_extract_optional_float(payload, "annual_rent_man"),
+            profile=active_profile,
+            building_ratio_override=_extract_optional_float(payload, "building_ratio_override"),
+            depreciation_years_override=_extract_optional_int(payload, "depreciation_years_override"),
+        )
+        return jsonify(
+            {
+                "simulation": sim_result.to_dict(),
+                "profile": active_profile.to_dict(),
+            }
+        ), 200
+    except Exception:
+        logger.exception("Failed to run tax simulation")
+        return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+

@@ -1,6 +1,7 @@
 import logging
 import math
 import re
+from dataclasses import dataclass
 from decimal import Decimal
 from functools import lru_cache
 
@@ -192,10 +193,38 @@ def _resolve_sekisan_legal_multiplier(property_obj, land_price_per_m2: float = 1
     return mult * eff_land_mult
 
 
-def calculate_sekisan_price(property_obj, prefecture, city):
+def calculate_used_depreciation_years(structure_type: str, age: int) -> int:
     """
-    物件の積算価格を算出する。
-    積算価格 ＝ 土地評価額 ＋ 建物評価額
+    国税庁の中古資産簡便法に基づき建物の償却年数を算出する (Issue #2490)。
+    - 新築(age == 0): 法定耐用年数
+    - 法定耐用年数の全部を経過: 法定耐用年数 × 20%（1年未満切捨て、最小2年）
+    - 法定耐用年数の一部を経過: (法定耐用年数 - 経過年数) + 経過年数 × 20%（1年未満切捨て、最小2年）
+    """
+    lifespan = int(STRUCTURE_PARAMS.get(structure_type, STRUCTURE_PARAMS["W"])["lifespan"])
+    age_clamped = max(0, int(age))
+    if age_clamped == 0:
+        return lifespan
+    if age_clamped >= lifespan:
+        return max(2, int(lifespan * 0.2))
+    return max(2, int((lifespan - age_clamped) + age_clamped * 0.2))
+
+
+@dataclass(frozen=True, slots=True)
+class SekisanBreakdown:
+    """積算価格の土地・建物内訳および建物比率・耐用年数メタデータ (Issue #2490)"""
+
+    land_value_man: float
+    building_value_man: float
+    sekisan_price_man: float
+    building_ratio: float
+    struct_type: str
+    age: int
+    lifespan: int
+
+
+def calculate_sekisan_breakdown(property_obj, prefecture, city) -> SekisanBreakdown:
+    """
+    物件の積算価格（土地評価額・建物評価額の内訳）を算出する (Issue #2490)。
     """
     tochi_menseki = float(getattr(property_obj, "tochiMenseki", 0.0) or getattr(property_obj, "landArea", 0.0) or 0.0)
     tatemono_menseki = float(
@@ -207,7 +236,7 @@ def calculate_sekisan_price(property_obj, prefecture, city):
     kouzou_str = getattr(property_obj, "kouzou", "")
     chikunen_str = getattr(property_obj, "chikunengetsuStr", "")
     chikunen_date = getattr(property_obj, "chikunengetsu", None)
-    
+
     struct_type = detect_structure_type(kouzou_str)
 
     # 1. 土地評価額
@@ -225,26 +254,53 @@ def calculate_sekisan_price(property_obj, prefecture, city):
     land_price_per_m2 = _resolve_spatial_land_price_for_sekisan(property_obj, prefecture, city, muni_land_price)
     legal_mult = _resolve_sekisan_legal_multiplier(property_obj, land_price_per_m2=float(land_price_per_m2))
     # 銀行担保評価の標準である相続税路線価水準（公示地価 × 0.80）で土地積算を算出 (Issue #2291)
-    land_value = tochi_effective * land_price_per_m2 * SEKISAN_ROSENKA_FACTOR / 10000.0 * scale_discount * legal_mult  # 万円単位
-    
+    land_value = tochi_effective * land_price_per_m2 * SEKISAN_ROSENKA_FACTOR / 10000.0 * scale_discount * legal_mult
+
     # 2. 建物評価額
     age = parse_chikunen(chikunen_date if chikunen_date else chikunen_str)
-    
+
     struct_info = STRUCTURE_PARAMS.get(struct_type, STRUCTURE_PARAMS["W"])
-    lifespan = struct_info["lifespan"]
-    unit_price = struct_info["unit_price"]  # 万円/㎡
-    
+    lifespan = int(struct_info["lifespan"])
+    unit_price = float(struct_info["unit_price"])  # 万円/㎡
+
     # 残存耐用年数比率の計算
     remaining = max(0, lifespan - age)
     remaining_ratio = float(remaining) / float(lifespan) if lifespan > 0 else 0.0
-    
+
     # 建物再調達価格 × 面積 × 残存耐用年数比率
     building_value = tatemono_menseki * unit_price * remaining_ratio
-    
+
     sekisan_price = land_value + building_value
-    logger.debug(f"Sekisan Price Calc: Land={land_value:.1f}万 (Area={tochi_menseki}㎡, Price/㎡={land_price_per_m2}), Building={building_value:.1f}万 (Area={tatemono_menseki}㎡, Age={age}, Type={struct_type}), Total={sekisan_price:.1f}万")
-    
-    return int(sekisan_price)
+    building_ratio = (building_value / sekisan_price) if sekisan_price > 0.0 else 0.0
+    logger.debug(
+        "Sekisan Price Calc: Land=%.1f万 (Area=%s㎡, Price/㎡=%s), Building=%.1f万 (Area=%s㎡, Age=%s, Type=%s), Total=%.1f万",
+        land_value,
+        tochi_menseki,
+        land_price_per_m2,
+        building_value,
+        tatemono_menseki,
+        age,
+        struct_type,
+        sekisan_price,
+    )
+
+    return SekisanBreakdown(
+        land_value_man=round(land_value, 2),
+        building_value_man=round(building_value, 2),
+        sekisan_price_man=round(sekisan_price, 2),
+        building_ratio=round(building_ratio, 4),
+        struct_type=struct_type,
+        age=int(age),
+        lifespan=lifespan,
+    )
+
+
+def calculate_sekisan_price(property_obj, prefecture, city):
+    """
+    物件の積算価格を算出する。
+    積算価格 ＝ 土地評価額 ＋ 建物評価額
+    """
+    return int(calculate_sekisan_breakdown(property_obj, prefecture, city).sekisan_price_man)
 
 def calculate_pmt(principal, annual_rate, years):
     """

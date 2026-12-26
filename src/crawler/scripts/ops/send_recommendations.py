@@ -1607,6 +1607,22 @@ def _format_dcf_slack_lines(eval_rec, asking_price_man: int, prop=None) -> str:
     return lines
 
 
+def _format_tax_sim_slack_lines(prop, eval_rec, asking_price_man: int) -> str:
+    if asking_price_man <= 0 or prop is None:
+        return ""
+    try:
+        from package.ml.tax_simulator import (
+            format_tax_simulation_slack_lines,
+            simulate_property_tax,
+        )
+
+        sim = simulate_property_tax(prop, asking_price_man=float(asking_price_man), eval_rec=eval_rec)
+        return format_tax_simulation_slack_lines(sim)
+    except Exception:  # noqa: BLE001
+        logger.debug("Skipping tax simulation Slack summary due to error", exc_info=True)
+        return ""
+
+
 def _build_recommendation_msg(eval_rec, prop, reason: str, p_name: str, report_data: dict | None = None) -> str:
     _ensure_eval_dcf_and_sekisan(eval_rec, prop)
     ptype_jp, asking_price_man, pred_price, address, access = _extract_property_display_info(prop, eval_rec)
@@ -1658,6 +1674,7 @@ def _build_recommendation_msg(eval_rec, prop, reason: str, p_name: str, report_d
     msg += _format_dcf_slack_lines(eval_rec, asking_price_man, prop=prop)
     if eval_rec.cash_flow:
         msg += f"・年間CF: {clean_val(eval_rec.cash_flow)}万円/年 (DSCR: {clean_val(eval_rec.dscr)})\n"
+    msg += _format_tax_sim_slack_lines(prop, eval_rec, asking_price_man)
 
     msg += (
         f"\n📍 所在地・アクセス\n"

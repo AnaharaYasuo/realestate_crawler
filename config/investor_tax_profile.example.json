@@ -1,0 +1,53 @@
+{
+  "household": {
+    "primary_marginal_tax_rate": 0.33483,
+    "primary_existing_units": 2,
+    "primary_existing_real_estate_profit_yen": 0,
+    "primary_blue_deduction_before_yen": 0,
+    "spouse_existing_units": 2,
+    "spouse_existing_real_estate_profit_yen": 0,
+    "spouse_existing_depreciation_yen": 0
+  },
+  "social_insurance": {
+    "kenpo_income_limit_yen": 1300000,
+    "kenpo_allow_direct_expenses": true,
+    "kenpo_allow_depreciation": false,
+    "kenpo_safety_margin_yen": 150000,
+    "micro_corp_social_insurance_annual_yen": 285000,
+    "micro_corp_social_insurance_employee_yen": 142000,
+    "micro_corp_social_insurance_employer_yen": 143000
+  },
+  "acquisition_scheme": {
+    "scheme_enabled": true,
+    "spouse_equity_share": 0.30,
+    "primary_loan_share": 0.35,
+    "corp_loan_share": 0.35,
+    "corp_spouse_director_salary_yen": 720000,
+    "corp_resident_tax_equal_levy_yen": 70000,
+    "corp_effective_tax_rate": 0.23,
+    "corp_annual_maintenance_cost_yen": 20000,
+    "shared_ownership_counts_full_units": true
+  },
+  "financing_and_ops": {
+    "loan_interest_rate": 0.018,
+    "purchase_cost_ratio": 0.07,
+    "opex_ratio": 0.18,
+    "min_loan_term_years": 20,
+    "max_loan_term_years": 35,
+    "default_building_ratio": 0.50
+  },
+  "tax_rules": {
+    "fiscal_year": 2026,
+    "basic_deduction_yen": 580000,
+    "resident_basic_deduction_yen": 430000,
+    "salary_income_deduction_min_yen": 650000,
+    "blue_return_business_deduction_yen": 650000,
+    "blue_return_non_business_deduction_yen": 100000,
+    "business_scale_units_threshold": 10,
+    "kodate_unit_equivalent": 2,
+    "resident_tax_rate": 0.10,
+    "resident_tax_equal_levy_yen": 5000,
+    "resident_tax_exempt_income_yen": 450000,
+    "reconstruction_surtax_multiplier": 1.021
+  }
+}
