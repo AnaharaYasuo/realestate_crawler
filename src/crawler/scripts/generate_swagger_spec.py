@@ -22,14 +22,280 @@ REF_ERROR_RESPONSE = "#/components/responses/ErrorResponse"
 REF_COMMON_PROPERTY_DATA = "#/components/schemas/CommonPropertyData"
 LABEL_SETUDO_MAGUCHI = "接道間口 (m)"
 LABEL_ZENMEN_DOURO_FUKUIN = "前面道路幅員 (m)"
+TYPE_OBJECT = "object"
+TYPE_STRING = "string"
+TYPE_INTEGER = "integer"
+TYPE_NUMBER = "number"
+TYPE_BOOLEAN = "boolean"
+TYPE_ARRAY = "array"
+TAG_VIEWER = "Viewer & Tax Simulation"
+
+
+def _get_viewer_api_paths():
+    viewer_security = [
+        {"ApiKeyAuth": [], "BearerAuth": []},
+        {"ApiKeyAuth": [], "ViewerUserEmail": []},
+    ]
+    return {
+        "/api/viewer/properties": {
+            "get": {
+                "tags": [TAG_VIEWER],
+                "summary": "評価済み物件一覧を取得（Viewer API）",
+                "description": (
+                    "Cloud SQL の評価済み物件一覧を自治体・駅ポテンシャル付きで返却します。"
+                    "※金額単位注意: price/annualRent/kanrihi/syuzenTsumitate/estimatedAnnualRent は円単位、"
+                    "evaluation 内の理論価格・積算・NOI・ADS・CF は万円単位です。"
+                ),
+                "security": viewer_security,
+                "parameters": [
+                    {
+                        "name": "company",
+                        "in": "query",
+                        "required": False,
+                        "schema": {"type": TYPE_STRING, "default": "all"},
+                        "description": "不動産会社コード（例: kenbiya, sumifu, mitsui, all）",
+                    },
+                    {
+                        "name": "property_type",
+                        "in": "query",
+                        "required": False,
+                        "schema": {
+                            "type": TYPE_STRING,
+                            "enum": ["all", "mansion", "kodate", "tochi", "apartment", "invest_kodate", "investment"],
+                            "default": "all",
+                        },
+                        "description": "物件種別フィルタ",
+                    },
+                    {
+                        "name": "q",
+                        "in": "query",
+                        "required": False,
+                        "schema": {"type": TYPE_STRING},
+                        "description": "物件名・住所・駅名・会社コードに対する部分一致検索クエリ",
+                    },
+                    {
+                        "name": "limit",
+                        "in": "query",
+                        "required": False,
+                        "schema": {"type": TYPE_INTEGER, "minimum": 1, "maximum": 200, "default": 200},
+                        "description": "取得件数上限（1〜200）",
+                    },
+                ],
+                "responses": {
+                    "200": {
+                        "description": "物件一覧取得成功",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {"$ref": "#/components/schemas/ViewerPropertiesResponse"}
+                            }
+                        },
+                    },
+                    "401": {"$ref": REF_ERROR_RESPONSE},
+                    "403": {"$ref": REF_ERROR_RESPONSE},
+                    "500": {"$ref": REF_ERROR_RESPONSE},
+                },
+            }
+        },
+        "/api/viewer/tax-profile/schema": {
+            "get": {
+                "tags": [TAG_VIEWER],
+                "summary": "投資家税務・融資設定フォームスキーマと現在プロファイルを取得",
+                "description": (
+                    "管理画面（UI設定フォーム）の動的描画用スキーマ定義（5グループ・35項目）と、"
+                    "現在サーバーで有効な投資家税務プロファイルを返却します (Issue #2490)。"
+                ),
+                "security": viewer_security,
+                "responses": {
+                    "200": {
+                        "description": "スキーマおよび現在プロファイル取得成功",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {"$ref": "#/components/schemas/TaxProfileSchemaResponse"}
+                            }
+                        },
+                    },
+                    "401": {"$ref": REF_ERROR_RESPONSE},
+                    "403": {"$ref": REF_ERROR_RESPONSE},
+                    "500": {"$ref": REF_ERROR_RESPONSE},
+                },
+            }
+        },
+        "/api/viewer/tax-simulate": {
+            "post": {
+                "tags": [TAG_VIEWER],
+                "summary": "税引後CF・減価償却・名義配分/扶養枠シミュレーションを実行",
+                "description": (
+                    "物件スペックおよび任意の UI 設定オーバーライド（profile_override）に基づき、"
+                    "中古簡便法減価償却・デッドクロス年・一棟アパート30:35:35共有スキームの実効税率/税引後CF、"
+                    "または区分/戸建ての配偶者健保扶養枠フィット判定を決定論的に算出します (Issue #2490)。"
+                ),
+                "security": viewer_security,
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        MIME_APPLICATION_JSON: {
+                            "schema": {"$ref": "#/components/schemas/TaxSimulateRequest"}
+                        }
+                    },
+                },
+                "responses": {
+                    "200": {
+                        "description": "税引後シミュレーション成功",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {"$ref": "#/components/schemas/TaxSimulateResponse"}
+                            }
+                        },
+                    },
+                    "400": {"$ref": REF_ERROR_RESPONSE},
+                    "401": {"$ref": REF_ERROR_RESPONSE},
+                    "403": {"$ref": REF_ERROR_RESPONSE},
+                    "500": {"$ref": REF_ERROR_RESPONSE},
+                },
+            }
+        },
+    }
+
+
+def _get_viewer_api_schemas():
+    return {
+        "ViewerPropertyItem": {
+            "type": TYPE_OBJECT,
+            "properties": {
+                "id": {"type": TYPE_INTEGER, "example": 12345},
+                "propertyId": {"type": TYPE_INTEGER, "nullable": True, "example": 987},
+                "company": {"type": TYPE_STRING, "example": "kenbiya"},
+                "propertyType": {"type": TYPE_STRING, "example": "investmentapartment"},
+                "propertyName": {"type": TYPE_STRING, "example": "練馬区一棟アパート"},
+                "pageUrl": {"type": TYPE_STRING, "example": "https://www.kenbiya.com/pp2/example/"},
+                "price": {"type": TYPE_INTEGER, "nullable": True, "description": "売出価格（円）", "example": 70000000},
+                "priceStr": {"type": TYPE_STRING, "example": "7,000万円"},
+                "address": {"type": TYPE_STRING, "example": "東京都練馬区光が丘1-1-1"},
+                "prefecture": {"type": TYPE_STRING, "example": "東京都"},
+                "city": {"type": TYPE_STRING, "example": "練馬区"},
+                "routes": {
+                    "type": TYPE_ARRAY,
+                    "items": {
+                        "type": TYPE_OBJECT,
+                        "properties": {
+                            "railway": {"type": TYPE_STRING},
+                            "station": {"type": TYPE_STRING},
+                            "walkMinute": {"type": TYPE_INTEGER, "nullable": True},
+                        },
+                    },
+                },
+                "senyuMenseki": {"type": TYPE_NUMBER, "nullable": True},
+                "tochiMenseki": {"type": TYPE_NUMBER, "nullable": True},
+                "tatemonoMenseki": {"type": TYPE_NUMBER, "nullable": True},
+                "madori": {"type": TYPE_STRING, "nullable": True},
+                "kouzou": {"type": TYPE_STRING, "nullable": True},
+                "kaisu": {"type": TYPE_STRING, "nullable": True},
+                "chikunengetsu": {"type": TYPE_STRING, "nullable": True},
+                "chikunengetsuStr": {"type": TYPE_STRING, "nullable": True},
+                "kanrihi": {"type": TYPE_INTEGER, "nullable": True, "description": "管理費（円/月）"},
+                "syuzenTsumitate": {"type": TYPE_INTEGER, "nullable": True, "description": "修繕積立金（円/月）"},
+                "chidai": {"type": TYPE_INTEGER, "nullable": True, "description": "月額地代（円/月）"},
+                "grossYield": {"type": TYPE_NUMBER, "nullable": True, "description": "掲載表面利回り（%）"},
+                "annualRent": {"type": TYPE_INTEGER, "nullable": True, "description": "掲載年間賃料（円/年）"},
+                "currentStatus": {"type": TYPE_STRING, "nullable": True},
+                "inputDate": {"type": TYPE_STRING, "nullable": True},
+                "updateDateTime": {"type": TYPE_STRING, "nullable": True},
+                "evaluation": {"type": TYPE_OBJECT, "description": "ML/DCF/積算評価（価格・CF系は万円、estimatedAnnualRentは円）"},
+                "municipalPotential": {"type": TYPE_OBJECT, "nullable": True},
+                "stationPotential": {"type": TYPE_OBJECT, "nullable": True},
+            },
+        },
+        "ViewerPropertiesResponse": {
+            "type": TYPE_OBJECT,
+            "required": ["items", "syncedAt"],
+            "properties": {
+                "items": {
+                    "type": TYPE_ARRAY,
+                    "items": {"$ref": "#/components/schemas/ViewerPropertyItem"},
+                },
+                "syncedAt": {"type": TYPE_STRING, "format": "date-time"},
+            },
+        },
+        "TaxProfileSchemaResponse": {
+            "type": TYPE_OBJECT,
+            "required": ["schema", "profile"],
+            "properties": {
+                "schema": {
+                    "type": TYPE_OBJECT,
+                    "properties": {
+                        "version": {"type": TYPE_STRING, "example": "1.0.0"},
+                        "groups": {"type": TYPE_ARRAY, "items": {"type": TYPE_OBJECT}},
+                        "fields": {"type": TYPE_ARRAY, "items": {"type": TYPE_OBJECT}},
+                    },
+                },
+                "profile": {"type": TYPE_OBJECT, "description": "5グループ構成の現在有効な投資家税務プロファイル"},
+            },
+        },
+        "TaxSimulateRequest": {
+            "type": TYPE_OBJECT,
+            "required": ["property"],
+            "properties": {
+                "property": {
+                    "type": TYPE_OBJECT,
+                    "description": "シミュレーション対象物件オブジェクト",
+                    "properties": {
+                        "propertyType": {"type": TYPE_STRING, "example": "investmentapartment"},
+                        "price": {"type": TYPE_INTEGER, "description": "売出価格（円）", "example": 70000000},
+                        "grossYield": {"type": TYPE_NUMBER, "example": 7.5},
+                        "annualRent": {"type": TYPE_INTEGER, "example": 5250000},
+                        "kouzou": {"type": TYPE_STRING, "example": "RC造"},
+                        "chikunengetsuStr": {"type": TYPE_STRING, "example": "1999年1月"},
+                        "soukosu": {"type": TYPE_INTEGER, "example": 8},
+                        "tochiMenseki": {"type": TYPE_NUMBER, "example": 200.0},
+                        "tatemonoMenseki": {"type": TYPE_NUMBER, "example": 250.0},
+                        "address": {"type": TYPE_STRING, "example": "東京都練馬区光が丘1-1-1"},
+                        "kanrihi": {"type": TYPE_INTEGER, "example": 0},
+                        "shuzenTsumitatekin": {"type": TYPE_INTEGER, "example": 0},
+                    },
+                },
+                "asking_price_man": {"type": TYPE_NUMBER, "nullable": True, "description": "売出価格の明示指定（万円）", "example": 7000},
+                "annual_rent_man": {"type": TYPE_NUMBER, "nullable": True, "description": "年間賃料の明示指定（万円）", "example": 525},
+                "building_ratio_override": {"type": TYPE_NUMBER, "nullable": True, "description": "建物割合の任意上書き（0.0〜1.0）", "example": 0.5},
+                "depreciation_years_override": {"type": TYPE_INTEGER, "nullable": True, "description": "減価償却年数の任意上書き（年）", "example": 20},
+                "profile_override": {
+                    "type": TYPE_OBJECT,
+                    "nullable": True,
+                    "description": "UI画面入力による投資家プロファイル部分上書き（GET /api/viewer/tax-profile/schema 準拠）",
+                },
+            },
+        },
+        "TaxSimulateResponse": {
+            "type": TYPE_OBJECT,
+            "required": ["simulation", "profile"],
+            "properties": {
+                "simulation": {
+                    "type": TYPE_OBJECT,
+                    "properties": {
+                        "mode": {
+                            "type": TYPE_STRING,
+                            "enum": ["shared_apartment_scheme", "spouse_dependent_fit"],
+                        },
+                        "asking_price_man": {"type": TYPE_NUMBER, "example": 7000.0},
+                        "annual_rent_yen": {"type": TYPE_INTEGER, "example": 5250000},
+                        "annual_noi_yen": {"type": TYPE_INTEGER, "example": 4305000},
+                        "depreciation": {"type": TYPE_OBJECT},
+                        "shared_scheme": {"type": TYPE_OBJECT, "nullable": True},
+                        "spouse_dependent_fit": {"type": TYPE_OBJECT, "nullable": True},
+                    },
+                },
+                "profile": {"type": TYPE_OBJECT},
+            },
+        },
+    }
+
 
 def get_openapi_spec_dict():
     return {
         "openapi": "3.0.0",
         "info": {
-            "title": "Realestate Price Estimation API",
-            "description": "不動産の基本情報および画像スコアをベースに、機械学習アンサンブルモデルを用いた推定理論価格（一次予測および二次予測）を算出するAPI。",
-            "version": "1.0.0"
+            "title": "Realestate Price Estimation & Viewer API",
+            "description": "不動産の価格推定（ML/DCF）・評価済み物件取得（Viewer）・税引後CF/減価償却/名義配分シミュレーションを提供する統合API。",
+            "version": "1.1.0"
         },
         "servers": [
             {
@@ -343,10 +609,12 @@ def get_openapi_spec_dict():
                         }
                     }
                 }
-            }
+            },
+            **_get_viewer_api_paths(),
         },
         "components": {
             "schemas": {
+                **_get_viewer_api_schemas(),
                 "InteriorScore": {
                     "type": "number",
                     "description": "内装評価スコア (1.0〜5.0)。二次予測で使用。",
@@ -802,6 +1070,18 @@ def get_openapi_spec_dict():
                     "in": "header",
                     "name": "X-API-KEY",
                     "description": "API Key authentication header"
+                },
+                "BearerAuth": {
+                    "type": "http",
+                    "scheme": "bearer",
+                    "bearerFormat": "JWT",
+                    "description": "Google OAuth2 / OIDC ID Token (Authorization: Bearer <token>)"
+                },
+                "ViewerUserEmail": {
+                    "type": "apiKey",
+                    "in": "header",
+                    "name": "X-Viewer-User-Email",
+                    "description": "BFF-forwarded authenticated viewer email header (allowed list verified)"
                 }
             }
         }

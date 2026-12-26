@@ -1131,3 +1131,11 @@ stateDiagram-v2
 ### 健美家 curl_cffi TLS/UA 整合性・自然な Referer / Sec-Fetch ヘッダ付与 (#2474)
 - WAF Cookie と User-Agent を実 Chrome から取得しているため、`KenbiyaParserBase._IMPERSONATE_PROFILES` を Chrome 系プロファイルのみに統一し、Safari/Firefox TLS フィンガープリントとの矛盾による 503 ブロックを防止する。
 - 詳細ページ取得時の `Referer` を親一覧パス（例: `/pp3/s/tokyo/setagaya-ku/`）から自然導出し、標準の `Sec-Fetch-Site/Mode/Dest/User` ナビゲーションヘッダを付与する。
+
+### 全外部公開 API の Swagger (OpenAPI 3.0) 恒久同期 ＆ ハーネス Gate 7 仕様 (Issue #2493)
+- **背景**: フロントエンド（EstateScope 等）と API 分離構成で開発するにあたり、リクエスト／レスポンス仕様のズレを構造的に防ぐため、`docs/api/openapi.yaml`（`/docs` Swagger UI および `/api/openapi.yaml` で配信）を全外部公開 API の唯一の正本（SSOT）として恒久管理する。
+- **対象ルート網羅**:
+  - `src/crawler/scripts/generate_swagger_spec.py` は `/api/evaluation/*` に加え、`/api/viewer/properties`・`/api/viewer/tax-profile/schema`・`/api/viewer/tax-simulate` を含むすべての外部公開 API のパス・HTTPメソッド・認証スキーム（`ApiKeyAuth`, `BearerAuth`, `ViewerUserEmail`）・リクエスト／レスポンススキーマを出力する。
+- **機械的強制（Architecture Harness Gate 7）**:
+  - `src/crawler/tests/unit/test_architecture_harness.py` の `test_gate7_all_public_api_routes_documented_in_openapi` により、`src/crawler/routes/evaluation_routes.py` および `src/crawler/routes/viewer_api_routes.py` に登録された全 `/api/*` ルートおよびメソッド（`OPTIONS` 除く）が `docs/api/openapi.yaml` に定義済みであり、かつ `generate_swagger_spec.py` の生成結果と完全一致することを CI / ローカルで常時検証する。
+
