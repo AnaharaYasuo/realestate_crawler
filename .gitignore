@@ -79,3 +79,7 @@ src/crawler/data/gsi_geocode_cache.json
 src/crawler/data/gsi_dem_terrain_cache.json
 src/crawler/data/mlit_transaction_benchmarks.json
 src/crawler/data/mlit_csv/
+
+# Local private investor tax profiles (UI/CLI settings override; never commit personal data)
+config/*.local.json
+!config/*.example.json

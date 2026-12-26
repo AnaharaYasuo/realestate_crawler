@@ -646,6 +646,22 @@ def _first_non_empty_prop_attr(prop: Any, names: tuple[str, ...], default: str =
     return default
 
 
+def _format_tax_sim_context_line(prop: Any, eval_rec: Any, asking_price_man: int) -> str:
+    if asking_price_man <= 0 or prop is None:
+        return ""
+    try:
+        from package.ml.tax_simulator import (
+            format_tax_simulation_prompt_context,
+            simulate_property_tax,
+        )
+
+        sim = simulate_property_tax(prop, asking_price_man=float(asking_price_man), eval_rec=eval_rec)
+        return format_tax_simulation_prompt_context(sim)
+    except Exception:
+        logger.debug("Skipping tax simulation prompt context due to error", exc_info=True)
+        return ""
+
+
 def _build_rag_prompt(
     eval_rec, prop, ptype_jp: str, asking_price_man: int,
     address: str, access: str, matched_kb: list, far_slack: float | None, matched_laws: list | None = None,
@@ -655,6 +671,7 @@ def _build_rag_prompt(
 ) -> str:
     sekisan_price = float(eval_rec.estimated_sekisan_price or 0.0)
     dcf_line = _format_dcf_context_line(eval_rec, prop=prop)
+    tax_sim_line = _format_tax_sim_context_line(prop, eval_rec, asking_price_man)
     tochi_m2 = _first_non_empty_prop_attr(prop, ("tochiMenseki",))
     tate_m2 = _first_non_empty_prop_attr(prop, ("tatemonoMenseki", "senyuMenseki"))
     chikunen = _first_non_empty_prop_attr(prop, ("chikunengetsuStr", "chikunenki", "chikunenStr"))
@@ -709,7 +726,7 @@ def _build_rag_prompt(
 {dcf_line}・土地面積: {tochi_m2} m2 / 建物面積: {tate_m2} m2 / 築年: {chikunen}
 ・構造: {kouzou} / 総戸数: {soukosu_disp} / 接道状況: {setsudou}
 ・年間CF: {cf_val}万円 / DSCR: {dscr_val}
-・容積未消化余力: {far_slack if far_slack is not None else 'N/A'}%
+{tax_sim_line}・容積未消化余力: {far_slack if far_slack is not None else 'N/A'}%
 {future_historical_section}
 {appraisal_data_section}
 {site_info_section}
