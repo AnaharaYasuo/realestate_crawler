@@ -27,7 +27,7 @@ from scripts.ops import run_ttl_expired_recrawl as ttl_recrawl  # noqa: E402
 logger = logging.getLogger(__name__)
 
 KENBIYA_COMPANY = "kenbiya"
-DEFAULT_KENBIYA_COMPANY_RATIO_QUOTA = 14
+DEFAULT_KENBIYA_COMPANY_RATIO_QUOTA: int | None = None
 DEFAULT_KENBIYA_CONCURRENCY = 1
 DEFAULT_KENBIYA_DB_CONCURRENCY = 4
 DEFAULT_KENBIYA_DB_BATCH_SIZE = 50
@@ -67,7 +67,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--company-ratio-quota",
         type=int,
         default=DEFAULT_KENBIYA_COMPANY_RATIO_QUOTA,
-        help=f"Divide Kenbiya expired count by this ratio per day (default: {DEFAULT_KENBIYA_COMPANY_RATIO_QUOTA}).",
+        help="Optional ratio cap dividing Kenbiya expired count per day (default: None = all expired targets).",
     )
     parser.add_argument(
         "--daily-quota",
