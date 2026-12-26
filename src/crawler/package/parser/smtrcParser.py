@@ -4,6 +4,7 @@ import datetime
 import logging
 import os
 import re
+import unicodedata
 
 from bs4 import BeautifulSoup
 
@@ -745,9 +746,14 @@ class SmtrcInvestmentParser(SmtrcParser, InvestmentParserBase):
         specs = self._get_specs(response)
 
         self._apply_invest_yield_and_rent(item, specs)
-        if not item.grossYield and not getattr(item, "annualRent", None):
+        if (
+            not item.grossYield
+            and not getattr(item, "annualRent", None)
+            and not getattr(item, "monthlyRent", None)
+        ):
             raise SkipPropertyException(
-                f"Commercial/self-use listing without rent or yield on SMTRC: {getattr(item, 'pageUrl', '')}"
+                f"Commercial/self-use listing without rent or yield on SMTRC: {getattr(item, 'pageUrl', '')}",
+                permanent=True,
             )
         self._apply_invest_structure_and_counts(item, specs)
         self._apply_invest_areas_and_ratios(item, specs)
@@ -760,33 +766,82 @@ class SmtrcInvestmentParser(SmtrcParser, InvestmentParserBase):
         return item
 
     @staticmethod
-    def _apply_invest_yield_and_rent(item, specs: dict) -> None:
+    def _extract_yield_from_remarks(remarks: str) -> str:
+        if not remarks:
+            return ""
+        m = re.search(
+            r"(?:表面|想定|予定|現行|満室時?|実質)?利回り[】\]：:\s約]*(\d+(?:\.\d+)?)\s*%",
+            remarks,
+        )
+        return f"{m.group(1)}%" if m else ""
+
+    @staticmethod
+    def _extract_rent_from_remarks(remarks: str) -> tuple[int | None, int | None]:
+        if not remarks:
+            return None, None
+        annual_m = re.search(
+            r"(?:年間(?:予定|想定|現行)?(?:賃料|家賃)?(?:収入)?|想定年間(?:賃料|家賃)?収入|現行年間(?:賃料|家賃)?収入|満室(?:時)?想定年収)[】\]：:\s約]*([\d.,]+)\s*(万円|円)",
+            remarks,
+        )
+        if annual_m:
+            annual_val = converter.parse_rent(f"{annual_m.group(1)}{annual_m.group(2)}")
+            if annual_val:
+                return annual_val, annual_val // 12
+        monthly_m = re.search(
+            r"(?:月額(?:予定|想定|現行)?(?:賃料|家賃)|月間(?:賃料|家賃))[】\]：:\s約]*([\d.,]+)\s*(万円|円)",
+            remarks,
+        )
+        if monthly_m:
+            monthly_val = converter.parse_rent(f"{monthly_m.group(1)}{monthly_m.group(2)}")
+            if monthly_val:
+                return monthly_val * 12, monthly_val
+        return None, None
+
+    @classmethod
+    def _apply_invest_yield_and_rent(cls, item, specs: dict) -> None:
+        remarks_raw = " ".join(
+            part for part in (specs.get("備考", ""), specs.get("特記事項", "")) if part
+        )
+        remarks = unicodedata.normalize("NFKC", remarks_raw) if remarks_raw else ""
+
         gross_yield_str = (
             specs.get("利回り", "")
             or specs.get("表面利回り", "")
             or specs.get("想定利回り", "")
             or specs.get("現行利回り", "")
+            or specs.get("予定利回り", "")
+            or specs.get("満室想定利回り", "")
+            or specs.get("実質利回り", "")
+            or cls._extract_yield_from_remarks(remarks)
         )
         if gross_yield_str:
             item.grossYield = converter.parse_ratio(gross_yield_str)
+
         annual_rent_str = (
             specs.get("想定年間収入", "")
             or specs.get("年間想定収入", "")
             or specs.get("想定収入", "")
             or specs.get("現行年間収入", "")
+            or specs.get("年間賃料", "")
+            or specs.get("年間収入", "")
         )
         if annual_rent_str:
             rent_val = converter.parse_rent(annual_rent_str)
             if rent_val:
                 item.annualRent = rent_val
                 item.monthlyRent = rent_val // 12
+                return
+
+        annual_val, monthly_val = cls._extract_rent_from_remarks(remarks)
+        if annual_val:
+            item.annualRent = annual_val
+            item.monthlyRent = monthly_val
 
     @staticmethod
     def _extract_kaisu_from_kouzou(kouzou: str) -> int | None:
         km = re.search(r'([0-9０-９]{1,3})階建', kouzou or "")
         if not km:
             return None
-        import unicodedata
         return int(unicodedata.normalize('NFKC', km.group(1)))
 
     @classmethod
