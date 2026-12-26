@@ -110,10 +110,13 @@ class ViewerPropertyIndex(models.Model):
         return f"ViewerIndex(eval={self.evaluation_id}, {self.prefecture}{self.city}, {self.price_man}万, anom={self.is_anomaly})"
 
 
+VERBOSE_USER_EMAIL = "ユーザーメールアドレス"
+
+
 class ViewerSearchProfile(models.Model):
     """ユーザー別の事前条件3点セット（物件制約・融資/税務前提・合格ライン）永続化モデル。"""
 
-    user_email = models.CharField(max_length=254, db_index=True, verbose_name="ユーザーメールアドレス")
+    user_email = models.CharField(max_length=254, db_index=True, verbose_name=VERBOSE_USER_EMAIL)
     name = models.CharField(max_length=100, verbose_name="プロファイル名")
     is_default = models.BooleanField(default=False, verbose_name="デフォルトプロファイルフラグ")
     constraints_json = models.JSONField(default=dict, blank=True, verbose_name="物件制約条件JSON")
@@ -150,7 +153,7 @@ class ViewerPropertyTriage(models.Model):
         ("failed", "生成失敗"),
     )
 
-    user_email = models.CharField(max_length=254, db_index=True, verbose_name="ユーザーメールアドレス")
+    user_email = models.CharField(max_length=254, db_index=True, verbose_name=VERBOSE_USER_EMAIL)
     evaluation = models.ForeignKey(
         PropertyEvaluation,
         on_delete=models.CASCADE,
@@ -200,7 +203,7 @@ class ViewerPropertyNote(models.Model):
         ("general", "一般メモ"),
     )
 
-    user_email = models.CharField(max_length=254, db_index=True, verbose_name="ユーザーメールアドレス")
+    user_email = models.CharField(max_length=254, db_index=True, verbose_name=VERBOSE_USER_EMAIL)
     evaluation = models.ForeignKey(
         PropertyEvaluation,
         on_delete=models.CASCADE,

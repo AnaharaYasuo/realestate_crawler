@@ -90,7 +90,7 @@ def decode_cursor(cursor: str | None) -> tuple[float | None, int] | None:
         score = None if parsed[0] is None else float(parsed[0])
         eval_id = int(parsed[1])
         return score, eval_id
-    except (ValueError, TypeError, json.JSONDecodeError):
+    except (ValueError, TypeError):
         return None
 
 
@@ -99,22 +99,22 @@ def _matches_hard_constraints(
     constraints: dict[str, Any],
     near_gap_pct: float,
 ) -> bool:
-    prefs = constraints.get("prefectures") or []
-    if prefs and idx.prefecture not in prefs:
-        return False
-    cities = constraints.get("cities") or []
-    if cities and idx.city not in cities:
-        return False
-    ptypes = constraints.get("propertyTypes") or []
-    if ptypes and idx.property_type not in ptypes:
-        return False
-    structures = constraints.get("structures") or []
-    if structures and idx.structure not in structures:
-        return False
-    return _matches_numeric_and_risk_constraints(idx, constraints, near_gap_pct)
+    list_checks = (
+        ("prefectures", idx.prefecture),
+        ("cities", idx.city),
+        ("propertyTypes", idx.property_type),
+        ("structures", idx.structure),
+    )
+    for key, val in list_checks:
+        allowed = constraints.get(key) or []
+        if allowed and val not in allowed:
+            return False
+    return _matches_numeric_constraints(idx, constraints, near_gap_pct) and _matches_risk_constraints(
+        idx, constraints
+    )
 
 
-def _matches_numeric_and_risk_constraints(
+def _matches_numeric_constraints(
     idx: ViewerPropertyIndex,
     constraints: dict[str, Any],
     near_gap_pct: float,
@@ -134,14 +134,27 @@ def _matches_numeric_and_risk_constraints(
         return False
 
     max_age = _to_int(constraints.get("maxAgeYears"))
-    if max_age is not None and (idx.age_years is None or idx.age_years > max_age):
-        return False
+    return not (max_age is not None and (idx.age_years is None or idx.age_years > max_age))
 
-    if constraints.get("excludeUnbuildable") and idx.is_unbuildable:
-        return False
-    if constraints.get("excludeLeasehold") and idx.is_leasehold:
-        return False
-    return not (constraints.get("excludeUrbanizationControl") and idx.is_urbanization_control_area)
+
+def _matches_risk_constraints(
+    idx: ViewerPropertyIndex,
+    constraints: dict[str, Any],
+) -> bool:
+    risk_checks = (
+        ("excludeUnbuildable", idx.is_unbuildable),
+        ("excludeLeasehold", idx.is_leasehold),
+        ("excludeUrbanizationControl", idx.is_urbanization_control_area),
+    )
+    return not any(constraints.get(key) and flag for key, flag in risk_checks)
+
+
+def _metric_required_ratio(actual: float | None, minimum: float | None) -> float | None:
+    if minimum is None or minimum <= 0:
+        return 1.0
+    if actual is None or actual <= 0:
+        return None
+    return actual / minimum
 
 
 def _required_price_ratio_for_criteria(
@@ -159,23 +172,16 @@ def _required_price_ratio_for_criteria(
     if max_price is not None and max_price > 0 and idx.price_man > 0:
         ratios.append(max_price / idx.price_man)
 
-    min_net = _to_float(criteria.get("minNetYieldPct"))
-    if min_net is not None and min_net > 0:
-        if idx.expected_net_yield_pct is None or idx.expected_net_yield_pct <= 0:
+    metric_specs = (
+        (idx.expected_net_yield_pct, _to_float(criteria.get("minNetYieldPct"))),
+        (idx.dscr, _to_float(criteria.get("minDscr"))),
+        (idx.sekisan_ratio_pct, _to_float(criteria.get("minSekisanRatioPct"))),
+    )
+    for actual, minimum in metric_specs:
+        ratio = _metric_required_ratio(actual, minimum)
+        if ratio is None:
             return None
-        ratios.append(idx.expected_net_yield_pct / min_net)
-
-    min_dscr = _to_float(criteria.get("minDscr"))
-    if min_dscr is not None and min_dscr > 0:
-        if idx.dscr is None or idx.dscr <= 0:
-            return None
-        ratios.append(idx.dscr / min_dscr)
-
-    min_sekisan = _to_float(criteria.get("minSekisanRatioPct"))
-    if min_sekisan is not None and min_sekisan > 0:
-        if idx.sekisan_ratio_pct is None or idx.sekisan_ratio_pct <= 0:
-            return None
-        ratios.append(idx.sekisan_ratio_pct / min_sekisan)
+        ratios.append(ratio)
 
     cf_ratio = _required_ratio_for_cf(idx, _to_float(criteria.get("minAnnualCfMan")))
     if cf_ratio is None:

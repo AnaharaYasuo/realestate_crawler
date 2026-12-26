@@ -52,7 +52,7 @@ _STRUCTURE_MAP: dict[str, str] = {
 }
 
 _MAJOR_RETAINING_WALL_RISKS = frozenset({"high", "warning", "severe", "critical"})
-_UNIT_RE = re.compile(r"(\d+)\s*(?:戸|室)")
+_UNIT_RE = re.compile(r"(\d{1,5})[ \t\u3000]{0,3}[戸室]")
 
 
 def _to_float(value: Any) -> float | None:

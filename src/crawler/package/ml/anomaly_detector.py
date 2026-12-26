@@ -51,6 +51,39 @@ def _is_investment_ptype(ptype: str) -> bool:
     return any(k in low for k in ("invest", "apartment", "building"))
 
 
+def _check_valuation_outliers(price_man: float, eval_rec: Any) -> str | None:
+    pred_man = _to_float(
+        _get(eval_rec, "second_stage_predicted_price", None)
+        or _get(eval_rec, "first_stage_predicted_price", None)
+    )
+    if pred_man is not None and pred_man > 0.0:
+        pred_ratio = pred_man / price_man
+        if pred_ratio > MAX_PREDICTION_RATIO or pred_ratio < MIN_PREDICTION_RATIO:
+            return "prediction_divergence_outlier"
+
+    dcf_man = _to_float(_get(eval_rec, "dcf_theoretical_price", None))
+    if dcf_man is not None and dcf_man > 0.0 and (dcf_man / price_man) > MAX_DCF_RATIO:
+        return "dcf_divergence_outlier"
+
+    sekisan_ratio = _to_float(_get(eval_rec, "sekisan_ratio", None))
+    if sekisan_ratio is not None and sekisan_ratio > MAX_SEKISAN_RATIO_PCT:
+        return "sekisan_ratio_outlier"
+    return None
+
+
+def _check_yield_outlier(prop: Any, eval_rec: Any) -> str | None:
+    ptype = str(_get(eval_rec, "property_type", "") or _get(prop, "propertyType", "") or "")
+    gross_yield = _to_float(_get(prop, "grossYield", None))
+    if (
+        _is_investment_ptype(ptype)
+        and gross_yield is not None
+        and gross_yield > 0.0
+        and (gross_yield < MIN_INVEST_YIELD_PCT or gross_yield > MAX_INVEST_YIELD_PCT)
+    ):
+        return "gross_yield_outlier"
+    return None
+
+
 def evaluate_property_anomaly(prop: Any, eval_rec: Any) -> tuple[bool, str | None]:
     """
     物件および評価レコードが異常値（隔離対象）かを判定し、(is_anomaly, anomaly_reason) を返す。
@@ -65,31 +98,5 @@ def evaluate_property_anomaly(prop: Any, eval_rec: Any) -> tuple[bool, str | Non
     if price_man is None or price_man <= MIN_VALID_PRICE_MAN or price_man >= MAX_VALID_PRICE_MAN:
         return True, "price_outlier"
 
-    pred_man = _to_float(
-        _get(eval_rec, "second_stage_predicted_price", None)
-        or _get(eval_rec, "first_stage_predicted_price", None)
-    )
-    if pred_man is not None and pred_man > 0.0:
-        pred_ratio = pred_man / price_man
-        if pred_ratio > MAX_PREDICTION_RATIO or pred_ratio < MIN_PREDICTION_RATIO:
-            return True, "prediction_divergence_outlier"
-
-    dcf_man = _to_float(_get(eval_rec, "dcf_theoretical_price", None))
-    if dcf_man is not None and dcf_man > 0.0 and (dcf_man / price_man) > MAX_DCF_RATIO:
-        return True, "dcf_divergence_outlier"
-
-    sekisan_ratio = _to_float(_get(eval_rec, "sekisan_ratio", None))
-    if sekisan_ratio is not None and sekisan_ratio > MAX_SEKISAN_RATIO_PCT:
-        return True, "sekisan_ratio_outlier"
-
-    ptype = str(_get(eval_rec, "property_type", "") or _get(prop, "propertyType", "") or "")
-    gross_yield = _to_float(_get(prop, "grossYield", None))
-    if (
-        _is_investment_ptype(ptype)
-        and gross_yield is not None
-        and gross_yield > 0.0
-        and (gross_yield < MIN_INVEST_YIELD_PCT or gross_yield > MAX_INVEST_YIELD_PCT)
-    ):
-        return True, "gross_yield_outlier"
-
-    return False, None
+    reason = _check_valuation_outliers(price_man, eval_rec) or _check_yield_outlier(prop, eval_rec)
+    return (True, reason) if reason else (False, None)

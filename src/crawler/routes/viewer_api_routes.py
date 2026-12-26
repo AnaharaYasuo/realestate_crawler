@@ -197,29 +197,38 @@ def _is_email_allowed(email: str, allowed_emails: set[str]) -> bool:
     )
 
 
+def _authorize_token_identity(
+    verified_email: str | None,
+    err: tuple[Any, int] | None,
+    allowed_emails: set[str],
+    forbidden_message: str,
+) -> tuple[str | None, tuple[Any, int] | None]:
+    if err is not None:
+        return None, err
+    if allowed_emails and not _is_email_allowed(verified_email or "", allowed_emails):
+        return None, _error_response(forbidden_message, 403)
+    return verified_email, None
+
+
 def _resolve_viewer_identity(
     allowed_emails: set[str],
 ) -> tuple[str | None, tuple[Any, int] | None]:
     iap_jwt = request.headers.get("X-Goog-IAP-JWT-Assertion", "").strip()
     if iap_jwt:
-        verified_email, err = _verify_iap_jwt(iap_jwt)
-        if err is not None:
-            return None, err
-        if allowed_emails and not _is_email_allowed(verified_email or "", allowed_emails):
-            return None, _error_response("Forbidden: IAP account is not authorized", 403)
-        return verified_email, None
+        email, err = _verify_iap_jwt(iap_jwt)
+        return _authorize_token_identity(
+            email, err, allowed_emails, "Forbidden: IAP account is not authorized"
+        )
 
     if os.getenv("REQUIRE_IAP_AUTH", "").lower() in ("true", "1"):
         return None, _error_response("Unauthorized: Missing X-Goog-IAP-JWT-Assertion header", 401)
 
     bearer_token = _extract_bearer_token()
     if bearer_token is not None:
-        verified_email, err = _verify_google_id_token(bearer_token)
-        if err is not None:
-            return None, err
-        if allowed_emails and not _is_email_allowed(verified_email or "", allowed_emails):
-            return None, _error_response("Forbidden: Google account is not authorized", 403)
-        return verified_email, None
+        email, err = _verify_google_id_token(bearer_token)
+        return _authorize_token_identity(
+            email, err, allowed_emails, "Forbidden: Google account is not authorized"
+        )
 
     if os.getenv("REQUIRE_GOOGLE_ID_TOKEN", "").lower() in ("true", "1"):
         return None, _error_response("Unauthorized: Missing Authorization Bearer Google ID token", 401)
