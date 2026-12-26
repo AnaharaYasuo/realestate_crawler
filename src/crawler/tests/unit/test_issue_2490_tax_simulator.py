@@ -13,6 +13,15 @@ import pytest
 from flask import Flask
 
 
+@pytest.fixture(autouse=True)
+def _clear_sekisan_land_price_cache():
+    from package.ml.investment_evaluator import get_average_land_price
+
+    get_average_land_price.cache_clear()
+    yield
+    get_average_land_price.cache_clear()
+
+
 def _make_apartment_prop(
     *,
     price_yen: int = 70_000_000,
