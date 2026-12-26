@@ -12,13 +12,14 @@ from typing import Any
 
 from django.db import close_old_connections
 from django.db.models import F
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, g, jsonify, request
 from package.ml.features.parsers import _fallback_address
 from package.models.evaluation import (
     MunicipalPotential,
     PropertyEvaluation,
     StationPotential,
 )
+from package.models.viewer import ViewerPropertyIndex
 from package.site_registry import SiteRegistry
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,9 @@ MIN_VIEWER_LIMIT = 1
 SEARCH_SCAN_LIMIT = 1000
 MAX_ROUTE_SLOTS = 5
 INTERNAL_SERVER_ERROR_MSG = "An internal server error occurred."
+JSON_PAYLOAD_REQUIRED_MSG = "JSON payload is required."
+IAP_CERTS_URL = "https://www.gstatic.com/iap/verify/public_key-jwk"
+DEFAULT_LOCAL_USER_EMAIL = "anonymous@local"
 
 _TYPE_GROUPS: tuple[tuple[str, ...], ...] = (
     ("mansion",),
@@ -147,6 +151,38 @@ def _verify_google_id_token(token: str) -> tuple[str | None, tuple[Any, int] | N
     return email, None
 
 
+def _verify_iap_jwt(token: str) -> tuple[str | None, tuple[Any, int] | None]:
+    """Verify Cloud Run IAP signed JWT (`X-Goog-IAP-JWT-Assertion`) against IAP_AUDIENCE."""
+    audience = os.getenv("IAP_AUDIENCE", "").strip()
+    if not audience:
+        logger.error("IAP_AUDIENCE is not configured; cannot verify IAP JWT")
+        return None, _error_response("Server configuration error: IAP_AUDIENCE is not configured", 500)
+
+    try:
+        from google.auth import exceptions as google_exceptions
+        from google.auth.transport import requests as google_requests
+        from google.oauth2 import id_token as google_id_token
+    except ImportError:
+        logger.error("google-auth is not installed; cannot verify IAP JWT")
+        return None, _error_response("Server configuration error: google-auth is unavailable", 500)
+
+    try:
+        claims = google_id_token.verify_token(
+            token,
+            google_requests.Request(),
+            audience=audience,
+            certs_url=IAP_CERTS_URL,
+        )
+    except (ValueError, google_exceptions.GoogleAuthError) as exc:
+        logger.warning("IAP JWT verification failed: %s", exc)
+        return None, _error_response("Unauthorized: Invalid IAP JWT assertion", 401)
+
+    email = str(claims.get("email", "")).strip().lower()
+    if not email:
+        return None, _error_response("Unauthorized: IAP JWT missing email claim", 401)
+    return email, None
+
+
 def _extract_bearer_token() -> str | None:
     auth_header = request.headers.get("Authorization", "").strip()
     if auth_header.lower().startswith("bearer "):
@@ -161,6 +197,40 @@ def _is_email_allowed(email: str, allowed_emails: set[str]) -> bool:
     )
 
 
+def _resolve_viewer_identity(
+    allowed_emails: set[str],
+) -> tuple[str | None, tuple[Any, int] | None]:
+    iap_jwt = request.headers.get("X-Goog-IAP-JWT-Assertion", "").strip()
+    if iap_jwt:
+        verified_email, err = _verify_iap_jwt(iap_jwt)
+        if err is not None:
+            return None, err
+        if allowed_emails and not _is_email_allowed(verified_email or "", allowed_emails):
+            return None, _error_response("Forbidden: IAP account is not authorized", 403)
+        return verified_email, None
+
+    if os.getenv("REQUIRE_IAP_AUTH", "").lower() in ("true", "1"):
+        return None, _error_response("Unauthorized: Missing X-Goog-IAP-JWT-Assertion header", 401)
+
+    bearer_token = _extract_bearer_token()
+    if bearer_token is not None:
+        verified_email, err = _verify_google_id_token(bearer_token)
+        if err is not None:
+            return None, err
+        if allowed_emails and not _is_email_allowed(verified_email or "", allowed_emails):
+            return None, _error_response("Forbidden: Google account is not authorized", 403)
+        return verified_email, None
+
+    if os.getenv("REQUIRE_GOOGLE_ID_TOKEN", "").lower() in ("true", "1"):
+        return None, _error_response("Unauthorized: Missing Authorization Bearer Google ID token", 401)
+
+    user_email = request.headers.get("X-Viewer-User-Email", "").strip().lower()
+    if allowed_emails and not _is_email_allowed(user_email, allowed_emails):
+        return None, _error_response("Forbidden: X-Viewer-User-Email is not authorized", 403)
+
+    return user_email or DEFAULT_LOCAL_USER_EMAIL, None
+
+
 def _check_viewer_auth() -> tuple[Any, int] | None:
     is_cloud = os.getenv("IS_CLOUD", "").lower() in ("true", "1")
     required_key = os.getenv("ESTIMATION_API_KEY", "")
@@ -173,25 +243,16 @@ def _check_viewer_auth() -> tuple[Any, int] | None:
     if required_key and not hmac.compare_digest(provided_key, required_key):
         return _error_response("Unauthorized: Invalid or missing X-API-KEY header", 401)
 
-    allowed_emails = _parse_allowed_emails()
-    bearer_token = _extract_bearer_token()
-    if bearer_token is not None:
-        verified_email, err = _verify_google_id_token(bearer_token)
-        if err is not None:
-            return err
-        if allowed_emails and not _is_email_allowed(verified_email or "", allowed_emails):
-            return _error_response("Forbidden: Google account is not authorized", 403)
-        return None
+    resolved_email, err = _resolve_viewer_identity(_parse_allowed_emails())
+    if err is not None:
+        return err
 
-    if os.getenv("REQUIRE_GOOGLE_ID_TOKEN", "").lower() in ("true", "1"):
-        return _error_response("Unauthorized: Missing Authorization Bearer Google ID token", 401)
-
-    if allowed_emails:
-        user_email = request.headers.get("X-Viewer-User-Email", "").strip().lower()
-        if not _is_email_allowed(user_email, allowed_emails):
-            return _error_response("Forbidden: X-Viewer-User-Email is not authorized", 403)
-
+    g.viewer_user_email = resolved_email or DEFAULT_LOCAL_USER_EMAIL
     return None
+
+
+def _current_viewer_email() -> str:
+    return str(getattr(g, "viewer_user_email", "") or DEFAULT_LOCAL_USER_EMAIL).strip().lower()
 
 
 @viewer_api_bp.before_request
@@ -581,13 +642,37 @@ def _fetch_viewer_properties(
 
 @viewer_api_bp.route("/api/viewer/properties", methods=["GET", "OPTIONS"])
 def get_viewer_properties():
-    """Return evaluated properties for the Next.js viewer with batch-joined metadata."""
+    """Return evaluated properties for the Next.js viewer (fast ViewerPropertyIndex or legacy fallback)."""
     close_old_connections()
     try:
         company = (request.args.get("company") or "").strip().lower()
         property_type = (request.args.get("property_type") or "").strip().lower()
         query_text = (request.args.get("q") or "").strip()
         limit = _parse_limit(request.args.get("limit"))
+
+        if ViewerPropertyIndex.objects.exists():
+            from package.ml.viewer_service import query_viewer_properties_indexed
+
+            cursor = (request.args.get("cursor") or "").strip() or None
+            include_anomalies = (request.args.get("include_anomalies") or "").strip().lower() in (
+                "true",
+                "1",
+            )
+            tab = (request.args.get("tab") or "all").strip().lower()
+            profile_id = _to_int(request.args.get("profile_id"))
+
+            result = query_viewer_properties_indexed(
+                user_email=_current_viewer_email(),
+                company=company,
+                property_type=property_type,
+                query_text=query_text,
+                limit=limit,
+                cursor=cursor,
+                include_anomalies=include_anomalies,
+                tab=tab,
+                profile_id=profile_id,
+            )
+            return jsonify(result), 200
 
         items = _fetch_viewer_properties(
             company=company,
@@ -599,6 +684,103 @@ def get_viewer_properties():
         return jsonify({"items": items, "syncedAt": synced_at}), 200
     except Exception:
         logger.exception("Failed to fetch viewer properties")
+        return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+    finally:
+        close_old_connections()
+
+
+@viewer_api_bp.route("/api/viewer/properties/count", methods=["POST", "OPTIONS"])
+def post_viewer_properties_count():
+    """Simulate hit counts (exact pass / near pass / quarantined anomaly) for a search profile (Issue #2504)."""
+    close_old_connections()
+    try:
+        from package.ml.viewer_service import count_properties_for_profile
+
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return _error_response(JSON_PAYLOAD_REQUIRED_MSG, 400)
+        counts = count_properties_for_profile(payload)
+        return jsonify(counts), 200
+    except Exception:
+        logger.exception("Failed to simulate viewer property counts")
+        return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+    finally:
+        close_old_connections()
+
+
+@viewer_api_bp.route("/api/viewer/profiles", methods=["GET", "POST", "OPTIONS"])
+def handle_viewer_profiles():
+    """List or create investor search profiles scoped to the authenticated user (Issue #2504)."""
+    close_old_connections()
+    try:
+        from package.ml.viewer_service import create_user_profile, list_user_profiles
+
+        user_email = _current_viewer_email()
+        if request.method == "GET":
+            return jsonify({"profiles": list_user_profiles(user_email)}), 200
+
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return _error_response(JSON_PAYLOAD_REQUIRED_MSG, 400)
+        created = create_user_profile(user_email, payload)
+        return jsonify(created), 201
+    except ValueError as exc:
+        return _error_response(str(exc), 400)
+    except Exception:
+        logger.exception("Failed to handle viewer profiles")
+        return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+    finally:
+        close_old_connections()
+
+
+@viewer_api_bp.route("/api/viewer/profiles/<int:profile_id>", methods=["PUT", "DELETE", "OPTIONS"])
+def handle_viewer_profile_detail(profile_id: int):
+    """Update or delete an investor search profile owned by the authenticated user (Issue #2504)."""
+    close_old_connections()
+    try:
+        from package.ml.viewer_service import delete_user_profile, update_user_profile
+
+        user_email = _current_viewer_email()
+        if request.method == "DELETE":
+            deleted = delete_user_profile(user_email, profile_id)
+            if not deleted:
+                return _error_response("Profile not found.", 404)
+            return jsonify({"success": True, "id": profile_id}), 200
+
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return _error_response(JSON_PAYLOAD_REQUIRED_MSG, 400)
+        updated = update_user_profile(user_email, profile_id, payload)
+        if updated is None:
+            return _error_response("Profile not found.", 404)
+        return jsonify(updated), 200
+    except ValueError as exc:
+        return _error_response(str(exc), 400)
+    except Exception:
+        logger.exception("Failed to update/delete viewer profile")
+        return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+    finally:
+        close_old_connections()
+
+
+@viewer_api_bp.route("/api/viewer/triage/<int:evaluation_id>", methods=["PUT", "OPTIONS"])
+def put_viewer_triage(evaluation_id: int):
+    """Upsert user triage decision (shortlisted / watching / passed / unreviewed) for a property (Issue #2504)."""
+    close_old_connections()
+    try:
+        from package.ml.viewer_service import upsert_user_triage
+
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return _error_response(JSON_PAYLOAD_REQUIRED_MSG, 400)
+        result = upsert_user_triage(_current_viewer_email(), evaluation_id, payload)
+        if result is None:
+            return _error_response("Property evaluation not found.", 404)
+        return jsonify(result), 200
+    except ValueError as exc:
+        return _error_response(str(exc), 400)
+    except Exception:
+        logger.exception("Failed to upsert viewer triage")
         return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
     finally:
         close_old_connections()
@@ -646,7 +828,7 @@ def post_viewer_tax_simulate():
 
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
-            return _error_response("JSON payload is required.", 400)
+            return _error_response(JSON_PAYLOAD_REQUIRED_MSG, 400)
 
         prop_data = payload.get("property")
         if not isinstance(prop_data, dict):
@@ -679,4 +861,5 @@ def post_viewer_tax_simulate():
     except Exception:
         logger.exception("Failed to run tax simulation")
         return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+
 

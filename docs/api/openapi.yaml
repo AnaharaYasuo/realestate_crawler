@@ -2,7 +2,7 @@ openapi: 3.0.0
 info:
   title: Realestate Price Estimation API
   description: 不動産の価格推定（ML/DCF）・評価済み物件取得（Viewer）・税引後CF/減価償却/名義配分シミュレーションを提供する統合API。
-  version: 1.1.0
+  version: 1.2.0
 servers:
 - url: /
   description: Current Host
@@ -224,10 +224,12 @@ paths:
     get:
       tags:
       - Viewer & Tax Simulation
-      summary: 評価済み物件一覧を取得（Viewer API）
-      description: 'Cloud SQL の評価済み物件一覧を自治体・駅ポテンシャル付きで返却します。※金額単位注意: price/annualRent/kanrihi/syuzenTsumitate/estimatedAnnualRent
-        は円単位、evaluation 内の理論価格・積算・NOI・ADS・CF は万円単位です。'
+      summary: 評価済み物件一覧を取得（高速インデックス＋カーソルページネーション＋仕分け統合）
+      description: 'ViewerPropertyIndex（未バックフィル時は PropertyEvaluation へフォールバック）から評価済み物件一覧を取得します。デフォルトで外れ値（isAnomaly=true）を自動隔離し、tab・profile_id・cursor
+        による高速フィルタリングを行います。※金額単位: price/annualRent は円、priceMan/annualRentMan および evaluation 内の理論価格・積算・CF は万円です。'
       security: &id001
+      - ApiKeyAuth: []
+        IapJwtAuth: []
       - ApiKeyAuth: []
         BearerAuth: []
       - ApiKeyAuth: []
@@ -251,6 +253,7 @@ paths:
           - kodate
           - tochi
           - apartment
+          - invest_apartment
           - invest_kodate
           - investment
           default: all
@@ -268,8 +271,42 @@ paths:
           type: integer
           minimum: 1
           maximum: 200
-          default: 200
+          default: 50
         description: 取得件数上限（1〜200）
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+        description: 次ページ取得用 Base64 カーソル（レスポンスの nextCursor を指定）
+      - name: tab
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - all
+          - unreviewed
+          - shortlisted
+          - watching
+          - passed
+          - price_dropped
+          - near_pass
+          default: all
+        description: 仕分け・フィードタブ絞り込み
+      - name: profile_id
+        in: query
+        required: false
+        schema:
+          type: integer
+        description: 合格/指値準合格判定に適用するユーザー保存済み事前条件プロファイルID
+      - name: include_anomalies
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+        description: true の場合、外れ値隔離済み（isAnomaly=true）の物件も結果に含める
       responses:
         '200':
           description: 物件一覧取得成功
@@ -283,6 +320,187 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
         '500':
           $ref: '#/components/responses/ErrorResponse'
+  /api/viewer/properties/count:
+    post:
+      tags:
+      - Viewer & Tax Simulation
+      summary: 事前条件プロファイルに対する市場ヒット件数をシミュレーション
+      description: '事前条件3点セット（constraints / financing / criteria）に対して、即時合格件数（exactPassCount）・指値準合格件数（nearPassCount）・隔離異常件数（quarantinedAnomalyCount）を高速返却します
+        (Issue #2504)。'
+      security: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ViewerSearchProfileInput'
+      responses:
+        '200':
+          description: 件数シミュレーション成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViewerPropertyCountResponse'
+        '400': &id002
+          $ref: '#/components/responses/ErrorResponse'
+        '401': &id003
+          $ref: '#/components/responses/ErrorResponse'
+        '403': &id004
+          $ref: '#/components/responses/ErrorResponse'
+        '500': &id005
+          $ref: '#/components/responses/ErrorResponse'
+  /api/viewer/profiles:
+    get:
+      tags:
+      - Viewer & Tax Simulation
+      summary: ログインユーザーの事前条件プロファイル一覧を取得
+      description: 'IAP JWT / Bearer / X-Viewer-User-Email で識別されたユーザー自身の事前条件プロファイル一覧を返却します (Issue #2504)。'
+      security: *id001
+      responses:
+        '200':
+          description: プロファイル一覧取得成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - profiles
+                properties:
+                  profiles:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ViewerSearchProfile'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/ErrorResponse'
+    post:
+      tags:
+      - Viewer & Tax Simulation
+      summary: 事前条件プロファイルを新規作成
+      description: 'ログインユーザー用の新しい事前条件3点セットプロファイルを作成します (Issue #2504)。'
+      security: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ViewerSearchProfileInput'
+      responses:
+        '201':
+          description: プロファイル作成成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViewerSearchProfile'
+        '400': *id002
+        '401': *id003
+        '403': *id004
+        '500': *id005
+  /api/viewer/profiles/{profile_id}:
+    put:
+      tags:
+      - Viewer & Tax Simulation
+      summary: 事前条件プロファイルを更新
+      description: '自身が所有する事前条件プロファイルを更新します。他ユーザー所有IDの場合は 404 を返却します (Issue #2504)。'
+      security: *id001
+      parameters:
+      - name: profile_id
+        in: path
+        required: true
+        schema:
+          type: integer
+        description: 対象プロファイルID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ViewerSearchProfileInput'
+      responses:
+        '200':
+          description: プロファイル更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViewerSearchProfile'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '400': *id002
+        '401': *id003
+        '403': *id004
+        '500': *id005
+    delete:
+      tags:
+      - Viewer & Tax Simulation
+      summary: 事前条件プロファイルを削除
+      description: '自身が所有する事前条件プロファイルを削除します (Issue #2504)。'
+      security: *id001
+      parameters:
+      - name: profile_id
+        in: path
+        required: true
+        schema:
+          type: integer
+        description: 削除対象プロファイルID
+      responses:
+        '200':
+          description: プロファイル削除成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  id:
+                    type: integer
+                    example: 1
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/ErrorResponse'
+  /api/viewer/triage/{evaluation_id}:
+    put:
+      tags:
+      - Viewer & Tax Simulation
+      summary: 物件の仕分け状態（検討中・値下げ待ち・見送り）を登録/更新
+      description: '対象評価レコードに対するユーザー別仕分け状態（shortlisted/watching/passed/unreviewed）、目標指値、見送り理由・再浮上価格を永続化します。shortlisted 登録時に
+        triggerAiBrief=true の場合は AI 審査ブリーフ生成ステータスを queued へ遷移させます (Issue #2504)。'
+      security: *id001
+      parameters:
+      - name: evaluation_id
+        in: path
+        required: true
+        schema:
+          type: integer
+        description: 対象 PropertyEvaluation ID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ViewerTriageRequest'
+      responses:
+        '200':
+          description: 仕分け状態更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViewerTriageResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '400': *id002
+        '401': *id003
+        '403': *id004
+        '500': *id005
   /api/viewer/tax-profile/schema:
     get:
       tags:
@@ -324,14 +542,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TaxSimulateResponse'
-        '400':
-          $ref: '#/components/responses/ErrorResponse'
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '403':
-          $ref: '#/components/responses/ErrorResponse'
-        '500':
-          $ref: '#/components/responses/ErrorResponse'
+        '400': *id002
+        '401': *id003
+        '403': *id004
+        '500': *id005
 components:
   schemas:
     ViewerPropertyItem:
@@ -349,7 +563,7 @@ components:
           example: kenbiya
         propertyType:
           type: string
-          example: investmentapartment
+          example: invest_apartment
         propertyName:
           type: string
           example: 練馬区一棟アパート
@@ -361,6 +575,11 @@ components:
           nullable: true
           description: 売出価格（円）
           example: 70000000
+        priceMan:
+          type: integer
+          nullable: true
+          description: 売出価格（万円）
+          example: 7000
         priceStr:
           type: string
           example: 7,000万円
@@ -373,6 +592,24 @@ components:
         city:
           type: string
           example: 練馬区
+        stationName:
+          type: string
+          example: 光が丘
+        walkMin:
+          type: integer
+          nullable: true
+          example: 7
+        structure:
+          type: string
+          example: RC
+        ageYears:
+          type: integer
+          nullable: true
+          example: 18
+        units:
+          type: integer
+          nullable: true
+          example: 8
         routes:
           type: array
           items:
@@ -425,13 +662,58 @@ components:
           type: number
           nullable: true
           description: 掲載表面利回り（%）
+        grossYieldPct:
+          type: number
+          nullable: true
+          description: 掲載表面利回り（%）
         annualRent:
           type: integer
           nullable: true
           description: 掲載年間賃料（円/年）
+        annualRentMan:
+          type: number
+          nullable: true
+          description: 掲載年間賃料（万円/年）
         currentStatus:
           type: string
           nullable: true
+        daysOnMarket:
+          type: integer
+          nullable: true
+        priceDropCount:
+          type: integer
+          example: 1
+        latestPriceDropMan:
+          type: integer
+          nullable: true
+          example: -500
+        isPublished:
+          type: boolean
+          example: true
+        delistedAt:
+          type: string
+          format: date-time
+          nullable: true
+        isAnomaly:
+          type: boolean
+          example: false
+        anomalyReason:
+          type: string
+          nullable: true
+        qualificationTier:
+          type: string
+          enum:
+          - exact_pass
+          - near_pass
+          - below_threshold
+        targetBidPriceMan:
+          type: integer
+          nullable: true
+          example: 6500
+        targetBidDiscountPct:
+          type: number
+          nullable: true
+          example: 8.5
         inputDate:
           type: string
           nullable: true
@@ -441,6 +723,19 @@ components:
         evaluation:
           type: object
           description: ML/DCF/積算評価（価格・CF系は万円、estimatedAnnualRentは円）
+        riskFlags:
+          type: object
+          description: 再建築不可・借地・調整区域・擁壁等の構造化リスクフラグ
+        triage:
+          type: object
+          description: ユーザー別仕分け状態
+        briefStatus:
+          type: string
+          enum:
+          - not_started
+          - queued
+          - ready
+          - failed
         municipalPotential:
           type: object
           nullable: true
@@ -457,9 +752,150 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ViewerPropertyItem'
+        nextCursor:
+          type: string
+          nullable: true
+        summary:
+          type: object
+          properties:
+            unreviewedCount:
+              type: integer
+            priceDroppedCount:
+              type: integer
+            nearPassCount:
+              type: integer
+            quarantinedAnomalyCount:
+              type: integer
         syncedAt:
           type: string
           format: date-time
+    ViewerSearchProfileInput:
+      type: object
+      properties:
+        name:
+          type: string
+          example: 5棟10室アパート
+        isDefault:
+          type: boolean
+          example: true
+        constraints:
+          type: object
+          description: 物件制約条件（prefectures, cities, propertyTypes, maxPriceMan, minUnits, maxWalkMin, maxAgeYears, excludeUnbuildable等）
+        financing:
+          type: object
+          description: 融資・税務前提（downPaymentRatio, interestRate, loanYears等）
+        criteria:
+          type: object
+          description: 合格ライン（minNetYieldPct, minAnnualCfMan, minDscr, minSekisanRatioPct, nearPassBidGapPct等）
+    ViewerSearchProfile:
+      allOf:
+      - $ref: '#/components/schemas/ViewerSearchProfileInput'
+      - type: object
+        required:
+        - id
+        - name
+        properties:
+          id:
+            type: integer
+            example: 1
+          createdAt:
+            type: string
+            format: date-time
+            nullable: true
+          updatedAt:
+            type: string
+            format: date-time
+            nullable: true
+    ViewerPropertyCountResponse:
+      type: object
+      required:
+      - exactPassCount
+      - nearPassCount
+      - quarantinedAnomalyCount
+      - totalActiveMarketCount
+      properties:
+        exactPassCount:
+          type: integer
+          example: 12
+        nearPassCount:
+          type: integer
+          example: 28
+        quarantinedAnomalyCount:
+          type: integer
+          example: 14
+        totalActiveMarketCount:
+          type: integer
+          example: 4120
+    ViewerTriageRequest:
+      type: object
+      required:
+      - status
+      properties:
+        status:
+          type: string
+          enum:
+          - unreviewed
+          - shortlisted
+          - watching
+          - passed
+          example: shortlisted
+        passReason:
+          type: string
+          nullable: true
+          example: overpriced
+        passReasonMemo:
+          type: string
+          nullable: true
+        targetBidPriceMan:
+          type: integer
+          nullable: true
+          example: 6400
+        reappearPriceMan:
+          type: integer
+          nullable: true
+          example: 6000
+        triggerAiBrief:
+          type: boolean
+          default: true
+    ViewerTriageResponse:
+      type: object
+      required:
+      - evaluationId
+      - status
+      - briefStatus
+      properties:
+        evaluationId:
+          type: integer
+          example: 12345
+        status:
+          type: string
+          enum:
+          - unreviewed
+          - shortlisted
+          - watching
+          - passed
+        passReason:
+          type: string
+          nullable: true
+        passReasonMemo:
+          type: string
+        targetBidPriceMan:
+          type: integer
+          nullable: true
+        reappearPriceMan:
+          type: integer
+          nullable: true
+        briefStatus:
+          type: string
+          enum:
+          - not_started
+          - queued
+          - ready
+          - failed
+        updatedAt:
+          type: string
+          format: date-time
+          nullable: true
     TaxProfileSchemaResponse:
       type: object
       required:
@@ -942,6 +1378,11 @@ components:
       in: header
       name: X-API-KEY
       description: API Key authentication header
+    IapJwtAuth:
+      type: apiKey
+      in: header
+      name: X-Goog-IAP-JWT-Assertion
+      description: Cloud Run Identity-Aware Proxy (IAP) signed JWT assertion verified against IAP_AUDIENCE
     BearerAuth:
       type: http
       scheme: bearer

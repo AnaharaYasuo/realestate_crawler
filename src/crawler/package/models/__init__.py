@@ -30,3 +30,4 @@ from .building_master import *
 from .mid_brokers import *
 from .reguide import *
 from .external_data_sync_audit import *
+from .viewer import *

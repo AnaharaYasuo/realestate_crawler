@@ -29,56 +29,100 @@ TYPE_NUMBER = "number"
 TYPE_BOOLEAN = "boolean"
 TYPE_ARRAY = "array"
 TAG_VIEWER = "Viewer & Tax Simulation"
+REF_VIEWER_PROFILE = "#/components/schemas/ViewerSearchProfile"
+REF_VIEWER_PROFILE_INPUT = "#/components/schemas/ViewerSearchProfileInput"
+IN_QUERY = "query"
+IN_PATH = "path"
+FORMAT_DATE_TIME = "date-time"
 
 
 def _get_viewer_api_paths():
     viewer_security = [
+        {"ApiKeyAuth": [], "IapJwtAuth": []},
         {"ApiKeyAuth": [], "BearerAuth": []},
         {"ApiKeyAuth": [], "ViewerUserEmail": []},
     ]
+    error_responses = {
+        "400": {"$ref": REF_ERROR_RESPONSE},
+        "401": {"$ref": REF_ERROR_RESPONSE},
+        "403": {"$ref": REF_ERROR_RESPONSE},
+        "500": {"$ref": REF_ERROR_RESPONSE},
+    }
     return {
         "/api/viewer/properties": {
             "get": {
                 "tags": [TAG_VIEWER],
-                "summary": "評価済み物件一覧を取得（Viewer API）",
+                "summary": "評価済み物件一覧を取得（高速インデックス＋カーソルページネーション＋仕分け統合）",
                 "description": (
-                    "Cloud SQL の評価済み物件一覧を自治体・駅ポテンシャル付きで返却します。"
-                    "※金額単位注意: price/annualRent/kanrihi/syuzenTsumitate/estimatedAnnualRent は円単位、"
-                    "evaluation 内の理論価格・積算・NOI・ADS・CF は万円単位です。"
+                    "ViewerPropertyIndex（未バックフィル時は PropertyEvaluation へフォールバック）から評価済み物件一覧を取得します。"
+                    "デフォルトで外れ値（isAnomaly=true）を自動隔離し、tab・profile_id・cursor による高速フィルタリングを行います。"
+                    "※金額単位: price/annualRent は円、priceMan/annualRentMan および evaluation 内の理論価格・積算・CF は万円です。"
                 ),
                 "security": viewer_security,
                 "parameters": [
                     {
                         "name": "company",
-                        "in": "query",
+                        "in": IN_QUERY,
                         "required": False,
                         "schema": {"type": TYPE_STRING, "default": "all"},
                         "description": "不動産会社コード（例: kenbiya, sumifu, mitsui, all）",
                     },
                     {
                         "name": "property_type",
-                        "in": "query",
+                        "in": IN_QUERY,
                         "required": False,
                         "schema": {
                             "type": TYPE_STRING,
-                            "enum": ["all", "mansion", "kodate", "tochi", "apartment", "invest_kodate", "investment"],
+                            "enum": ["all", "mansion", "kodate", "tochi", "apartment", "invest_apartment", "invest_kodate", "investment"],
                             "default": "all",
                         },
                         "description": "物件種別フィルタ",
                     },
                     {
                         "name": "q",
-                        "in": "query",
+                        "in": IN_QUERY,
                         "required": False,
                         "schema": {"type": TYPE_STRING},
                         "description": "物件名・住所・駅名・会社コードに対する部分一致検索クエリ",
                     },
                     {
                         "name": "limit",
-                        "in": "query",
+                        "in": IN_QUERY,
                         "required": False,
-                        "schema": {"type": TYPE_INTEGER, "minimum": 1, "maximum": 200, "default": 200},
+                        "schema": {"type": TYPE_INTEGER, "minimum": 1, "maximum": 200, "default": 50},
                         "description": "取得件数上限（1〜200）",
+                    },
+                    {
+                        "name": "cursor",
+                        "in": IN_QUERY,
+                        "required": False,
+                        "schema": {"type": TYPE_STRING},
+                        "description": "次ページ取得用 Base64 カーソル（レスポンスの nextCursor を指定）",
+                    },
+                    {
+                        "name": "tab",
+                        "in": IN_QUERY,
+                        "required": False,
+                        "schema": {
+                            "type": TYPE_STRING,
+                            "enum": ["all", "unreviewed", "shortlisted", "watching", "passed", "price_dropped", "near_pass"],
+                            "default": "all",
+                        },
+                        "description": "仕分け・フィードタブ絞り込み",
+                    },
+                    {
+                        "name": "profile_id",
+                        "in": IN_QUERY,
+                        "required": False,
+                        "schema": {"type": TYPE_INTEGER},
+                        "description": "合格/指値準合格判定に適用するユーザー保存済み事前条件プロファイルID",
+                    },
+                    {
+                        "name": "include_anomalies",
+                        "in": IN_QUERY,
+                        "required": False,
+                        "schema": {"type": TYPE_BOOLEAN, "default": False},
+                        "description": "true の場合、外れ値隔離済み（isAnomaly=true）の物件も結果に含める",
                     },
                 ],
                 "responses": {
@@ -93,6 +137,203 @@ def _get_viewer_api_paths():
                     "401": {"$ref": REF_ERROR_RESPONSE},
                     "403": {"$ref": REF_ERROR_RESPONSE},
                     "500": {"$ref": REF_ERROR_RESPONSE},
+                },
+            }
+        },
+        "/api/viewer/properties/count": {
+            "post": {
+                "tags": [TAG_VIEWER],
+                "summary": "事前条件プロファイルに対する市場ヒット件数をシミュレーション",
+                "description": (
+                    "事前条件3点セット（constraints / financing / criteria）に対して、"
+                    "即時合格件数（exactPassCount）・指値準合格件数（nearPassCount）・隔離異常件数（quarantinedAnomalyCount）を高速返却します (Issue #2504)。"
+                ),
+                "security": viewer_security,
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        MIME_APPLICATION_JSON: {
+                            "schema": {"$ref": REF_VIEWER_PROFILE_INPUT}
+                        }
+                    },
+                },
+                "responses": {
+                    "200": {
+                        "description": "件数シミュレーション成功",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {"$ref": "#/components/schemas/ViewerPropertyCountResponse"}
+                            }
+                        },
+                    },
+                    **error_responses,
+                },
+            }
+        },
+        "/api/viewer/profiles": {
+            "get": {
+                "tags": [TAG_VIEWER],
+                "summary": "ログインユーザーの事前条件プロファイル一覧を取得",
+                "description": "IAP JWT / Bearer / X-Viewer-User-Email で識別されたユーザー自身の事前条件プロファイル一覧を返却します (Issue #2504)。",
+                "security": viewer_security,
+                "responses": {
+                    "200": {
+                        "description": "プロファイル一覧取得成功",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {
+                                    "type": TYPE_OBJECT,
+                                    "required": ["profiles"],
+                                    "properties": {
+                                        "profiles": {
+                                            "type": TYPE_ARRAY,
+                                            "items": {"$ref": REF_VIEWER_PROFILE},
+                                        }
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "401": {"$ref": REF_ERROR_RESPONSE},
+                    "403": {"$ref": REF_ERROR_RESPONSE},
+                    "500": {"$ref": REF_ERROR_RESPONSE},
+                },
+            },
+            "post": {
+                "tags": [TAG_VIEWER],
+                "summary": "事前条件プロファイルを新規作成",
+                "description": "ログインユーザー用の新しい事前条件3点セットプロファイルを作成します (Issue #2504)。",
+                "security": viewer_security,
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        MIME_APPLICATION_JSON: {
+                            "schema": {"$ref": REF_VIEWER_PROFILE_INPUT}
+                        }
+                    },
+                },
+                "responses": {
+                    "201": {
+                        "description": "プロファイル作成成功",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {"$ref": REF_VIEWER_PROFILE}
+                            }
+                        },
+                    },
+                    **error_responses,
+                },
+            },
+        },
+        "/api/viewer/profiles/{profile_id}": {
+            "put": {
+                "tags": [TAG_VIEWER],
+                "summary": "事前条件プロファイルを更新",
+                "description": "自身が所有する事前条件プロファイルを更新します。他ユーザー所有IDの場合は 404 を返却します (Issue #2504)。",
+                "security": viewer_security,
+                "parameters": [
+                    {
+                        "name": "profile_id",
+                        "in": IN_PATH,
+                        "required": True,
+                        "schema": {"type": TYPE_INTEGER},
+                        "description": "対象プロファイルID",
+                    }
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        MIME_APPLICATION_JSON: {
+                            "schema": {"$ref": REF_VIEWER_PROFILE_INPUT}
+                        }
+                    },
+                },
+                "responses": {
+                    "200": {
+                        "description": "プロファイル更新成功",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {"$ref": REF_VIEWER_PROFILE}
+                            }
+                        },
+                    },
+                    "404": {"$ref": REF_ERROR_RESPONSE},
+                    **error_responses,
+                },
+            },
+            "delete": {
+                "tags": [TAG_VIEWER],
+                "summary": "事前条件プロファイルを削除",
+                "description": "自身が所有する事前条件プロファイルを削除します (Issue #2504)。",
+                "security": viewer_security,
+                "parameters": [
+                    {
+                        "name": "profile_id",
+                        "in": IN_PATH,
+                        "required": True,
+                        "schema": {"type": TYPE_INTEGER},
+                        "description": "削除対象プロファイルID",
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "プロファイル削除成功",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {
+                                    "type": TYPE_OBJECT,
+                                    "properties": {
+                                        "success": {"type": TYPE_BOOLEAN, "example": True},
+                                        "id": {"type": TYPE_INTEGER, "example": 1},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "404": {"$ref": REF_ERROR_RESPONSE},
+                    "401": {"$ref": REF_ERROR_RESPONSE},
+                    "403": {"$ref": REF_ERROR_RESPONSE},
+                    "500": {"$ref": REF_ERROR_RESPONSE},
+                },
+            },
+        },
+        "/api/viewer/triage/{evaluation_id}": {
+            "put": {
+                "tags": [TAG_VIEWER],
+                "summary": "物件の仕分け状態（検討中・値下げ待ち・見送り）を登録/更新",
+                "description": (
+                    "対象評価レコードに対するユーザー別仕分け状態（shortlisted/watching/passed/unreviewed）、目標指値、見送り理由・再浮上価格を永続化します。"
+                    "shortlisted 登録時に triggerAiBrief=true の場合は AI 審査ブリーフ生成ステータスを queued へ遷移させます (Issue #2504)。"
+                ),
+                "security": viewer_security,
+                "parameters": [
+                    {
+                        "name": "evaluation_id",
+                        "in": IN_PATH,
+                        "required": True,
+                        "schema": {"type": TYPE_INTEGER},
+                        "description": "対象 PropertyEvaluation ID",
+                    }
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        MIME_APPLICATION_JSON: {
+                            "schema": {"$ref": "#/components/schemas/ViewerTriageRequest"}
+                        }
+                    },
+                },
+                "responses": {
+                    "200": {
+                        "description": "仕分け状態更新成功",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {"$ref": "#/components/schemas/ViewerTriageResponse"}
+                            }
+                        },
+                    },
+                    "404": {"$ref": REF_ERROR_RESPONSE},
+                    **error_responses,
                 },
             }
         },
@@ -147,10 +388,7 @@ def _get_viewer_api_paths():
                             }
                         },
                     },
-                    "400": {"$ref": REF_ERROR_RESPONSE},
-                    "401": {"$ref": REF_ERROR_RESPONSE},
-                    "403": {"$ref": REF_ERROR_RESPONSE},
-                    "500": {"$ref": REF_ERROR_RESPONSE},
+                    **error_responses,
                 },
             }
         },
@@ -165,14 +403,20 @@ def _get_viewer_api_schemas():
                 "id": {"type": TYPE_INTEGER, "example": 12345},
                 "propertyId": {"type": TYPE_INTEGER, "nullable": True, "example": 987},
                 "company": {"type": TYPE_STRING, "example": "kenbiya"},
-                "propertyType": {"type": TYPE_STRING, "example": "investmentapartment"},
+                "propertyType": {"type": TYPE_STRING, "example": "invest_apartment"},
                 "propertyName": {"type": TYPE_STRING, "example": "練馬区一棟アパート"},
                 "pageUrl": {"type": TYPE_STRING, "example": "https://www.kenbiya.com/pp2/example/"},
                 "price": {"type": TYPE_INTEGER, "nullable": True, "description": "売出価格（円）", "example": 70000000},
+                "priceMan": {"type": TYPE_INTEGER, "nullable": True, "description": "売出価格（万円）", "example": 7000},
                 "priceStr": {"type": TYPE_STRING, "example": "7,000万円"},
                 "address": {"type": TYPE_STRING, "example": "東京都練馬区光が丘1-1-1"},
                 "prefecture": {"type": TYPE_STRING, "example": "東京都"},
                 "city": {"type": TYPE_STRING, "example": "練馬区"},
+                "stationName": {"type": TYPE_STRING, "example": "光が丘"},
+                "walkMin": {"type": TYPE_INTEGER, "nullable": True, "example": 7},
+                "structure": {"type": TYPE_STRING, "example": "RC"},
+                "ageYears": {"type": TYPE_INTEGER, "nullable": True, "example": 18},
+                "units": {"type": TYPE_INTEGER, "nullable": True, "example": 8},
                 "routes": {
                     "type": TYPE_ARRAY,
                     "items": {
@@ -196,11 +440,32 @@ def _get_viewer_api_schemas():
                 "syuzenTsumitate": {"type": TYPE_INTEGER, "nullable": True, "description": "修繕積立金（円/月）"},
                 "chidai": {"type": TYPE_INTEGER, "nullable": True, "description": "月額地代（円/月）"},
                 "grossYield": {"type": TYPE_NUMBER, "nullable": True, "description": "掲載表面利回り（%）"},
+                "grossYieldPct": {"type": TYPE_NUMBER, "nullable": True, "description": "掲載表面利回り（%）"},
                 "annualRent": {"type": TYPE_INTEGER, "nullable": True, "description": "掲載年間賃料（円/年）"},
+                "annualRentMan": {"type": TYPE_NUMBER, "nullable": True, "description": "掲載年間賃料（万円/年）"},
                 "currentStatus": {"type": TYPE_STRING, "nullable": True},
+                "daysOnMarket": {"type": TYPE_INTEGER, "nullable": True},
+                "priceDropCount": {"type": TYPE_INTEGER, "example": 1},
+                "latestPriceDropMan": {"type": TYPE_INTEGER, "nullable": True, "example": -500},
+                "isPublished": {"type": TYPE_BOOLEAN, "example": True},
+                "delistedAt": {"type": TYPE_STRING, "format": FORMAT_DATE_TIME, "nullable": True},
+                "isAnomaly": {"type": TYPE_BOOLEAN, "example": False},
+                "anomalyReason": {"type": TYPE_STRING, "nullable": True},
+                "qualificationTier": {
+                    "type": TYPE_STRING,
+                    "enum": ["exact_pass", "near_pass", "below_threshold"],
+                },
+                "targetBidPriceMan": {"type": TYPE_INTEGER, "nullable": True, "example": 6500},
+                "targetBidDiscountPct": {"type": TYPE_NUMBER, "nullable": True, "example": 8.5},
                 "inputDate": {"type": TYPE_STRING, "nullable": True},
                 "updateDateTime": {"type": TYPE_STRING, "nullable": True},
                 "evaluation": {"type": TYPE_OBJECT, "description": "ML/DCF/積算評価（価格・CF系は万円、estimatedAnnualRentは円）"},
+                "riskFlags": {"type": TYPE_OBJECT, "description": "再建築不可・借地・調整区域・擁壁等の構造化リスクフラグ"},
+                "triage": {"type": TYPE_OBJECT, "description": "ユーザー別仕分け状態"},
+                "briefStatus": {
+                    "type": TYPE_STRING,
+                    "enum": ["not_started", "queued", "ready", "failed"],
+                },
                 "municipalPotential": {"type": TYPE_OBJECT, "nullable": True},
                 "stationPotential": {"type": TYPE_OBJECT, "nullable": True},
             },
@@ -213,7 +478,90 @@ def _get_viewer_api_schemas():
                     "type": TYPE_ARRAY,
                     "items": {"$ref": "#/components/schemas/ViewerPropertyItem"},
                 },
-                "syncedAt": {"type": TYPE_STRING, "format": "date-time"},
+                "nextCursor": {"type": TYPE_STRING, "nullable": True},
+                "summary": {
+                    "type": TYPE_OBJECT,
+                    "properties": {
+                        "unreviewedCount": {"type": TYPE_INTEGER},
+                        "priceDroppedCount": {"type": TYPE_INTEGER},
+                        "nearPassCount": {"type": TYPE_INTEGER},
+                        "quarantinedAnomalyCount": {"type": TYPE_INTEGER},
+                    },
+                },
+                "syncedAt": {"type": TYPE_STRING, "format": FORMAT_DATE_TIME},
+            },
+        },
+        "ViewerSearchProfileInput": {
+            "type": TYPE_OBJECT,
+            "properties": {
+                "name": {"type": TYPE_STRING, "example": "5棟10室アパート"},
+                "isDefault": {"type": TYPE_BOOLEAN, "example": True},
+                "constraints": {
+                    "type": TYPE_OBJECT,
+                    "description": "物件制約条件（prefectures, cities, propertyTypes, maxPriceMan, minUnits, maxWalkMin, maxAgeYears, excludeUnbuildable等）",
+                },
+                "financing": {
+                    "type": TYPE_OBJECT,
+                    "description": "融資・税務前提（downPaymentRatio, interestRate, loanYears等）",
+                },
+                "criteria": {
+                    "type": TYPE_OBJECT,
+                    "description": "合格ライン（minNetYieldPct, minAnnualCfMan, minDscr, minSekisanRatioPct, nearPassBidGapPct等）",
+                },
+            },
+        },
+        "ViewerSearchProfile": {
+            "allOf": [
+                {"$ref": REF_VIEWER_PROFILE_INPUT},
+                {
+                    "type": TYPE_OBJECT,
+                    "required": ["id", "name"],
+                    "properties": {
+                        "id": {"type": TYPE_INTEGER, "example": 1},
+                        "createdAt": {"type": TYPE_STRING, "format": FORMAT_DATE_TIME, "nullable": True},
+                        "updatedAt": {"type": TYPE_STRING, "format": FORMAT_DATE_TIME, "nullable": True},
+                    },
+                },
+            ]
+        },
+        "ViewerPropertyCountResponse": {
+            "type": TYPE_OBJECT,
+            "required": ["exactPassCount", "nearPassCount", "quarantinedAnomalyCount", "totalActiveMarketCount"],
+            "properties": {
+                "exactPassCount": {"type": TYPE_INTEGER, "example": 12},
+                "nearPassCount": {"type": TYPE_INTEGER, "example": 28},
+                "quarantinedAnomalyCount": {"type": TYPE_INTEGER, "example": 14},
+                "totalActiveMarketCount": {"type": TYPE_INTEGER, "example": 4120},
+            },
+        },
+        "ViewerTriageRequest": {
+            "type": TYPE_OBJECT,
+            "required": ["status"],
+            "properties": {
+                "status": {
+                    "type": TYPE_STRING,
+                    "enum": ["unreviewed", "shortlisted", "watching", "passed"],
+                    "example": "shortlisted",
+                },
+                "passReason": {"type": TYPE_STRING, "nullable": True, "example": "overpriced"},
+                "passReasonMemo": {"type": TYPE_STRING, "nullable": True},
+                "targetBidPriceMan": {"type": TYPE_INTEGER, "nullable": True, "example": 6400},
+                "reappearPriceMan": {"type": TYPE_INTEGER, "nullable": True, "example": 6000},
+                "triggerAiBrief": {"type": TYPE_BOOLEAN, "default": True},
+            },
+        },
+        "ViewerTriageResponse": {
+            "type": TYPE_OBJECT,
+            "required": ["evaluationId", "status", "briefStatus"],
+            "properties": {
+                "evaluationId": {"type": TYPE_INTEGER, "example": 12345},
+                "status": {"type": TYPE_STRING, "enum": ["unreviewed", "shortlisted", "watching", "passed"]},
+                "passReason": {"type": TYPE_STRING, "nullable": True},
+                "passReasonMemo": {"type": TYPE_STRING},
+                "targetBidPriceMan": {"type": TYPE_INTEGER, "nullable": True},
+                "reappearPriceMan": {"type": TYPE_INTEGER, "nullable": True},
+                "briefStatus": {"type": TYPE_STRING, "enum": ["not_started", "queued", "ready", "failed"]},
+                "updatedAt": {"type": TYPE_STRING, "format": FORMAT_DATE_TIME, "nullable": True},
             },
         },
         "TaxProfileSchemaResponse": {
@@ -295,7 +643,7 @@ def get_openapi_spec_dict():
         "info": {
             "title": "Realestate Price Estimation API",
             "description": "不動産の価格推定（ML/DCF）・評価済み物件取得（Viewer）・税引後CF/減価償却/名義配分シミュレーションを提供する統合API。",
-            "version": "1.1.0"
+            "version": "1.2.0"
         },
         "servers": [
             {
@@ -1070,6 +1418,12 @@ def get_openapi_spec_dict():
                     "in": "header",
                     "name": "X-API-KEY",
                     "description": "API Key authentication header"
+                },
+                "IapJwtAuth": {
+                    "type": "apiKey",
+                    "in": "header",
+                    "name": "X-Goog-IAP-JWT-Assertion",
+                    "description": "Cloud Run Identity-Aware Proxy (IAP) signed JWT assertion verified against IAP_AUDIENCE"
                 },
                 "BearerAuth": {
                     "type": "http",
