@@ -17,11 +17,16 @@ from package.utils.converter import parse_price
 logger = logging.getLogger(__name__)
 
 
-def get_evaluation_and_duplicate_caches() -> tuple[dict[str, tuple[float, float]], set[str]]:
+def get_evaluation_and_duplicate_caches(
+    property_types: list[str] | None = None,
+) -> tuple[dict[str, tuple[float, float]], set[str]]:
     """PropertyEvaluation から values_list を用いて軽量に評価・重複 URL をロード"""
-    logger.info("Caching property evaluations...")
+    logger.info("Caching property evaluations (property_types=%s)...", property_types or "all")
     eval_map: dict[str, tuple[float, float]] = {}
-    qs_eval = PropertyEvaluation.objects.all().values_list("property_url", "interior_score", "layout_score")
+    base_qs = PropertyEvaluation.objects.all()
+    if property_types:
+        base_qs = base_qs.filter(property_type__in=property_types)
+    qs_eval = base_qs.values_list("property_url", "interior_score", "layout_score")
     for prop_url, int_score, lay_score in qs_eval:
         if prop_url:
             eval_map[prop_url] = (
