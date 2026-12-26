@@ -251,3 +251,85 @@ class TestArchitectureHarness:
         assert violations == [], "Direct GCP CLI invocations are forbidden in runtime Python code:\n" + "\n".join(
             violations
         )
+
+    def test_gate7_all_public_api_routes_documented_in_openapi(self):
+        """Gate 7: Every public Flask route in evaluation_routes.py & viewer_api_routes.py must be documented in docs/api/openapi.yaml (Issue #2493)."""
+        import ast
+        import yaml
+
+        from scripts.generate_swagger_spec import get_openapi_spec_dict
+
+        openapi_path = REPO_ROOT / "docs" / "api" / "openapi.yaml"
+        assert openapi_path.is_file(), f"Missing OpenAPI spec: {openapi_path}"
+        openapi_data = yaml.safe_load(openapi_path.read_text(encoding="utf-8"))
+        assert isinstance(openapi_data, dict)
+        documented_paths: dict = openapi_data.get("paths") or {}
+
+        # 1. Verify docs/api/openapi.yaml is in exact sync with generate_swagger_spec.py
+        expected_spec = yaml.safe_load(
+            yaml.dump(get_openapi_spec_dict(), allow_unicode=True, sort_keys=False, width=120)
+        )
+        assert openapi_data == expected_spec, (
+            "docs/api/openapi.yaml is out of sync with src/crawler/scripts/generate_swagger_spec.py. "
+            "Run `python3 src/crawler/scripts/generate_swagger_spec.py`."
+        )
+
+        # 2. Extract all @*_bp.route('/api/...') paths and HTTP methods (excluding OPTIONS)
+        route_files = (
+            REPO_ROOT / "src" / "crawler" / "routes" / "evaluation_routes.py",
+            REPO_ROOT / "src" / "crawler" / "routes" / "viewer_api_routes.py",
+        )
+        missing: list[str] = []
+        for route_file in route_files:
+            for path, method in _extract_api_route_methods(route_file, ast):
+                ops = documented_paths.get(path) or {}
+                if method not in ops:
+                    missing.append(f"{method.upper()} {path} ({route_file.name})")
+
+        assert missing == [], (
+            "Undocumented public API routes found (Swagger First principle violated):\n"
+            + "\n".join(missing)
+        )
+
+
+def _normalize_flask_path_to_openapi(path: str) -> str:
+    import re
+
+    return re.sub(r"<(?:[^:>]+:)?([^>]+)>", r"{\1}", path)
+
+
+def _extract_route_methods_from_decorator(deco, ast_mod) -> list[tuple[str, str]]:
+    if not isinstance(deco, ast_mod.Call):
+        return []
+    func = deco.func
+    if not (isinstance(func, ast_mod.Attribute) and func.attr == "route"):
+        return []
+    if not deco.args or not isinstance(deco.args[0], ast_mod.Constant) or not isinstance(deco.args[0].value, str):
+        return []
+    raw_path = deco.args[0].value
+    if not raw_path.startswith("/api/"):
+        return []
+
+    methods = ["get"]
+    for kw in deco.keywords:
+        if kw.arg == "methods" and isinstance(kw.value, (ast_mod.List, ast_mod.Tuple)):
+            parsed = [
+                elt.value.lower()
+                for elt in kw.value.elts
+                if isinstance(elt, ast_mod.Constant) and isinstance(elt.value, str)
+            ]
+            if parsed:
+                methods = parsed
+    norm_path = _normalize_flask_path_to_openapi(raw_path)
+    return [(norm_path, m) for m in methods if m != "options"]
+
+
+def _extract_api_route_methods(route_file: Path, ast_mod) -> list[tuple[str, str]]:
+    tree = ast_mod.parse(route_file.read_text(encoding="utf-8"), filename=str(route_file))
+    found: list[tuple[str, str]] = []
+    for node in ast_mod.walk(tree):
+        if isinstance(node, (ast_mod.FunctionDef, ast_mod.AsyncFunctionDef)):
+            for deco in node.decorator_list:
+                found.extend(_extract_route_methods_from_decorator(deco, ast_mod))
+    return found
+

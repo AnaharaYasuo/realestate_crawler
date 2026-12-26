@@ -1,8 +1,8 @@
 openapi: 3.0.0
 info:
   title: Realestate Price Estimation API
-  description: 不動産の基本情報および画像スコアをベースに、機械学習アンサンブルモデルを用いた推定理論価格（一次予測および二次予測）を算出するAPI。
-  version: 1.0.0
+  description: 不動産の価格推定（ML/DCF）・評価済み物件取得（Viewer）・税引後CF/減価償却/名義配分シミュレーションを提供する統合API。
+  version: 1.1.0
 servers:
 - url: /
   description: Current Host
@@ -220,8 +220,372 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
         '500':
           $ref: '#/components/responses/ErrorResponse'
+  /api/viewer/properties:
+    get:
+      tags:
+      - Viewer & Tax Simulation
+      summary: 評価済み物件一覧を取得（Viewer API）
+      description: 'Cloud SQL の評価済み物件一覧を自治体・駅ポテンシャル付きで返却します。※金額単位注意: price/annualRent/kanrihi/syuzenTsumitate/estimatedAnnualRent
+        は円単位、evaluation 内の理論価格・積算・NOI・ADS・CF は万円単位です。'
+      security: &id001
+      - ApiKeyAuth: []
+        BearerAuth: []
+      - ApiKeyAuth: []
+        ViewerUserEmail: []
+      parameters:
+      - name: company
+        in: query
+        required: false
+        schema:
+          type: string
+          default: all
+        description: '不動産会社コード（例: kenbiya, sumifu, mitsui, all）'
+      - name: property_type
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - all
+          - mansion
+          - kodate
+          - tochi
+          - apartment
+          - invest_kodate
+          - investment
+          default: all
+        description: 物件種別フィルタ
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+        description: 物件名・住所・駅名・会社コードに対する部分一致検索クエリ
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 200
+        description: 取得件数上限（1〜200）
+      responses:
+        '200':
+          description: 物件一覧取得成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViewerPropertiesResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/ErrorResponse'
+  /api/viewer/tax-profile/schema:
+    get:
+      tags:
+      - Viewer & Tax Simulation
+      summary: 投資家税務・融資設定フォームスキーマと現在プロファイルを取得
+      description: '管理画面（UI設定フォーム）の動的描画用スキーマ定義（5グループ・35項目）と、現在サーバーで有効な投資家税務プロファイルを返却します (Issue #2490)。'
+      security: *id001
+      responses:
+        '200':
+          description: スキーマおよび現在プロファイル取得成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaxProfileSchemaResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/ErrorResponse'
+  /api/viewer/tax-simulate:
+    post:
+      tags:
+      - Viewer & Tax Simulation
+      summary: 税引後CF・減価償却・名義配分/扶養枠シミュレーションを実行
+      description: '物件スペックおよび任意の UI 設定オーバーライド（profile_override）に基づき、中古簡便法減価償却・デッドクロス年・一棟アパート30:35:35共有スキームの実効税率/税引後CF、または区分/戸建ての配偶者健保扶養枠フィット判定を決定論的に算出します
+        (Issue #2490)。'
+      security: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaxSimulateRequest'
+      responses:
+        '200':
+          description: 税引後シミュレーション成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaxSimulateResponse'
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/ErrorResponse'
 components:
   schemas:
+    ViewerPropertyItem:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 12345
+        propertyId:
+          type: integer
+          nullable: true
+          example: 987
+        company:
+          type: string
+          example: kenbiya
+        propertyType:
+          type: string
+          example: investmentapartment
+        propertyName:
+          type: string
+          example: 練馬区一棟アパート
+        pageUrl:
+          type: string
+          example: https://www.kenbiya.com/pp2/example/
+        price:
+          type: integer
+          nullable: true
+          description: 売出価格（円）
+          example: 70000000
+        priceStr:
+          type: string
+          example: 7,000万円
+        address:
+          type: string
+          example: 東京都練馬区光が丘1-1-1
+        prefecture:
+          type: string
+          example: 東京都
+        city:
+          type: string
+          example: 練馬区
+        routes:
+          type: array
+          items:
+            type: object
+            properties:
+              railway:
+                type: string
+              station:
+                type: string
+              walkMinute:
+                type: integer
+                nullable: true
+        senyuMenseki:
+          type: number
+          nullable: true
+        tochiMenseki:
+          type: number
+          nullable: true
+        tatemonoMenseki:
+          type: number
+          nullable: true
+        madori:
+          type: string
+          nullable: true
+        kouzou:
+          type: string
+          nullable: true
+        kaisu:
+          type: string
+          nullable: true
+        chikunengetsu:
+          type: string
+          nullable: true
+        chikunengetsuStr:
+          type: string
+          nullable: true
+        kanrihi:
+          type: integer
+          nullable: true
+          description: 管理費（円/月）
+        syuzenTsumitate:
+          type: integer
+          nullable: true
+          description: 修繕積立金（円/月）
+        chidai:
+          type: integer
+          nullable: true
+          description: 月額地代（円/月）
+        grossYield:
+          type: number
+          nullable: true
+          description: 掲載表面利回り（%）
+        annualRent:
+          type: integer
+          nullable: true
+          description: 掲載年間賃料（円/年）
+        currentStatus:
+          type: string
+          nullable: true
+        inputDate:
+          type: string
+          nullable: true
+        updateDateTime:
+          type: string
+          nullable: true
+        evaluation:
+          type: object
+          description: ML/DCF/積算評価（価格・CF系は万円、estimatedAnnualRentは円）
+        municipalPotential:
+          type: object
+          nullable: true
+        stationPotential:
+          type: object
+          nullable: true
+    ViewerPropertiesResponse:
+      type: object
+      required:
+      - items
+      - syncedAt
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ViewerPropertyItem'
+        syncedAt:
+          type: string
+          format: date-time
+    TaxProfileSchemaResponse:
+      type: object
+      required:
+      - schema
+      - profile
+      properties:
+        schema:
+          type: object
+          properties:
+            version:
+              type: string
+              example: 1.0.0
+            groups:
+              type: array
+              items:
+                type: object
+            fields:
+              type: array
+              items:
+                type: object
+        profile:
+          type: object
+          description: 5グループ構成の現在有効な投資家税務プロファイル
+    TaxSimulateRequest:
+      type: object
+      required:
+      - property
+      properties:
+        property:
+          type: object
+          description: シミュレーション対象物件オブジェクト
+          properties:
+            propertyType:
+              type: string
+              example: investmentapartment
+            price:
+              type: integer
+              description: 売出価格（円）
+              example: 70000000
+            grossYield:
+              type: number
+              example: 7.5
+            annualRent:
+              type: integer
+              example: 5250000
+            kouzou:
+              type: string
+              example: RC造
+            chikunengetsuStr:
+              type: string
+              example: 1999年1月
+            soukosu:
+              type: integer
+              example: 8
+            tochiMenseki:
+              type: number
+              example: 200.0
+            tatemonoMenseki:
+              type: number
+              example: 250.0
+            address:
+              type: string
+              example: 東京都練馬区光が丘1-1-1
+            kanrihi:
+              type: integer
+              example: 0
+            shuzenTsumitatekin:
+              type: integer
+              example: 0
+        asking_price_man:
+          type: number
+          nullable: true
+          description: 売出価格の明示指定（万円）
+          example: 7000
+        annual_rent_man:
+          type: number
+          nullable: true
+          description: 年間賃料の明示指定（万円）
+          example: 525
+        building_ratio_override:
+          type: number
+          nullable: true
+          description: 建物割合の任意上書き（0.0〜1.0）
+          example: 0.5
+        depreciation_years_override:
+          type: integer
+          nullable: true
+          description: 減価償却年数の任意上書き（年）
+          example: 20
+        profile_override:
+          type: object
+          nullable: true
+          description: UI画面入力による投資家プロファイル部分上書き（GET /api/viewer/tax-profile/schema 準拠）
+    TaxSimulateResponse:
+      type: object
+      required:
+      - simulation
+      - profile
+      properties:
+        simulation:
+          type: object
+          properties:
+            mode:
+              type: string
+              enum:
+              - shared_apartment_scheme
+              - spouse_dependent_fit
+            asking_price_man:
+              type: number
+              example: 7000.0
+            annual_rent_yen:
+              type: integer
+              example: 5250000
+            annual_noi_yen:
+              type: integer
+              example: 4305000
+            depreciation:
+              type: object
+            shared_scheme:
+              type: object
+              nullable: true
+            spouse_dependent_fit:
+              type: object
+              nullable: true
+        profile:
+          type: object
     InteriorScore:
       type: number
       description: 内装評価スコア (1.0〜5.0)。二次予測で使用。
@@ -578,3 +942,13 @@ components:
       in: header
       name: X-API-KEY
       description: API Key authentication header
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 'Google OAuth2 / OIDC ID Token (Authorization: Bearer <token>)'
+    ViewerUserEmail:
+      type: apiKey
+      in: header
+      name: X-Viewer-User-Email
+      description: BFF-forwarded authenticated viewer email header (allowed list verified)
