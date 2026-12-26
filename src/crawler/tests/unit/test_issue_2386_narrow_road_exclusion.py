@@ -21,6 +21,7 @@ def _make_valid_prop(**overrides):
     defaults = {
         "pageUrl": "https://www.kenbiya.com/pp2/s/kanagawa/yokohama-shi/8/re_4849732fa2/",
         "price": 20000000,
+        "soukosu": 8,
         "propertyName": "上大岡★一棟売アパート",
         "address": "神奈川県横浜市港南区大久保2丁目",
         "prefecture": "神奈川県",
