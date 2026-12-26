@@ -272,24 +272,29 @@ def _resolve_layout_bucket(property_obj: Any, unit_area: float) -> str:
     return "3LDK"
 
 
+_MAX_RENT_AREA_MANSION = 500.0
+_MAX_RENT_AREA_KODATE = 1_500.0
+_MAX_RENT_AREA_BULK = 10_000.0
+
+
 def _resolve_rent_areas(property_obj: Any, ctx: _PropertyContext) -> tuple[float, float]:
     """(賃貸対象延床面積, 1戸あたり基準専有面積) を算出する"""
     if ctx.norm_type == PTYPE_MANSION:
-        area = ctx.senyu_area if ctx.senyu_area > 0.0 else 55.0
+        area = min(_MAX_RENT_AREA_MANSION, ctx.senyu_area) if ctx.senyu_area > 0.0 else 55.0
         return area, area
     if ctx.norm_type == PTYPE_KODATE:
-        area = ctx.tatemono_area if ctx.tatemono_area > 0.0 else 90.0
+        area = min(_MAX_RENT_AREA_KODATE, ctx.tatemono_area) if ctx.tatemono_area > 0.0 else 90.0
         return area, area
     if ctx.norm_type == PTYPE_TOCHI:
-        land_m2 = ctx.tochi_area if ctx.tochi_area > 0.0 else 100.0
+        land_m2 = min(_MAX_RENT_AREA_BULK, ctx.tochi_area) if ctx.tochi_area > 0.0 else 100.0
         eff_far = max(60.0, min(ctx.max_youseki, ctx.actual_volume_limit))
-        rentable_m2 = land_m2 * (eff_far / 100.0) * _RENTABLE_RATIO_DEV
+        rentable_m2 = min(_MAX_RENT_AREA_BULK, land_m2 * (eff_far / 100.0) * _RENTABLE_RATIO_DEV)
         return max(30.0, rentable_m2), 40.0
 
-    total_m2 = ctx.tatemono_area if ctx.tatemono_area > 0.0 else 180.0
+    total_m2 = min(_MAX_RENT_AREA_BULK, ctx.tatemono_area) if ctx.tatemono_area > 0.0 else 180.0
     soukosu = safe_float(_get_val(property_obj, "soukosu", None), 0.0) or 0.0
     unit_m2 = (total_m2 * 0.88 / soukosu) if soukosu >= 1.0 else min(45.0, max(22.0, total_m2 / 6.0))
-    return total_m2 * 0.90, max(16.0, unit_m2)
+    return min(_MAX_RENT_AREA_BULK, total_m2 * 0.90), max(16.0, unit_m2)
 
 
 def _fallback_regional_rent_per_sqm(ctx: _PropertyContext) -> float:
