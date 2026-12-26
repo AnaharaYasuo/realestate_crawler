@@ -661,6 +661,42 @@ def _is_shared_apartment_mode(property_obj: Any, eval_rec: Any, units: int, prof
     return units >= _MIN_SHARED_SCHEME_UNITS
 
 
+_LIFESPAN_BY_STRUCTURE: dict[str, int] = {
+    "RC": 47,
+    "SRC": 47,
+    "S": 34,
+    "W": 22,
+}
+
+
+def _try_calculate_sekisan_breakdown(property_obj: Any) -> SekisanBreakdown | None:
+    address = str(_get_attr(property_obj, "address", "") or "")
+    pref, city = _extract_pref_and_city(address)
+    try:
+        return calculate_sekisan_breakdown(property_obj, pref, city)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _resolve_structure_and_ratios(
+    property_obj: Any,
+    asking_price_man: float,
+    breakdown: SekisanBreakdown | None,
+    default_building_ratio: float,
+) -> tuple[str, int, int, float, float]:
+    if breakdown is not None:
+        est_ratio = breakdown.building_ratio if breakdown.building_ratio > 0.0 else default_building_ratio
+        land_ratio = (breakdown.land_value_man / asking_price_man) if asking_price_man > 0 else 0.0
+        return breakdown.struct_type, breakdown.age, breakdown.lifespan, est_ratio, land_ratio
+
+    struct_type = detect_structure_type(str(_get_attr(property_obj, "kouzou", "") or ""))
+    age = parse_chikunen(
+        _get_attr(property_obj, "chikunengetsu", None) or _get_attr(property_obj, "chikunengetsuStr", "")
+    )
+    lifespan = _LIFESPAN_BY_STRUCTURE.get(struct_type, 22)
+    return struct_type, age, lifespan, default_building_ratio, 0.0
+
+
 def _compute_sekisan_and_depreciation(
     property_obj: Any,
     asking_price_man: float,
@@ -669,28 +705,13 @@ def _compute_sekisan_and_depreciation(
     building_ratio_override: float | None = None,
     depreciation_years_override: int | None = None,
 ) -> tuple[SekisanBreakdown | None, DepreciationSummary]:
-    address = str(_get_attr(property_obj, "address", "") or "")
-    pref, city = _extract_pref_and_city(address)
-    breakdown: SekisanBreakdown | None = None
-    try:
-        breakdown = calculate_sekisan_breakdown(property_obj, pref, city)
-    except Exception:  # noqa: BLE001
-        breakdown = None
-
-    if breakdown is not None:
-        struct_type = breakdown.struct_type
-        age = breakdown.age
-        lifespan = breakdown.lifespan
-        est_ratio = breakdown.building_ratio if breakdown.building_ratio > 0.0 else profile.financing_and_ops.default_building_ratio
-        land_sekisan_ratio = (breakdown.land_value_man / asking_price_man) if asking_price_man > 0 else 0.0
-    else:
-        struct_type = detect_structure_type(str(_get_attr(property_obj, "kouzou", "") or ""))
-        age = parse_chikunen(
-            _get_attr(property_obj, "chikunengetsu", None) or _get_attr(property_obj, "chikunengetsuStr", "")
-        )
-        lifespan = 47 if struct_type in ("RC", "SRC") else (34 if struct_type == "S" else 22)
-        est_ratio = profile.financing_and_ops.default_building_ratio
-        land_sekisan_ratio = 0.0
+    breakdown = _try_calculate_sekisan_breakdown(property_obj)
+    struct_type, age, lifespan, est_ratio, land_sekisan_ratio = _resolve_structure_and_ratios(
+        property_obj,
+        asking_price_man,
+        breakdown,
+        profile.financing_and_ops.default_building_ratio,
+    )
 
     building_ratio = (
         max(0.0, min(1.0, float(building_ratio_override)))
