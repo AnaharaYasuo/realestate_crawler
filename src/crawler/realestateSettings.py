@@ -61,21 +61,24 @@ def configure():
     if not settings.configured:
         is_testing = 'pytest' in sys.argv[0] or os.getenv('FORCE_SQLITE') == 'true'
         if is_testing:
-            settings.configure(
-                SECRET_KEY=os.getenv('SECRET_KEY', secrets.token_hex(32)),
-                INSTALLED_APPS=[
+            is_makemigrations = len(sys.argv) > 1 and sys.argv[1] == 'makemigrations'
+            sqlite_settings = {
+                'SECRET_KEY': os.getenv('SECRET_KEY', secrets.token_hex(32)),
+                'INSTALLED_APPS': [
                     'package',
                 ],
-                DATABASES={
+                'DATABASES': {
                     'default': {
                         'ENGINE': 'django.db.backends.sqlite3',
                         'NAME': ':memory:',
                     }
                 },
-                MIGRATION_MODULES={
+            }
+            if not is_makemigrations:
+                sqlite_settings['MIGRATION_MODULES'] = {
                     'package': None,
                 }
-            )
+            settings.configure(**sqlite_settings)
             django.setup()
             return
 

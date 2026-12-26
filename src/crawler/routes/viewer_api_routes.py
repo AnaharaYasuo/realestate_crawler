@@ -743,16 +743,22 @@ def _handle_recommendation_filters_write(config_key: str) -> tuple[Any, int]:
         )
         return jsonify(_build_filter_config_response(cfg, meta)), 200
     except ConfigVersionConflictError as exc:
+        logger.warning(
+            "Recommendation filter config version conflict (expected=%s, actual=%s)",
+            exc.expected,
+            exc.actual,
+        )
         return jsonify(
             {
                 "success": False,
-                "message": str(exc),
-                "expected_version": exc.expected,
-                "actual_version": exc.actual,
+                "message": "Configuration version conflict; reload the latest settings and retry.",
+                "expected_version": int(exc.expected),
+                "actual_version": int(exc.actual),
             }
         ), 409
     except ValueError as exc:
-        return _error_response(str(exc), 400)
+        logger.warning("Invalid recommendation filter config payload: %s", exc)
+        return _error_response("Invalid recommendation filter configuration payload.", 400)
 
 
 @viewer_api_bp.route(
