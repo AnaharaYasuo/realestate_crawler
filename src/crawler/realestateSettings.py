@@ -64,6 +64,7 @@ def configure():
             is_makemigrations = len(sys.argv) > 1 and sys.argv[1] == 'makemigrations'
             sqlite_settings = {
                 'SECRET_KEY': os.getenv('SECRET_KEY', secrets.token_hex(32)),
+                'DEFAULT_AUTO_FIELD': 'django.db.models.AutoField',
                 'INSTALLED_APPS': [
                     'package',
                 ],
@@ -99,6 +100,7 @@ def configure():
         bound_mysql_timeouts(db_cfg)
 
         settings.configure(
+            DEFAULT_AUTO_FIELD='django.db.models.AutoField',
             DATABASES={
                 'default': db_cfg
             },
