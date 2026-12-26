@@ -1,0 +1,641 @@
+"""
+EstateScope Viewer Phase 1 サービス層 (Issue #2504)
+
+- 高速インデックス検索・カーソルページネーション・タブ別集計
+- 事前条件3点セットによる即時合格（exact_pass）/ 指値準合格（near_pass）判定および件数シミュレーション
+- ユーザー別事前条件プロファイル CRUD（メール完全分離）
+- ユーザー別物件仕分け（triage）永続化（検討中登録時の AI 審査ブリーフ queued 遷移）
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime
+import json
+from typing import Any
+
+from django.db import transaction
+from django.db.models import F, Q, QuerySet
+from package.models.evaluation import PropertyEvaluation
+from package.models.viewer import (
+    ViewerPropertyIndex,
+    ViewerPropertyTriage,
+    ViewerSearchProfile,
+)
+
+STATUS_UNREVIEWED = "unreviewed"
+STATUS_SHORTLISTED = "shortlisted"
+STATUS_WATCHING = "watching"
+STATUS_PASSED = "passed"
+VALID_TRIAGE_STATUSES = frozenset(
+    {STATUS_UNREVIEWED, STATUS_SHORTLISTED, STATUS_WATCHING, STATUS_PASSED}
+)
+
+TIER_EXACT_PASS = "exact_pass"
+TIER_NEAR_PASS = "near_pass"
+TIER_BELOW_THRESHOLD = "below_threshold"
+
+BRIEF_NOT_STARTED = "not_started"
+BRIEF_QUEUED = "queued"
+
+DEFAULT_NEAR_PASS_GAP_PCT = 15.0
+MAX_VIEWER_LIMIT = 200
+MIN_VIEWER_LIMIT = 1
+
+_PROPERTY_TYPE_FILTER_ALIASES: dict[str, tuple[str, ...]] = {
+    "apartment": ("invest_apartment",),
+    "investmentapartment": ("invest_apartment",),
+    "invest_apartment": ("invest_apartment",),
+    "investmentbuilding": ("invest_apartment",),
+    "invest_building": ("invest_apartment",),
+    "invest_kodate": ("invest_kodate",),
+    "investment_kodate": ("invest_kodate",),
+    "investmentkodate": ("invest_kodate",),
+    "investment": ("invest_apartment", "invest_kodate"),
+    "mansion": ("mansion",),
+    "kodate": ("kodate",),
+    "tochi": ("tochi",),
+}
+
+
+def _to_float(value: Any) -> float | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _to_int(value: Any) -> int | None:
+    val = _to_float(value)
+    return round(val) if val is not None else None
+
+
+def encode_cursor(score: float | None, eval_id: int) -> str:
+    """ソートキー (score, evaluation_id) を URL 安全な Base64 カーソルへエンコードする。"""
+    payload = json.dumps([score, int(eval_id)], separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(payload).decode("ascii")
+
+
+def decode_cursor(cursor: str | None) -> tuple[float | None, int] | None:
+    """Base64 カーソル文字列を (score, evaluation_id) へデコードする。不正値は None。"""
+    if not cursor:
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(cursor.encode("ascii"))
+        parsed = json.loads(raw.decode("utf-8"))
+        if not isinstance(parsed, list) or len(parsed) != 2:
+            return None
+        score = None if parsed[0] is None else float(parsed[0])
+        eval_id = int(parsed[1])
+        return score, eval_id
+    except (ValueError, TypeError):
+        return None
+
+
+def _matches_hard_constraints(
+    idx: ViewerPropertyIndex,
+    constraints: dict[str, Any],
+    near_gap_pct: float,
+) -> bool:
+    list_checks = (
+        ("prefectures", idx.prefecture),
+        ("cities", idx.city),
+        ("propertyTypes", idx.property_type),
+        ("structures", idx.structure),
+    )
+    for key, val in list_checks:
+        allowed = constraints.get(key) or []
+        if allowed and val not in allowed:
+            return False
+    return _matches_numeric_constraints(idx, constraints, near_gap_pct) and _matches_risk_constraints(
+        idx, constraints
+    )
+
+
+def _matches_numeric_constraints(
+    idx: ViewerPropertyIndex,
+    constraints: dict[str, Any],
+    near_gap_pct: float,
+) -> bool:
+    max_price = _to_float(constraints.get("maxPriceMan"))
+    if max_price is not None and max_price > 0:
+        min_ratio = max(0.5, 1.0 - max(0.0, near_gap_pct) / 100.0)
+        if (idx.price_man * min_ratio) > max_price:
+            return False
+
+    min_units = _to_int(constraints.get("minUnits"))
+    if min_units is not None and (idx.units is None or idx.units < min_units):
+        return False
+
+    max_walk = _to_int(constraints.get("maxWalkMin"))
+    if max_walk is not None and (idx.walk_min is None or idx.walk_min > max_walk):
+        return False
+
+    max_age = _to_int(constraints.get("maxAgeYears"))
+    return not (max_age is not None and (idx.age_years is None or idx.age_years > max_age))
+
+
+def _matches_risk_constraints(
+    idx: ViewerPropertyIndex,
+    constraints: dict[str, Any],
+) -> bool:
+    risk_checks = (
+        ("excludeUnbuildable", idx.is_unbuildable),
+        ("excludeLeasehold", idx.is_leasehold),
+        ("excludeUrbanizationControl", idx.is_urbanization_control_area),
+    )
+    return not any(constraints.get(key) and flag for key, flag in risk_checks)
+
+
+def _metric_required_ratio(actual: float | None, minimum: float | None) -> float | None:
+    if minimum is None or minimum <= 0:
+        return 1.0
+    if actual is None or actual <= 0:
+        return None
+    return actual / minimum
+
+
+def _required_price_ratio_for_criteria(
+    idx: ViewerPropertyIndex,
+    constraints: dict[str, Any],
+    criteria: dict[str, Any],
+) -> float | None:
+    """
+    全合格基準を満たすために必要な売出価格倍率の上限 (<= 1.0) を算出する。
+    1.0 以上なら現行価格で即時合格。達成不能な項目がある場合は None を返す。
+    """
+    ratios: list[float] = [1.0]
+
+    max_price = _to_float(constraints.get("maxPriceMan"))
+    if max_price is not None and max_price > 0 and idx.price_man > 0:
+        ratios.append(max_price / idx.price_man)
+
+    metric_specs = (
+        (idx.expected_net_yield_pct, _to_float(criteria.get("minNetYieldPct"))),
+        (idx.dscr, _to_float(criteria.get("minDscr"))),
+        (idx.sekisan_ratio_pct, _to_float(criteria.get("minSekisanRatioPct"))),
+    )
+    for actual, minimum in metric_specs:
+        ratio = _metric_required_ratio(actual, minimum)
+        if ratio is None:
+            return None
+        ratios.append(ratio)
+
+    cf_ratio = _required_ratio_for_cf(idx, _to_float(criteria.get("minAnnualCfMan")))
+    if cf_ratio is None:
+        return None
+    ratios.append(cf_ratio)
+
+    return min(ratios)
+
+
+def _required_ratio_for_cf(idx: ViewerPropertyIndex, min_cf: float | None) -> float | None:
+    if min_cf is None:
+        return 1.0
+    if idx.annual_cf_man is None:
+        return None
+    if idx.annual_cf_man >= min_cf:
+        return 1.0
+    if (
+        idx.price_man > 0
+        and idx.expected_net_yield_pct is not None
+        and idx.expected_net_yield_pct > 0
+        and idx.dscr is not None
+        and idx.dscr > 0
+    ):
+        noi_man = idx.price_man * idx.expected_net_yield_pct / 100.0
+        debt_service_man = noi_man / idx.dscr
+        if debt_service_man > 0 and noi_man > min_cf:
+            return (noi_man - min_cf) / debt_service_man
+    return None
+
+
+def classify_qualification_tier(
+    idx: ViewerPropertyIndex,
+    profile_dict: dict[str, Any] | None,
+) -> tuple[str, int | None, float | None]:
+    """
+    事前条件プロファイルに対し、(qualification_tier, target_bid_price_man, target_bid_discount_pct) を判定する。
+    """
+    if not profile_dict:
+        return TIER_EXACT_PASS, None, None
+
+    constraints = profile_dict.get("constraints") or {}
+    criteria = profile_dict.get("criteria") or {}
+    near_gap_pct = _to_float(criteria.get("nearPassBidGapPct"))
+    if near_gap_pct is None:
+        near_gap_pct = DEFAULT_NEAR_PASS_GAP_PCT
+
+    if not _matches_hard_constraints(idx, constraints, near_gap_pct):
+        return TIER_BELOW_THRESHOLD, None, None
+
+    req_ratio = _required_price_ratio_for_criteria(idx, constraints, criteria)
+    if req_ratio is None or req_ratio <= 0:
+        return TIER_BELOW_THRESHOLD, None, None
+
+    if req_ratio >= 1.0:
+        return TIER_EXACT_PASS, None, None
+
+    min_allowed_ratio = max(0.5, 1.0 - max(0.0, near_gap_pct) / 100.0)
+    if req_ratio >= min_allowed_ratio:
+        target_bid = int(idx.price_man * req_ratio)
+        discount_pct = round((1.0 - req_ratio) * 100.0, 1)
+        return TIER_NEAR_PASS, target_bid, discount_pct
+
+    return TIER_BELOW_THRESHOLD, None, None
+
+
+def count_properties_for_profile(profile_payload: dict[str, Any]) -> dict[str, int]:
+    """事前条件3点セットに対する市場ヒット件数（即時合格・準合格・隔離件数）をシミュレーションする。"""
+    published_qs = ViewerPropertyIndex.objects.filter(is_published=True)
+    quarantined_count = published_qs.filter(is_anomaly=True).count()
+    healthy_rows = list(published_qs.filter(is_anomaly=False))
+
+    exact_count = 0
+    near_count = 0
+    for row in healthy_rows:
+        tier, _, _ = classify_qualification_tier(row, profile_payload)
+        if tier == TIER_EXACT_PASS:
+            exact_count += 1
+        elif tier == TIER_NEAR_PASS:
+            near_count += 1
+
+    return {
+        "exactPassCount": exact_count,
+        "nearPassCount": near_count,
+        "quarantinedAnomalyCount": quarantined_count,
+        "totalActiveMarketCount": len(healthy_rows),
+    }
+
+
+def _apply_cursor_filter(
+    qs: QuerySet[ViewerPropertyIndex],
+    cursor_pair: tuple[float | None, int] | None,
+) -> QuerySet[ViewerPropertyIndex]:
+    if cursor_pair is None:
+        return qs
+    last_score, last_id = cursor_pair
+    if last_score is None:
+        return qs.filter(total_investment_score__isnull=True, evaluation_id__lt=last_id)
+    return qs.filter(
+        Q(total_investment_score__lt=last_score)
+        | Q(total_investment_score=last_score, evaluation_id__lt=last_id)
+        | Q(total_investment_score__isnull=True)
+    )
+
+
+def _apply_basic_filters(
+    qs: QuerySet[ViewerPropertyIndex],
+    *,
+    company: str,
+    property_type: str,
+    query_text: str,
+    include_anomalies: bool,
+) -> QuerySet[ViewerPropertyIndex]:
+    if not include_anomalies:
+        qs = qs.filter(is_anomaly=False)
+    if company and company != "all":
+        qs = qs.filter(company=company)
+    if property_type and property_type != "all":
+        aliases = _PROPERTY_TYPE_FILTER_ALIASES.get(property_type)
+        if aliases:
+            qs = qs.filter(property_type__in=aliases)
+        else:
+            qs = qs.filter(property_type=property_type)
+    if query_text:
+        qs = qs.filter(
+            Q(property_name__icontains=query_text)
+            | Q(address__icontains=query_text)
+            | Q(prefecture__icontains=query_text)
+            | Q(city__icontains=query_text)
+            | Q(station_name__icontains=query_text)
+            | Q(railway_line__icontains=query_text)
+            | Q(page_url__icontains=query_text)
+        )
+    return qs
+
+
+def _serialize_triage_dict(triage: ViewerPropertyTriage | None) -> dict[str, Any]:
+    if triage is None:
+        return {
+            "status": STATUS_UNREVIEWED,
+            "passReason": None,
+            "passReasonMemo": "",
+            "targetBidPriceMan": None,
+            "reappearPriceMan": None,
+            "briefStatus": BRIEF_NOT_STARTED,
+            "updatedAt": None,
+        }
+    return {
+        "status": triage.status,
+        "passReason": triage.pass_reason or None,
+        "passReasonMemo": triage.pass_reason_memo or "",
+        "targetBidPriceMan": triage.target_bid_price_man,
+        "reappearPriceMan": triage.reappear_price_man,
+        "briefStatus": triage.brief_status,
+        "updatedAt": triage.updated_at.isoformat() if triage.updated_at else None,
+    }
+
+
+def _serialize_indexed_item(
+    idx: ViewerPropertyIndex,
+    triage: ViewerPropertyTriage | None,
+    profile_dict: dict[str, Any] | None,
+) -> dict[str, Any]:
+    tier, target_bid, target_disc = classify_qualification_tier(idx, profile_dict)
+    triage_payload = _serialize_triage_dict(triage)
+    routes = (
+        [{"railway": idx.railway_line, "station": idx.station_name, "walkMinute": idx.walk_min}]
+        if (idx.station_name or idx.railway_line)
+        else []
+    )
+    return {
+        "id": idx.evaluation_id,
+        "propertyId": idx.property_id,
+        "company": idx.company,
+        "propertyType": idx.property_type,
+        "propertyName": idx.property_name,
+        "pageUrl": idx.page_url,
+        "price": idx.price_man * 10_000,
+        "priceMan": idx.price_man,
+        "prefecture": idx.prefecture,
+        "city": idx.city,
+        "address": idx.address,
+        "stationName": idx.station_name,
+        "railwayLine": idx.railway_line,
+        "walkMin": idx.walk_min,
+        "routes": routes,
+        "structure": idx.structure,
+        "kouzou": idx.structure,
+        "ageYears": idx.age_years,
+        "units": idx.units,
+        "tochiMenseki": idx.land_area_m2,
+        "tatemonoMenseki": idx.building_area_m2,
+        "grossYield": idx.gross_yield_pct,
+        "grossYieldPct": idx.gross_yield_pct,
+        "annualRent": int(idx.annual_rent_man * 10_000) if idx.annual_rent_man is not None else None,
+        "annualRentMan": idx.annual_rent_man,
+        "currentStatus": idx.current_status or None,
+        "daysOnMarket": idx.days_on_market,
+        "priceDropCount": idx.price_drop_count,
+        "latestPriceDropMan": idx.latest_price_drop_man,
+        "isPublished": idx.is_published,
+        "delistedAt": idx.delisted_at.isoformat() if idx.delisted_at else None,
+        "isAnomaly": idx.is_anomaly,
+        "anomalyReason": idx.anomaly_reason or None,
+        "qualificationTier": tier,
+        "targetBidPriceMan": target_bid,
+        "targetBidDiscountPct": target_disc,
+        "evaluation": {
+            "firstStagePredictedPrice": idx.predicted_price_man,
+            "firstStageP10Price": idx.p10_price_man,
+            "p10DiscountPct": idx.p10_discount_pct,
+            "dcfTheoreticalPrice": int(idx.dcf_price_man) if idx.dcf_price_man is not None else None,
+            "expectedNetYield": idx.expected_net_yield_pct,
+            "estimatedSekisanPrice": idx.sekisan_price_man,
+            "sekisanRatio": idx.sekisan_ratio_pct,
+            "landSekisanRatio": idx.land_sekisan_ratio_pct,
+            "cashFlow": idx.annual_cf_man,
+            "dscr": idx.dscr,
+            "totalInvestmentScore": idx.total_investment_score,
+            "investmentRating": idx.investment_rating,
+        },
+        "riskFlags": {
+            "hasMajorRisk": idx.has_major_risk,
+            "isUnbuildable": idx.is_unbuildable,
+            "isUrbanizationControlArea": idx.is_urbanization_control_area,
+            "isLeasehold": idx.is_leasehold,
+            "retainingWallRisk": idx.retaining_wall_risk,
+            "roadWidthEstM": idx.road_width_est_m,
+            "isPsychologicalDefect": idx.is_psychological_defect,
+            "isAsIsCondition": idx.is_as_is_condition,
+            "isSublease": idx.is_sublease,
+            "renovationBudgetTier": idx.renovation_budget_tier,
+        },
+        "triage": triage_payload,
+        "briefStatus": triage_payload["briefStatus"],
+    }
+
+
+def _matches_tab(
+    idx: ViewerPropertyIndex,
+    triage: ViewerPropertyTriage | None,
+    tab: str,
+    tier: str,
+) -> bool:
+    status = triage.status if triage is not None else STATUS_UNREVIEWED
+    if tab == "all" or not tab:
+        return True
+    if tab == STATUS_UNREVIEWED:
+        if status == STATUS_PASSED and triage is not None and triage.reappear_price_man:
+            return idx.price_man <= triage.reappear_price_man
+        return status == STATUS_UNREVIEWED
+    if tab in (STATUS_SHORTLISTED, STATUS_WATCHING, STATUS_PASSED):
+        return status == tab
+    if tab == "price_dropped":
+        return idx.price_drop_count > 0
+    if tab == "near_pass":
+        return tier == TIER_NEAR_PASS
+    return True
+
+
+def _load_profile_dict(user_email: str, profile_id: int | None) -> dict[str, Any] | None:
+    if profile_id is None:
+        return None
+    prof = ViewerSearchProfile.objects.filter(id=profile_id, user_email=user_email).first()
+    if prof is None:
+        return None
+    return serialize_profile(prof)
+
+
+def query_viewer_properties_indexed(
+    *,
+    user_email: str,
+    company: str = "",
+    property_type: str = "",
+    query_text: str = "",
+    limit: int = 50,
+    cursor: str | None = None,
+    include_anomalies: bool = False,
+    tab: str = "all",
+    profile_id: int | None = None,
+) -> dict[str, Any]:
+    """ViewerPropertyIndex を使った高速検索・異常値隔離・カーソルページネーション・仕分け統合取得。"""
+    base_published = ViewerPropertyIndex.objects.filter(is_published=True)
+    quarantined_count = base_published.filter(is_anomaly=True).count()
+    price_dropped_count = base_published.filter(is_anomaly=False, price_drop_count__gt=0).count()
+
+    user_triages = {
+        row.evaluation_id: row
+        for row in ViewerPropertyTriage.objects.filter(user_email=user_email)
+    }
+    reviewed_ids = {
+        eid for eid, tr in user_triages.items() if tr.status != STATUS_UNREVIEWED
+    }
+    healthy_total = base_published.filter(is_anomaly=False).count()
+    unreviewed_count = max(0, healthy_total - len(reviewed_ids))
+
+    qs = _apply_basic_filters(
+        base_published,
+        company=company,
+        property_type=property_type,
+        query_text=query_text,
+        include_anomalies=include_anomalies,
+    )
+    qs = _apply_cursor_filter(qs, decode_cursor(cursor))
+    ordered = qs.order_by(F("total_investment_score").desc(nulls_last=True), "-evaluation_id")
+
+    profile_dict = _load_profile_dict(user_email, profile_id)
+    clamped_limit = max(MIN_VIEWER_LIMIT, min(MAX_VIEWER_LIMIT, limit))
+    fetch_window = clamped_limit * 3 + 1 if (tab not in ("", "all") or profile_dict) else clamped_limit + 1
+
+    matched: list[dict[str, Any]] = []
+    has_more = False
+    last_idx: ViewerPropertyIndex | None = None
+    near_pass_count = 0
+
+    for idx in ordered[:fetch_window]:
+        triage = user_triages.get(idx.evaluation_id)
+        item = _serialize_indexed_item(idx, triage, profile_dict)
+        if item["qualificationTier"] == TIER_NEAR_PASS:
+            near_pass_count += 1
+        if not _matches_tab(idx, triage, tab, item["qualificationTier"]):
+            continue
+        if len(matched) < clamped_limit:
+            matched.append(item)
+            last_idx = idx
+        else:
+            has_more = True
+            break
+
+    next_cursor = (
+        encode_cursor(last_idx.total_investment_score, last_idx.evaluation_id)
+        if (has_more and last_idx is not None)
+        else None
+    )
+
+    return {
+        "items": matched,
+        "nextCursor": next_cursor,
+        "summary": {
+            "unreviewedCount": unreviewed_count,
+            "priceDroppedCount": price_dropped_count,
+            "nearPassCount": near_pass_count,
+            "quarantinedAnomalyCount": quarantined_count,
+        },
+        "syncedAt": datetime.datetime.now(datetime.UTC).isoformat(),
+    }
+
+
+def serialize_profile(profile: ViewerSearchProfile) -> dict[str, Any]:
+    return {
+        "id": profile.id,
+        "name": profile.name,
+        "isDefault": bool(profile.is_default),
+        "constraints": profile.constraints_json or {},
+        "financing": profile.financing_json or {},
+        "criteria": profile.criteria_json or {},
+        "createdAt": profile.created_at.isoformat() if profile.created_at else None,
+        "updatedAt": profile.updated_at.isoformat() if profile.updated_at else None,
+    }
+
+
+def list_user_profiles(user_email: str) -> list[dict[str, Any]]:
+    rows = ViewerSearchProfile.objects.filter(user_email=user_email).order_by("-is_default", "-updated_at")
+    return [serialize_profile(row) for row in rows]
+
+
+@transaction.atomic
+def create_user_profile(user_email: str, payload: dict[str, Any]) -> dict[str, Any]:
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        raise ValueError("'name' is required.")
+    is_default = bool(payload.get("isDefault", False))
+    if is_default:
+        ViewerSearchProfile.objects.filter(user_email=user_email, is_default=True).update(is_default=False)
+
+    prof = ViewerSearchProfile.objects.create(
+        user_email=user_email,
+        name=name[:100],
+        is_default=is_default,
+        constraints_json=payload.get("constraints") if isinstance(payload.get("constraints"), dict) else {},
+        financing_json=payload.get("financing") if isinstance(payload.get("financing"), dict) else {},
+        criteria_json=payload.get("criteria") if isinstance(payload.get("criteria"), dict) else {},
+    )
+    return serialize_profile(prof)
+
+
+@transaction.atomic
+def update_user_profile(user_email: str, profile_id: int, payload: dict[str, Any]) -> dict[str, Any] | None:
+    prof = ViewerSearchProfile.objects.filter(id=profile_id, user_email=user_email).first()
+    if prof is None:
+        return None
+    if "name" in payload:
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            raise ValueError("'name' cannot be empty.")
+        prof.name = name[:100]
+    if "isDefault" in payload:
+        new_default = bool(payload["isDefault"])
+        if new_default:
+            ViewerSearchProfile.objects.filter(user_email=user_email, is_default=True).exclude(
+                id=prof.id
+            ).update(is_default=False)
+        prof.is_default = new_default
+    if isinstance(payload.get("constraints"), dict):
+        prof.constraints_json = payload["constraints"]
+    if isinstance(payload.get("financing"), dict):
+        prof.financing_json = payload["financing"]
+    if isinstance(payload.get("criteria"), dict):
+        prof.criteria_json = payload["criteria"]
+    prof.save()
+    return serialize_profile(prof)
+
+
+def delete_user_profile(user_email: str, profile_id: int) -> bool:
+    deleted_count, _ = ViewerSearchProfile.objects.filter(id=profile_id, user_email=user_email).delete()
+    return deleted_count > 0
+
+
+def upsert_user_triage(
+    user_email: str,
+    evaluation_id: int,
+    payload: dict[str, Any],
+) -> dict[str, Any] | None:
+    eval_rec = PropertyEvaluation.objects.filter(id=evaluation_id).first()
+    if eval_rec is None:
+        return None
+
+    status = str(payload.get("status") or "").strip().lower()
+    if status not in VALID_TRIAGE_STATUSES:
+        raise ValueError(f"Invalid triage status: {status}")
+
+    existing = ViewerPropertyTriage.objects.filter(
+        user_email=user_email, evaluation=eval_rec
+    ).first()
+    current_brief_status = existing.brief_status if existing is not None else BRIEF_NOT_STARTED
+    trigger_brief = bool(payload.get("triggerAiBrief", True))
+    next_brief_status = (
+        BRIEF_QUEUED
+        if (status == STATUS_SHORTLISTED and trigger_brief and current_brief_status == BRIEF_NOT_STARTED)
+        else current_brief_status
+    )
+
+    triage, _ = ViewerPropertyTriage.objects.update_or_create(
+        user_email=user_email,
+        evaluation=eval_rec,
+        defaults={
+            "status": status,
+            "pass_reason": str(payload.get("passReason") or "")[:50],
+            "pass_reason_memo": str(payload.get("passReasonMemo") or ""),
+            "target_bid_price_man": _to_int(payload.get("targetBidPriceMan")),
+            "reappear_price_man": _to_int(payload.get("reappearPriceMan")),
+            "brief_status": next_brief_status,
+        },
+    )
+    return {
+        "evaluationId": evaluation_id,
+        **_serialize_triage_dict(triage),
+    }

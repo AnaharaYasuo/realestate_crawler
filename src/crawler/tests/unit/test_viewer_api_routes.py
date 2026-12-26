@@ -478,8 +478,8 @@ def test_viewer_api_batch_join_avoids_n_plus_1_queries(client):
     assert len(items) == 10
     assert all(it["municipalPotential"] is not None for it in items)
     assert all(it["stationPotential"] is not None for it in items)
-    # 1 PropertyEvaluation + 2 company model tables + 1 MunicipalPotential + 1 StationPotential = 5 queries
-    assert len(ctx) <= 6, f"Expected batch queries (<=6), got {len(ctx)}: {[q['sql'] for q in ctx]}"
+    # 1 ViewerPropertyIndex check + 2 PropertyEvaluation deferred join + 2 company tables + 1 Municipal + 1 Station = 7 queries
+    assert len(ctx) <= 7, f"Expected batch queries (<=7), got {len(ctx)}: {[q['sql'] for q in ctx]}"
 
 
 def test_viewer_api_fallbacks_and_error_handling(client):
