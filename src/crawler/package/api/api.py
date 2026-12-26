@@ -1502,6 +1502,34 @@ class ApiAsyncProcBase(metaclass=ABCMeta):
                 return detail_url, 504, "LocalTimeout"
         return None
 
+    def _execute_local_target_in_new_loop(self, target_class, path, detail_url, parent_keys, child_errors):
+        if os.path.exists(STOP_FLAG_FILE):
+            logger.info("Skip local task because STOP_FLAG_FILE exists: %s", detail_url)
+            return
+        new_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(new_loop)
+        _crawl_run_state.keys = parent_keys
+        record_thread_activity("local_worker_dispatch", current_url=str(detail_url), parent_list_url=str(getattr(self, "url", "")))
+        try:
+            target_class().main(detail_url)
+        except SiteCrawlAbortedException as exc:
+            logger.info("Skipping local background dispatch for %s (%s): %s", path, detail_url, exc)
+        except Exception as exc:
+            child_errors.append(exc)
+            _record_fire_and_forget_failure(path, detail_url, exc)
+            logger.error("Local background dispatch failed for %s (%s): %s", path, detail_url, exc, exc_info=exc)
+        finally:
+            clear_thread_activity("idle")
+            self._touch_watchdog_progress()
+            _crawl_run_state.keys = None
+            try:
+                from django.db import close_old_connections, connections
+                close_old_connections()
+                connections.close_all()
+            except Exception as db_exc:  # noqa: BLE001
+                logger.debug("Failed to close DB connections in run_in_new_loop: %s", db_exc)
+            self._close_loop(new_loop)
+
     def _handle_local_execution(self, api_url, detail_url):
         parsed = urlparse(api_url)
         path = parsed.path
@@ -1517,32 +1545,7 @@ class ApiAsyncProcBase(metaclass=ABCMeta):
         child_errors: list[BaseException] = []
 
         def run_in_new_loop():
-            if os.path.exists(STOP_FLAG_FILE):
-                logger.info("Skip local task because STOP_FLAG_FILE exists: %s", detail_url)
-                return
-            new_loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(new_loop)
-            _crawl_run_state.keys = parent_keys
-            record_thread_activity("local_worker_dispatch", current_url=str(detail_url), parent_list_url=str(getattr(self, "url", "")))
-            try:
-                target_class().main(detail_url)
-            except SiteCrawlAbortedException as exc:
-                logger.info("Skipping local background dispatch for %s (%s): %s", path, detail_url, exc)
-            except Exception as exc:
-                child_errors.append(exc)
-                _record_fire_and_forget_failure(path, detail_url, exc)
-                logger.error("Local background dispatch failed for %s (%s): %s", path, detail_url, exc, exc_info=exc)
-            finally:
-                clear_thread_activity("idle")
-                self._touch_watchdog_progress()
-                _crawl_run_state.keys = None
-                try:
-                    from django.db import close_old_connections, connections
-                    close_old_connections()
-                    connections.close_all()
-                except Exception as db_exc:  # noqa: BLE001
-                    logger.debug("Failed to close DB connections in run_in_new_loop: %s", db_exc)
-                self._close_loop(new_loop)
+            self._execute_local_target_in_new_loop(target_class, path, detail_url, parent_keys, child_errors)
 
         max_timeout = float(os.getenv("LOCAL_EXECUTION_TIMEOUT_SEC", "120.0"))
         fire_and_forget = os.getenv("CRAWLER_FIRE_AND_FORGET", "true").lower() in ("true", "1")
