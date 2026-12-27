@@ -3236,6 +3236,20 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
             logging.warning(msg)
             logging.warning("Skipping save for this property due to validation errors.")
             self._save_error_html_record(item, sorted(ve.message_dict))
+        except Exception as e:
+            err_str = str(e).lower()
+            if "duplicate entry" in err_str or "1062" in err_str:
+                from django.utils import timezone as dj_timezone
+
+                current_time = dj_timezone.now()
+                current_day = current_time.date()
+                if self._handle_duplicate_entry_fallback(item, type(item), current_day, current_time):
+                    logger.info(
+                        "Recovered duplicate entry via fallback update (Batch): %s",
+                        getattr(item, "pageUrl", "UNKNOWN"),
+                    )
+                    return True
+            raise
 
     def _save_item_with_retry(self, item, max_retries: int = 3):
         for attempt in range(max_retries):

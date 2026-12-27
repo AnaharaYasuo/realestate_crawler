@@ -201,14 +201,16 @@ class SmtrcParser(ParserBase):
         from package.utils.playwright_utils import build_chromium_launch_kwargs
 
         logger.info("Playwright: fetching smtrc URL with stealth: %s...", url)
+        proxy_cfg = self._build_playwright_proxy_config()
         async with async_playwright() as p:
-            browser = await p.chromium.launch(
-                **build_chromium_launch_kwargs(
-                    p.chromium,
-                    headless=True,
-                    args=_SMTRC_PLAYWRIGHT_ARGS,
-                )
+            launch_kwargs = build_chromium_launch_kwargs(
+                p.chromium,
+                headless=True,
+                args=_SMTRC_PLAYWRIGHT_ARGS,
             )
+            if proxy_cfg:
+                launch_kwargs["proxy"] = proxy_cfg
+            browser = await p.chromium.launch(**launch_kwargs)
             try:
                 context = await browser.new_context(
                     user_agent=(
@@ -255,27 +257,54 @@ class SmtrcParser(ParserBase):
         )
 
     @classmethod
+    def _build_playwright_proxy_config(cls) -> dict[str, str] | None:
+        proxy_url = cls._get_smtrc_proxy_url()
+        if not proxy_url:
+            return None
+        import urllib.parse
+
+        parsed = urllib.parse.urlparse(proxy_url)
+        if not parsed.scheme or not parsed.hostname:
+            return {"server": proxy_url}
+        server = f"{parsed.scheme}://{parsed.hostname}"
+        if parsed.port:
+            server = f"{server}:{parsed.port}"
+        cfg: dict[str, str] = {"server": server}
+        if parsed.username:
+            cfg["username"] = urllib.parse.unquote(parsed.username)
+        if parsed.password:
+            cfg["password"] = urllib.parse.unquote(parsed.password)
+        return cfg
+
+    @classmethod
     def _sync_smtrc_curl_cffi_get(cls, url: str) -> tuple[int, bytes]:
         from curl_cffi import requests as curl_requests
 
         proxy_url = cls._get_smtrc_proxy_url()
         if proxy_url:
             proxies = {"http": proxy_url, "https": proxy_url}
-            try:
-                resp = curl_requests.get(url, impersonate="chrome124", proxies=proxies, timeout=20)
-                if int(resp.status_code) == 200 and len(resp.content) >= 1000:
-                    return int(resp.status_code), resp.content
-                logger.warning(
-                    "smtrc curl_cffi via proxy returned HTTP %s (%s bytes) for %s; falling back to direct",
-                    resp.status_code,
-                    len(resp.content),
-                    url,
-                )
-            except Exception as proxy_exc:  # noqa: BLE001
-                logger.warning("smtrc curl_cffi via proxy failed for %s: %s; falling back to direct", url, proxy_exc)
+            for profile in ("chrome124", "chrome120"):
+                try:
+                    resp = curl_requests.get(url, impersonate=profile, proxies=proxies, timeout=20)
+                    if int(resp.status_code) == 200 and len(resp.content) >= 1000:
+                        return int(resp.status_code), resp.content
+                    logger.warning(
+                        "smtrc curl_cffi (%s) via proxy returned HTTP %s (%s bytes) for %s",
+                        profile,
+                        resp.status_code,
+                        len(resp.content),
+                        url,
+                    )
+                except Exception as proxy_exc:  # noqa: BLE001
+                    logger.warning("smtrc curl_cffi (%s) via proxy failed for %s: %s", profile, url, proxy_exc)
 
-        resp = curl_requests.get(url, impersonate="chrome124", timeout=15)
-        return int(resp.status_code), resp.content
+        last_status, last_content = 0, b""
+        for profile in ("chrome124", "chrome120"):
+            resp = curl_requests.get(url, impersonate=profile, timeout=15)
+            last_status, last_content = int(resp.status_code), resp.content
+            if last_status == 200 and len(last_content) >= 1000:
+                return last_status, last_content
+        return last_status, last_content
 
     async def _smtrc_fetch_with_curl_cffi(self, url: str) -> bytes:
         try:
