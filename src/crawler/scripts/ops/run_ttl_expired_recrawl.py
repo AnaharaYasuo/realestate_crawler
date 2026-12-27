@@ -499,7 +499,7 @@ class LocalProdInfraContext:
                 cmdline = " ".join(proc.info.get("cmdline") or ())
                 if any(marker in cmdline for marker in crawler_markers):
                     return True
-            except Exception:  # noqa: BLE001
+            except (psutil.NoSuchProcess, psutil.AccessDenied, Exception):  # noqa: BLE001, S112
                 continue
         return False
 
@@ -514,14 +514,8 @@ class LocalProdInfraContext:
             connection.close()
         except Exception:  # noqa: BLE001
             logger.debug("Ignored error closing DB connection on exit.")
-        if self.started_tunnel:
-            if self._has_other_active_crawler_processes():
-                logger.info(
-                    "[LocalProdInfra] Keeping self-started IAP tunnel alive because other crawler processes are active."
-                )
-            else:
-                logger.info("[LocalProdInfra] Closing self-started IAP tunnel...")
-                self._terminate_tunnel()
+        # Issue #2531: Execute safe stop check BEFORE terminating self-started tunnel
+        # so SHOW PROCESSLIST can accurately verify active external sessions from other agents/jobs.
         if self.stop_if_idle_on_exit and (self.started_proxysql or self.force_stop_proxysql_on_exit):
             if self._has_other_active_crawler_processes():
                 logger.info(
@@ -532,6 +526,14 @@ class LocalProdInfraContext:
                     "[LocalProdInfra] Running safe stop check for ProxySQL (skip_traffic_check=False)..."
                 )
                 _run_safe_proxysql_stop_check(skip_traffic_check=False)
+        if self.started_tunnel:
+            if self._has_other_active_crawler_processes():
+                logger.info(
+                    "[LocalProdInfra] Keeping self-started IAP tunnel alive because other crawler processes are active."
+                )
+            else:
+                logger.info("[LocalProdInfra] Closing self-started IAP tunnel...")
+                self._terminate_tunnel()
 
 
 def _index_model_timestamps(
@@ -2090,7 +2092,7 @@ async def _process_one_deque_target(
                 ),
                 timeout=target_hard_timeout,
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.warning(
                 "[TTLRecrawl] Hard timeout (%ds) reached while crawling %s; skipping as transient_skipped.",
                 target_hard_timeout,
