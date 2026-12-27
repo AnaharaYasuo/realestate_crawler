@@ -18,3 +18,9 @@ def test_requirements_txt_resolves_known_conflicts():
     assert pins["python-dateutil"] == "4.0.0"
     assert pins["tenacity"] == "9.1.4"
     assert pins["pydantic-core"] == "2.50.5"
+
+
+def test_requirements_txt_pins_latest_dependencies():
+    pins = _load_requirements_map()
+    assert pins["autopep8"] == "2.4.0"
+    assert pins["python-dotenv"] == "1.2.5"
