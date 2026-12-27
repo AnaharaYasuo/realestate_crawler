@@ -22,7 +22,17 @@
 - 10分（600秒）を超える長時間実行ジョブを実行する際は、ツールの短時間タイムアウトによるプロセスツリー強制終了を防止するため、永続バックグラウンドセッション（`tmux` 等）下で起動しなければならない。
 - 親プロセスの死活（PID監視）および各ジョブの進捗ログ（`logs/crawler_stdout.log`、`logs/runs/<YYYYMMDD>/jobs/*.log`）を一貫して追跡・可観測化すること。
 
+### 要件 4: 全ジョブ共通 30分間隔定期進捗報告の恒久義務付け (Issue #2530)
+- 日次クローラー（`run_all_crawlers.py`）に限らず、本リポジトリで稼働する**すべてのジョブ**（TTL再クロール、MLパイプライン、バルク価格推定、外部ポテンシャル同期、フルパイプライン等）に対し、**30分（1800秒）ごとの定期進捗報告**を恒久的に義務付ける。
+- 各ジョブは共通ユーティリティ `package.utils.periodic_progress_reporter.PeriodicProgressReporter`（デフォルト間隔 `DEFAULT_REPORT_INTERVAL_SECONDS = 1800`）をプロセス内デーモンスレッドとして起動し、以下の情報を構造化ログおよび Slack 通知へ自動出力する：
+  1. ジョブ名および経過時間（分）
+  2. 完了・稼働・残件等の進捗スナップショット（ジョブ固有の `status_provider` 出力）
+  3. 異常・エラー・スロットリングの有無
+- 定期報告の失敗（Slack 通信エラー・一時的なネットワーク断等）は完全に例外隔離（`try/except`）し、本体ジョブの継続実行を一切阻害してはならない。
+- サンドボックス環境での外部名前解決遮断を防ぐため、定期報告にはスケジュールトリガー（`create_trigger`）を使用せず、必ずプロセス内デーモンスレッドまたはセッション内バックグラウンド監視で実現すること。
+
 ---
 
 ## 3. アーキテクチャおよびハーネス統合 (Architectural Fitness)
-- `test_architecture_harness.py` の Gate 1 において、本仕様の原則が `.agents/policies/environment_control_policy.md` および `.agents/AGENTS.md` に明文化されていることを機械的にテスト・保証する。
+- `test_architecture_harness.py` の Gate 1 において、本仕様の原則が `.agents/policies/environment_control_policy.md` および `.agents/AGENTS.md` に明文化されていること、`PeriodicProgressReporter` のデフォルト間隔が 1800 秒（30分）であること、および主要全ジョブスクリプトへ組み込まれていることを機械的にテスト・保証する。
+

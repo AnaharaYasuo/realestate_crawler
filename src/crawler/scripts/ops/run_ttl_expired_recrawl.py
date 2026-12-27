@@ -2568,18 +2568,28 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = build_arg_parser().parse_args(argv)
 
-    if args.ensure_local_prod_infra:
-        with LocalProdInfraContext(
-            stop_if_idle_on_exit=not args.no_stop_proxysql_on_exit,
-            force_stop_proxysql_on_exit=bool(args.stop_proxysql_on_exit and not args.no_stop_proxysql_on_exit),
-            infra_backend=args.infra_backend,
-        ):
+    from package.utils.periodic_progress_reporter import PeriodicProgressReporter
+
+    with PeriodicProgressReporter(
+        job_name="run_ttl_expired_recrawl",
+        status_provider=lambda: {
+            "ttl_days": getattr(args, "ttl_days", None),
+            "stop_time": getattr(args, "stop_time", None),
+        },
+    ):
+        if args.ensure_local_prod_infra:
+            with LocalProdInfraContext(
+                stop_if_idle_on_exit=not args.no_stop_proxysql_on_exit,
+                force_stop_proxysql_on_exit=bool(args.stop_proxysql_on_exit and not args.no_stop_proxysql_on_exit),
+                infra_backend=args.infra_backend,
+            ):
+                summary = _run_job_body(args)
+        else:
             summary = _run_job_body(args)
-    else:
-        summary = _run_job_body(args)
 
     print(json.dumps(summary, ensure_ascii=False))
     return 0
+
 
 
 if __name__ == "__main__":
