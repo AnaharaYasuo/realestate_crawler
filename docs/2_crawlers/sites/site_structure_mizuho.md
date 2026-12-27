@@ -61,3 +61,7 @@
   3. `mizuho_bypass.py` に二段階リンク展開ロジック（エリア選択画面 ➔ 市区町村リンク展開 ➔ 物件詳細URL抽出）を実装。件数が0件の市区町村を事前除外した上で優先順に詳細URLを収集する。
   4. 投資用スタートURLを有効な東京都全域一括URL（`all_*` + `part_*` + `area_11-...-31/list/`）に刷新。
   5. 旧形式URL（`type_House`, `type_Land`, `pref_13/list/`, 旧投資用URL）が渡された場合でも `normalize_mizuho_url` により自動正規化して安全に巡回を継続する。
+
+## HTTP 503 WAF バイパス仕様 (#1955, #1956, #2295-#2298, #2534)
+- `www.mizuho-re.co.jp` は Akamai EdgeSuite WAF によりボット判定時に HTTP `503` (`Access Denied`) を返す場合がある。
+- `MizuhoParser._handle_http_status` は `403 / 404 / 410` に加えて `503` も `_playwright_bypass_or_raise(url, status)`（`curl_cffi` ➔ Playwright ➔ 一覧ページは sitemap フォールバック）へルーティングする。

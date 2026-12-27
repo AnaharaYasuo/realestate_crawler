@@ -41,3 +41,6 @@
 - **ドメイン**: 完全に異なります (`nomu.com/pro` vs `nomu.com`)。
 - **スキーマ**: 価格や所在地などのフィールドは共通ですが、HTML構造は居住用サイトと異なります。データモデル (Pythonクラス) は基底クラス (`NomuraBase`) を継承して整合性を保つことができますが、パーサー (`Parser`) の実装はDOM構造の違いに対応する必要があります。
 
+
+## 利回り・賃料未記載物件の永続スキップ仕様 (#2538)
+- `NomuraInvestmentParser._require_invest_yield_and_rent` は、サイト側で想定利回り・現行利回り（`―`）および年間/月額賃料がいずれも未掲載（`0` または `None`）の投資物件について `SkipPropertyException(..., permanent=True)` を送出し、`PARSER_EXTRACTION_ERROR` を防止する。
