@@ -1209,8 +1209,20 @@ class NomuraInvestmentParser(NomuraParser, InvestmentParserBase):
 
     @staticmethod
     def _require_invest_yield_and_rent(item) -> None:
-        """利回り・賃料が未掲載の投資物件もスキップせず保存を許可する (#1759)。"""
-        _ = item
+        """利回り・賃料がいずれも未掲載 (― / 0 / None) の投資物件は永続スキップする (#2538)。"""
+        gy = getattr(item, "grossYield", None)
+        annual_rent = getattr(item, "annualRent", None)
+        monthly_rent = getattr(item, "monthlyRent", None)
+        try:
+            gy_val = float(gy) if gy not in (None, "") else 0.0
+        except (TypeError, ValueError):
+            gy_val = 0.0
+        has_rent = bool((annual_rent and annual_rent > 0) or (monthly_rent and monthly_rent > 0))
+        if gy_val <= 0 and not has_rent:
+            raise SkipPropertyException(
+                f"Nomura investment property missing both yield and rent (unquoted listing): {getattr(item, 'propertyName', '')}",
+                permanent=True,
+            )
 
     def _parseHikiwatashiInvest(self, response, specs=None):
         target_specs = specs if specs is not None else self._get_specs(response)

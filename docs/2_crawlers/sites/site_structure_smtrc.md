@@ -19,3 +19,7 @@
    - `unicodedata.normalize("NFKC", ...)` で正規化した上で、利回り・年額賃料（`万円`/`円`）・月額賃料（`万円`/`円` → 年額×12算出）をフォールバック抽出する。
 3. **非投資・事業用物件の恒久スキップ (Issue #2507)**:
    - 専用キーおよび `備考` / `特記事項` のいずれからも利回り・年間賃料・月額賃料を取得できない自己利用・事業用物件は `SkipPropertyException(..., permanent=True)` を送出し、TTL再クロールにおける `transient_skipped` 滞留とサーキットブレーカー誤加算を防止する。
+
+## Playwright プロキシ透過および curl_cffi 指紋フォールバック仕様 (#2083, #2212, #2214, #2215)
+- `SmtrcParser._smtrc_fetch_with_playwright` は `SMTRC_PROXY_URL` / `RESIDENTIAL_PROXY_URL` が設定されている場合、認証情報を含めて Playwright Chromium の `proxy` オプションへ引き渡す。
+- `SmtrcParser._sync_smtrc_curl_cffi_get` は `chrome124` で WAF ブロック（<1000 bytes または非 200）が発生した場合に `chrome120` での再試行を行う。
