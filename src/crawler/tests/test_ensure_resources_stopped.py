@@ -5,6 +5,7 @@ Unit tests for ensure_resources_stopped.py (GCP Zombie Resource Prevention & Saf
 import inspect
 from unittest.mock import MagicMock, patch
 import pytest
+from datetime import UTC
 
 try:
     from scripts.ensure_resources_stopped import (
@@ -700,13 +701,13 @@ def test_proxysql_with_active_ml_pipeline_skips_stop(
 
 def test_parse_timestamp_to_seconds_ago():
     """Verify timestamp parsing handles ISO strings, 'Z', offsets, naive, and invalid formats."""
-    from datetime import datetime, timezone, timedelta
+    from datetime import datetime, timedelta
     try:
         from scripts.ensure_resources_stopped import _parse_timestamp_to_seconds_ago
     except ImportError:
         from src.crawler.scripts.ensure_resources_stopped import _parse_timestamp_to_seconds_ago
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     one_hour_ago = now - timedelta(seconds=3600)
 
     # ISO with Z
@@ -723,7 +724,7 @@ def test_parse_timestamp_to_seconds_ago():
 
     # Naive timestamp string
     naive_str = (
-        datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=500)
+        datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=500)
     ).strftime("%Y-%m-%dT%H:%M:%S")
     elapsed_naive = _parse_timestamp_to_seconds_ago(naive_str)
     assert elapsed_naive is not None
@@ -1035,6 +1036,7 @@ def test_proxysql_instance_dry_run_does_not_stop(mock_slack):
         patch(f"{_MODULE_PATH}._get_instance_info", return_value=("RUNNING", "", 1200.0)),
         patch(f"{_MODULE_PATH}._get_active_cloud_run_executions", return_value=([], "")),
         patch(f"{_MODULE_PATH}._get_instance_network_received_bytes", return_value=(0, "")),
+        patch(f"{_MODULE_PATH}._get_active_db_connections", return_value=(0, "")),
         patch(f"{_MODULE_PATH}._stop_instance") as mock_stop,
     ):
         result = check_and_stop_proxysql_instance(
@@ -1057,6 +1059,7 @@ def test_proxysql_instance_orphaned_stopped(mock_slack):
         patch(f"{_MODULE_PATH}._get_instance_info", return_value=("RUNNING", "", 1200.0)),
         patch(f"{_MODULE_PATH}._get_active_cloud_run_executions", return_value=([], "")),
         patch(f"{_MODULE_PATH}._get_instance_network_received_bytes", return_value=(0, "")),
+        patch(f"{_MODULE_PATH}._get_active_db_connections", return_value=(0, "")),
         patch(f"{_MODULE_PATH}._stop_instance", return_value="") as mock_stop,
     ):
         result = check_and_stop_proxysql_instance(
@@ -1071,6 +1074,28 @@ def test_proxysql_instance_orphaned_stopped(mock_slack):
         mock_stop.assert_called_once_with("test-proj", "asia-northeast1-b", "proxysql-instance-prod")
         assert mock_slack.call_count == 1
         assert "ProxySQL停止漏れ検知" in mock_slack.call_args[0][0]
+
+
+def test_proxysql_instance_skips_when_db_check_fails(mock_slack):
+    """When DB connection check fails (-1), ProxySQL stop must be rejected (fail-closed, Issue #2531)."""
+    with (
+        patch(f"{_MODULE_PATH}._get_instance_info", return_value=("RUNNING", "", 1200.0)),
+        patch(f"{_MODULE_PATH}._get_active_cloud_run_executions", return_value=([], "")),
+        patch(f"{_MODULE_PATH}._get_instance_network_received_bytes", return_value=(0, "")),
+        patch(f"{_MODULE_PATH}._get_active_db_connections", return_value=(-1, "Can't connect to MySQL server (111)")),
+        patch(f"{_MODULE_PATH}._stop_instance") as mock_stop,
+    ):
+        result = check_and_stop_proxysql_instance(
+            project_id="test-proj",
+            zone="asia-northeast1-b",
+            instance_name="proxysql-instance-prod",
+            grace_period_sec=600.0,
+            dry_run=False,
+        )
+        assert result.was_leaked is False
+        assert result.forced_stop is False
+        assert result.skipped_reason == "db_check_failed"
+        mock_stop.assert_not_called()
 
 
 def test_proxysql_instance_hung_job_dual_kill(mock_slack):
@@ -1180,6 +1205,7 @@ def test_instance_default_grace_period_stops_after_15_minutes(mock_slack):
         patch(f"{_MODULE_PATH}._get_instance_info", return_value=("RUNNING", "", 901.0)),
         patch(f"{_MODULE_PATH}._get_active_cloud_run_executions", return_value=([], "")),
         patch(f"{_MODULE_PATH}._get_instance_network_received_bytes", return_value=(0, "")),
+        patch(f"{_MODULE_PATH}._get_active_db_connections", return_value=(0, "")),
         patch(f"{_MODULE_PATH}._stop_instance", return_value="") as mock_stop,
     ):
         result = check_and_stop_proxysql_instance(

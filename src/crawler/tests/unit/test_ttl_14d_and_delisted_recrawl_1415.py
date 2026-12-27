@@ -1142,6 +1142,7 @@ class TestIssue1427ConcurrencyDefaultsAndStopAtJst:
         with (
             patch.object(ers, "_get_instance_info", return_value=("RUNNING", "", 1800.0)),
             patch.object(ers, "_get_active_cloud_run_executions", return_value=([], "")),
+            patch.object(ers, "_get_active_db_connections", return_value=(0, "0 active external connections")),
             patch.object(ers, "_get_instance_network_received_bytes") as traffic_mock,
             patch.object(ers, "_stop_instance", return_value="") as stop_inst_mock,
             patch.object(ers, "send_slack_alert"),

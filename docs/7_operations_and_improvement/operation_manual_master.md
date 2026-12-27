@@ -125,7 +125,7 @@ python src/crawler/scripts/ops/sync_auto_heal_issues.py --pull-from-gcs --dry-ru
 
 | 時刻 (JST) | 実行基盤 | 処理内容 |
 | :--- | :--- | :--- |
-| **毎日 08:30（ローカル） / 15:00（クラウド定期）** | ローカル端末 (`EXECUTION_ENV=host`) / クラウド定期実行 | [`run_ttl_expired_recrawl.py`](../../src/crawler/scripts/ops/run_ttl_expired_recrawl.py) を全件対象・最適並列条件（`--ttl-days 14 --concurrency 40 --domain-concurrency 3 --weak-domain-concurrency 2 --playwright-concurrency 2 --db-concurrency 8 --db-batch-size 100 --stop-at-jst 00:50 --stop-proxysql-on-exit`、クラウド定期実行は `--stop-at-jst 18:30`）で直接起動。大手ポータル・主要仲介（`homes`, `mitsui`, `sumifu`, `tokyu`, `nomura`）はドメイン並列 `3`、応答が弱い中堅・電鉄・ハウスメーカー・信託系サイト（`sotetsu`, `odakyu`, `sumai1`, `sumirin`, `misawa` 等）および Playwright 系サイトはドメイン並列 `2`、`ietan` はドメイン並列 `1` に自動制限してタイムアウトを抑止（一時障害サイトがある場合は `--exclude-company` で一時除外可能）。14日TTL超過物件を制限なく全件対象とし、100件バッチ単位で掲載終了フラグ（`is_published=False`）および物件詳細を反映し、指定停止時刻到達時には残バッチをフラッシュして終了・ProxySQL停止まで完了させる |
+| **毎日 08:30（ローカル） / 15:00（クラウド定期）** | ローカル端末 (`EXECUTION_ENV=host`) / クラウド定期実行 | [`run_ttl_expired_recrawl.py`](../../src/crawler/scripts/ops/run_ttl_expired_recrawl.py) を全件対象・最適並列条件（`--ttl-days 14 --concurrency 40 --domain-concurrency 3 --weak-domain-concurrency 2 --playwright-concurrency 2 --db-concurrency 8 --db-batch-size 100 --stop-at-jst 00:50 --stop-proxysql-on-exit`、クラウド定期実行は `--stop-at-jst 18:30`）で直接起動。大手ポータル・主要仲介（`homes`, `mitsui`, `sumifu`, `tokyu`, `nomura`）はドメイン並列 `3`、応答が弱い中堅・電鉄・ハウスメーカー・信託系サイト（`sotetsu`, `odakyu`, `sumai1`, `sumirin`, `misawa` 等）および Playwright 系サイトはドメイン並列 `2`、`ietan` はドメイン並列 `1` に自動制限してタイムアウトを抑止（一時障害サイトがある場合は `--exclude-company` で一時除外可能）。14日TTL超過物件を制限なく全件対象とし、100件バッチ単位で掲載終了フラグ（`is_published=False`）および物件詳細を反映し、指定停止時刻到達時には残バッチをフラッシュして終了。終了時は 3大安全ゲート（Cloud Run不在・トラフィック1MB未満・外部DB接続不在）を完全検証し、他セッションや他ジョブが稼働中の場合はフェイルクローズ原則に従い ProxySQL 停止を安全にスキップする（Issue #2531）。 |
 
 ### 手動確認・実行コマンド（ローカル本番実行）
 ```bash
@@ -135,7 +135,7 @@ python src/crawler/scripts/ops/run_ttl_expired_recrawl.py --ensure-local-prod-in
 # 件数上限を指定した動作確認実行
 python src/crawler/scripts/ops/run_ttl_expired_recrawl.py --ensure-local-prod-infra --limit 20
 
-# 日次本番全件実行（14日TTL超過全件対象 ＋ サイト別並列制御 3/2・深夜 00:50 JST 自動停止＆ProxySQL停止付き）
+# 日次本番全件実行（14日TTL超過全件対象 ＋ サイト別並列制御 3/2・深夜 00:50 JST 自動停止＆ProxySQL安全停止付き）
 python src/crawler/scripts/ops/run_ttl_expired_recrawl.py --ensure-local-prod-infra --ttl-days 14 --concurrency 40 --domain-concurrency 3 --weak-domain-concurrency 2 --playwright-concurrency 2 --db-concurrency 8 --db-batch-size 100 --stop-at-jst 00:50 --stop-proxysql-on-exit
 
 # （任意・手動緊急制限時のみ）クォータオプションを明示指定してドライラン確認
@@ -144,8 +144,8 @@ python src/crawler/scripts/ops/run_ttl_expired_recrawl.py --ensure-local-prod-in
 
 ---
 
-**最終更新**: 2026年12月26日  
-**バージョン**: 1.10 (Issue #2513: 14日TTL経過物件の日次再クロールから 1/14・8,500件クォータ制限を標準運用から撤廃し毎日全件対象へ恒久化)
+**最終更新**: 2026年12月27日  
+**バージョン**: 1.11 (Issue #2531: 共有 ProxySQL の他セッション・他ジョブ稼働時停止の絶対禁止およびフェイルクローズ安全ゲートの強制化)
 
 
 ## クローラー実行優先順位 (Issue #1616)

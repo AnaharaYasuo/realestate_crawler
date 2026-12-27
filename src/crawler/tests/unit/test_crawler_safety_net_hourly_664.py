@@ -64,7 +64,7 @@ def test_gcp_resources_proxysql_default_zone_is_zone_a(monkeypatch):
         assert gcp_resources.get_instance_status.call_args[0][1] == "asia-northeast1-a"
 
         # stop (when RUNNING -> calls action)
-        gcp_resources.stop_proxysql_instance(project_id="sumifu")
+        gcp_resources.stop_proxysql_instance(project_id="sumifu", safe=False)
         mock_action.assert_called_once()
         assert mock_action.call_args[0][2] == "asia-northeast1-a"
 

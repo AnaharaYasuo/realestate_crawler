@@ -107,6 +107,36 @@ class TestArchitectureHarness:
         assert "ci_governance_gate.py" in issue_gate_src
         assert (REPO_ROOT / "src" / "crawler" / "package" / "utils" / "ci_governance_gate.py").exists()
 
+        # Verify Issue #2527: Long-running job verification policy invariants
+        env_policy_src = (REPO_ROOT / ".agents" / "policies" / "environment_control_policy.md").read_text(encoding="utf-8")
+        assert "長時間実行ジョブの強制終了誤認防止" in env_policy_src
+        assert "全ジョブ消化または停止リミット到達の一次証跡確認の義務" in env_policy_src
+        agents_src = (REPO_ROOT / ".agents" / "AGENTS.md").read_text(encoding="utf-8")
+        assert "長時間実行ジョブの強制終了誤認防止" in agents_src
+
+        # Verify Issue #2530: Permanent mandatory 30-minute periodic reporting across all jobs
+        assert "全ジョブ 30分間隔定期進捗報告義務原則" in env_policy_src
+        assert "PeriodicProgressReporter" in env_policy_src
+        assert "全ジョブ 30分間隔定期進捗報告の恒久義務付け" in agents_src
+        from package.utils.periodic_progress_reporter import DEFAULT_REPORT_INTERVAL_SECONDS
+
+        assert DEFAULT_REPORT_INTERVAL_SECONDS == 1800
+
+        mandatory_job_scripts = [
+            REPO_ROOT / "src" / "crawler" / "scripts" / "ops" / "run_all_crawlers.py",
+            REPO_ROOT / "src" / "crawler" / "scripts" / "ops" / "run_ttl_expired_recrawl.py",
+            REPO_ROOT / "src" / "crawler" / "scripts" / "ops" / "run_pipeline.py",
+            REPO_ROOT / "src" / "crawler" / "scripts" / "ops" / "run_ml_pipeline.py",
+            REPO_ROOT / "src" / "crawler" / "scripts" / "ops" / "run_bulk_ml_evaluation.py",
+            REPO_ROOT / "src" / "crawler" / "scripts" / "sync_all_potentials.py",
+        ]
+        for script_path in mandatory_job_scripts:
+            script_src = script_path.read_text(encoding="utf-8")
+            assert "PeriodicProgressReporter" in script_src, (
+                f"Job script {script_path.name} must integrate PeriodicProgressReporter (Issue #2530)"
+            )
+
+
     def test_gate2_model_and_parser_reference_compliance(self):
         """Gate 2: InvestmentBaseModel is abstract, decimal 億円 parses without 10x inflation, no sys reload."""
         assert InvestmentBaseModel._meta.abstract is True

@@ -129,16 +129,26 @@ def main() -> None:
             datetime.datetime.combine(parsed_d, datetime.time.min)
         )
 
-    run_bulk_evaluation(
-        force=args.force,
-        limit_per_model=args.limit,
-        skip_portals=args.skip_portals,
-        skip_uncrawled=args.skip_uncrawled,
-        reevaluate_before=reevaluate_before,
-        skip_duplicate_check=args.skip_duplicate_check,
-        concurrency=args.concurrency,
-        batch_size=args.batch_size,
-    )
+    from package.utils.periodic_progress_reporter import PeriodicProgressReporter
+
+    with PeriodicProgressReporter(
+        job_name="run_bulk_ml_evaluation",
+        status_provider=lambda: {
+            "force": args.force,
+            "concurrency": args.concurrency,
+        },
+    ):
+        run_bulk_evaluation(
+            force=args.force,
+            limit_per_model=args.limit,
+            skip_portals=args.skip_portals,
+            skip_uncrawled=args.skip_uncrawled,
+            reevaluate_before=reevaluate_before,
+            skip_duplicate_check=args.skip_duplicate_check,
+            concurrency=args.concurrency,
+            batch_size=args.batch_size,
+        )
+
 
 
 if __name__ == "__main__":
