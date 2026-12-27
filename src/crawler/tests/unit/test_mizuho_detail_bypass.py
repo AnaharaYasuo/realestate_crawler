@@ -91,10 +91,17 @@ async def test_mizuho_playwright_waf_block_propagates_as_load_error():
 
 @pytest.mark.asyncio
 async def test_mizuho_server_busy_on_503():
+    """HTTP 502 raises ServerBusyException; HTTP 503 routes to Playwright bypass (#2295/#2534)."""
     parser = MizuhoTochiParser()
-    session = _session_with_status(503)
+    session_502 = _session_with_status(502)
     with pytest.raises(ServerBusyException):
-        await parser._getContent(session, "https://www.mizuho-re.co.jp/buyers/property/1/")
+        await parser._getContent(session_502, "https://www.mizuho-re.co.jp/buyers/property/1/")
+
+    session_503 = _session_with_status(503)
+    with patch.object(parser, "_playwright_bypass_or_raise", new=AsyncMock(return_value=b"<html>ok</html>")) as mock_bypass:
+        html = await parser._getContent(session_503, "https://www.mizuho-re.co.jp/buyers/property/1/")
+    assert html == b"<html>ok</html>"
+    mock_bypass.assert_awaited_once_with("https://www.mizuho-re.co.jp/buyers/property/1/", 503)
 
 
 @pytest.mark.asyncio
