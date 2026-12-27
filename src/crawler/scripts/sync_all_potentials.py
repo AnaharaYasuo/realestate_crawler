@@ -334,24 +334,31 @@ def main():
     parser.add_argument("--force", action="store_true", help="Force full refresh overriding TTL checks")
 
     args = parser.parse_args()
-    run_all_syncs(
-        skip_estat=args.skip_estat,
-        skip_stations=args.skip_stations,
-        skip_land_prices=args.skip_land_prices,
-        skip_hazard_map=args.skip_hazard_map,
-        skip_urban_zones=args.skip_urban_zones,
-        skip_future_pop=args.skip_future_pop,
-        skip_induction_zones=args.skip_induction_zones,
-        skip_historical=args.skip_historical,
-        skip_building_master=args.skip_building_master,
-        skip_rent_cap_rates=args.skip_rent_cap_rates,
-        skip_macro=args.skip_macro,
-        skip_open_geo_tx=args.skip_open_geo_tx,
-        live_crawl_rent=args.live_crawl_rent,
-        respect_ttl=args.respect_ttl,
-        force=args.force,
-        max_workers=args.workers,
-    )
+    from package.utils.periodic_progress_reporter import PeriodicProgressReporter
+
+    with PeriodicProgressReporter(
+        job_name="sync_all_potentials",
+        status_provider=lambda: {"workers": args.workers, "force": args.force},
+    ):
+        run_all_syncs(
+            skip_estat=args.skip_estat,
+            skip_stations=args.skip_stations,
+            skip_land_prices=args.skip_land_prices,
+            skip_hazard_map=args.skip_hazard_map,
+            skip_urban_zones=args.skip_urban_zones,
+            skip_future_pop=args.skip_future_pop,
+            skip_induction_zones=args.skip_induction_zones,
+            skip_historical=args.skip_historical,
+            skip_building_master=args.skip_building_master,
+            skip_rent_cap_rates=args.skip_rent_cap_rates,
+            skip_macro=args.skip_macro,
+            skip_open_geo_tx=args.skip_open_geo_tx,
+            live_crawl_rent=args.live_crawl_rent,
+            respect_ttl=args.respect_ttl,
+            force=args.force,
+            max_workers=args.workers,
+        )
+
 
 
 if __name__ == "__main__":

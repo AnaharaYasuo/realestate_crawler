@@ -722,7 +722,19 @@ def main():
                     else os.environ.pop("CRAWLER_PARENT_MANAGES_PROXYSQL_TUNNEL", None)
                 )
             )
+        from package.utils.periodic_progress_reporter import PeriodicProgressReporter
+
+        infra_stack.enter_context(
+            PeriodicProgressReporter(
+                job_name="run_all_crawlers",
+                status_provider=lambda: {
+                    "stop_time": getattr(args, "stop_time", None),
+                    "parallel": getattr(args, "parallel", None),
+                },
+            )
+        )
         _run_main_body(args, infra_context=infra_context)
+
 
 
 def _run_main_body(args, infra_context=None):

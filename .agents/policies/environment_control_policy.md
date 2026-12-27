@@ -53,3 +53,12 @@
 - **リモート VM 環境における 10 分タイムアウト回避規約 (Persistent Session Enforcement)**:
   - リモートエージェント環境（devbox）で 10 分（600秒）を超える長時間実行ジョブ（日次全件クローラー、フルパイプライン等）を実行する際は、ツールの短時間タイムアウトによる SIGKILL 強制終了を防止するため、永続セッション（`tmux` 等）下で実行し、親プロセスの死活および各ジョブの進捗ログを一貫して追跡すること。
 
+### 2.9. 全ジョブ 30分間隔定期進捗報告義務原則 (Mandatory 30-Minute Periodic Progress Reporting for All Jobs, Issue #2530)
+- **恒久・全ジョブ適用**:
+  - 日次クローラー（`run_all_crawlers.py`）だけでなく、本リポジトリで実行される**すべてのジョブ**（TTL再クロール `run_ttl_expired_recrawl.py`、フルパイプライン `run_pipeline.py`、MLパイプライン `run_ml_pipeline.py`、バルク価格推定 `run_bulk_ml_evaluation.py`、ポテンシャル同期 `sync_all_potentials.py`、および将来追加される全バッチジョブ）に対し、**30分（1800秒）ごとの定期進捗報告**を恒久的に義務付ける。
+- **共通実装の強制 (`PeriodicProgressReporter`)**:
+  - すべてのバッチジョブは共通ユーティリティ `package.utils.periodic_progress_reporter.PeriodicProgressReporter`（デフォルト 1800 秒間隔）をコンテキストマネージャ等で組み込み、経過時間・処理進捗・異常有無を 30 分ごとに構造化ログおよび Slack へ自動通知しなければならない。
+  - 通知送信エラーは例外隔離し、本体ジョブを絶対に中断させないこと。
+  - エージェント運用時においても、30分以上稼働するジョブを放置せず、30分間隔の進捗報告（および Slack 通知）が正常に出力されていることを確認・報告すること（`create_trigger` は禁止のため、必ずプロセス内デーモンスレッドまたはセッション内処理で実現すること）。
+
+
