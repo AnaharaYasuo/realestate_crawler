@@ -15,3 +15,9 @@
   - HTTP 503 を受信した際、プロセスを終了させず代表1プロセスが `ifdown wan_pppoe` を実行して `KENBIYA_PPPOE_ROTATE_WAIT_SEC`（既定 `1200` 秒 = 20分）スリープし、その後 `ifup wan_pppoe; sleep 5; /etc/init.d/vpn-policy-routing reload` で再接続する。
   - 他プロセスも共有状態ファイルの `rotating_until` を見て完了までスリープ待機し、取得済みの詳細ページ一覧およびページング位置を維持したまま同一 URL から自動再開する。
   - **fire-and-forget 待機タイムアウトの自動延長 (Issue #1788)**: `_wait_for_active_fire_and_forget_threads()` は `KenbiyaParserBase.get_active_rotation_remaining_seconds() > 0` の間、経過時間および無進捗時間（`drain_timeout`）のカウントを停止してタイムアウトを自動延長し、20分スリープ中の `TimeoutError` を防止する。
+
+
+## Issue #2520: Per-Event-Loop Isolation for Persistent WAF Playwright Browser
+
+- `KenbiyaParserBase._get_persistent_waf_browser()` keys both the Playwright driver (`_waf_pw_by_loop`) and persistent Chrome instances (`_waf_browsers`) by `(id(asyncio.get_running_loop()), proxy_url)` with loop-identity verification (`entry_loop is current_loop`).
+- This prevents cross-event-loop deadlocks when `ThreadPoolExecutor` detail worker threads (`run_in_new_loop`) invoke `_warmup_detail_waf_cookies()` after `MainThread` has already initialized Playwright on its own event loop.

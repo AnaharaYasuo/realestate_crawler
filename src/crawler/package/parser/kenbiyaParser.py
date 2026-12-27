@@ -823,24 +823,37 @@ class KenbiyaParserBase(ParserBase):
         cls._waf_cookie_version += 1
 
     _waf_pw: Any = None
-    _waf_browsers: dict[str, Any] = {}
+    _waf_pw_by_loop: dict[int, tuple[Any, Any]] = {}
+    _waf_browsers: dict[Any, Any] = {}
 
     @classmethod
     async def _get_persistent_waf_browser(cls, proxy_url: str | None = None) -> Any:
-        """WAF Cookie 取得用の実 Chrome をプロキシ単位で常駐保持し、毎回の起動・終了コストを削減する。"""
+        """WAF Cookie 取得用の実 Chrome を (イベントループ, プロキシ) 単位で常駐保持し、
+        別スレッド／別イベントループ跨ぎの Playwright デッドロックを防ぐ。"""
         import contextlib
         from playwright.async_api import async_playwright
 
-        key = proxy_url or ""
-        browser = cls._waf_browsers.get(key)
-        if browser is not None:
-            with contextlib.suppress(Exception):
-                if browser.is_connected():
-                    return browser
-            cls._waf_browsers.pop(key, None)
+        current_loop = asyncio.get_running_loop()
+        loop_id = id(current_loop)
+        key = (loop_id, proxy_url or "")
 
-        if cls._waf_pw is None:
-            cls._waf_pw = await async_playwright().start()
+        if cls._waf_pw is None and cls._waf_pw_by_loop:
+            cls._waf_pw_by_loop.clear()
+
+        pw_entry = cls._waf_pw_by_loop.get(loop_id)
+        if pw_entry is not None and pw_entry[0] is current_loop:
+            pw = pw_entry[1]
+            browser = cls._waf_browsers.get(key)
+            if browser is not None:
+                with contextlib.suppress(Exception):
+                    if browser.is_connected():
+                        return browser
+                cls._waf_browsers.pop(key, None)
+        else:
+            cls._waf_browsers.pop(key, None)
+            pw = await async_playwright().start()
+            cls._waf_pw_by_loop[loop_id] = (current_loop, pw)
+            cls._waf_pw = pw
 
         launch_kwargs: dict[str, Any] = {
             "channel": "chrome",
@@ -849,7 +862,7 @@ class KenbiyaParserBase(ParserBase):
         }
         if proxy_url:
             launch_kwargs["proxy"] = {"server": proxy_url}
-        browser = await cls._waf_pw.chromium.launch(**launch_kwargs)
+        browser = await pw.chromium.launch(**launch_kwargs)
         cls._waf_browsers[key] = browser
         return browser
 
@@ -860,7 +873,7 @@ class KenbiyaParserBase(ParserBase):
         """常駐 Chrome (headless=False) で新規コンテキストを開き WAF Cookie と User-Agent を高速取得する。"""
         import contextlib
 
-        key = proxy_url or ""
+        key = (id(asyncio.get_running_loop()), proxy_url or "")
         for attempt in range(2):
             browser = await cls._get_persistent_waf_browser(proxy_url=proxy_url)
             context = None
