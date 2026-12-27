@@ -35,14 +35,19 @@ class SafeStopResult:
     active_db_conns: int = 0
 
 
-def _is_external_connection(row: tuple[object, ...], max_idle_sec: int) -> tuple[bool, str]:
-    """Check if a SHOW PROCESSLIST row represents an active external connection."""
+def _is_external_connection(row: tuple[object, ...], max_idle_sec: int | None = None) -> tuple[bool, str]:
+    """Check if a SHOW PROCESSLIST row represents an active external connection.
+
+    Issue #2531: Any connection from a non-system user (even in Sleep state) indicates
+    an active session, developer interactive session, or worker pool from another job.
+    Never terminate ProxySQL if such connections exist unless max_idle_sec is explicitly provided.
+    """
     u = str(row[1] if len(row) > 1 else "").strip().lower()
     cmd = str(row[4] if len(row) > 4 else "").strip()
     elapsed_time = int(row[5]) if len(row) > 5 and row[5] is not None else 0
     if u in SYSTEM_DB_USERS or cmd == "Binlog Dump":
         return False, ""
-    if cmd == "Sleep" and elapsed_time > max_idle_sec:
+    if max_idle_sec is not None and cmd == "Sleep" and elapsed_time > max_idle_sec:
         return False, ""
     return True, f"user '{u}' (cmd: {cmd}, time: {elapsed_time}s)"
 
@@ -75,22 +80,25 @@ def check_active_db_connections(
     user: str | None = None,
     password: str | None = None,
     db: str | None = None,
-    max_idle_sec: int = 300,
+    max_idle_sec: int | None = None,
 ) -> tuple[int, str]:
-    """Inspect active external DB connections via SHOW PROCESSLIST (Issue #2372).
+    """Inspect active external DB connections via SHOW PROCESSLIST (Issue #2372, #2531).
+
+    Fail-closed principle: Returns count=-1 on connection error, unconfigured credentials,
+    or missing driver so safety gates will NEVER stop ProxySQL when status cannot be confirmed.
 
     Returns:
-        tuple[int, str]: (count of active external connections, description/error message)
+        tuple[int, str]: (count of active external connections or -1 on error, description/error message)
     """
     params = _get_db_conn_params(host, port, user, password, db)
     if params is None:
-        return 0, "DB credentials not fully configured; skipping DB connection check"
+        return -1, "DB credentials not fully configured; cannot verify active DB connections (fail-closed)"
     db_host, db_port, db_user, db_password, db_name = params
 
     try:
         import MySQLdb
     except ImportError:
-        return 0, "MySQLdb not installed; skipping DB connection check"
+        return -1, "MySQLdb not installed; cannot verify active DB connections (fail-closed)"
 
     try:
         conn = MySQLdb.connect(
@@ -120,7 +128,7 @@ def check_active_db_connections(
         return count, desc
     except Exception as e:  # noqa: BLE001
         logger.warning("Failed to query DB SHOW PROCESSLIST: %s", e)
-        return 0, f"DB connection check skipped due to error: {e}"
+        return -1, f"Failed to query DB SHOW PROCESSLIST: {e}"
 
 
 def _get_instance_status(project_id: str, zone: str, instance_name: str) -> str:
@@ -180,6 +188,76 @@ def _execute_stop_instance(project_id: str, zone: str, instance_name: str) -> bo
     return _execute_instance_action("stop", project_id, zone, instance_name, compute_v1, get_gcp_access_token)
 
 
+def check_active_db_connections_with_fallback(
+    host: str | None = None,
+    port: int | None = None,
+    user: str | None = None,
+    password: str | None = None,
+    db: str | None = None,
+    max_idle_sec: int | None = None,
+    project_id: str | None = None,
+    zone: str | None = None,
+    instance_name: str | None = None,
+) -> tuple[int, str]:
+    """Inspect active external DB connections, with fail-closed guarantee (Issue #2531).
+
+    If direct local connection fails (e.g. self-started tunnel already closed),
+    attempts to establish a temporary pure-Python IAP tunnel to verify DB processlist
+    before failing closed.
+    """
+    count, desc = check_active_db_connections(
+        host=host, port=port, user=user, password=password, db=db, max_idle_sec=max_idle_sec
+    )
+    if count >= 0:
+        return count, desc
+
+    # Attempt automatic pure-Python IAP tunnel fallback if local port is unreachable
+    target_host = host or os.environ.get("DB_HOST", "127.0.0.1")
+    if target_host in ("127.0.0.1", "localhost"):
+        try:
+            from package.utils.gcp_iap_tunnel import (
+                GceRestClient,
+                PurePythonIapTunnelServer,
+            )
+
+            proj = project_id or os.getenv("GCP_PROJECT") or os.getenv("GOOGLE_CLOUD_PROJECT", "sumifu")
+            inst_zone = zone or os.getenv("PROXYSQL_ZONE", "asia-northeast1-a")
+            inst_name = instance_name or os.getenv("PROXYSQL_INSTANCE_NAME", "proxysql-instance-prod")
+
+            client = GceRestClient(proj)
+            if client.is_authenticated():
+                temp_port = 16033
+                tunnel = PurePythonIapTunnelServer(
+                    client=client,
+                    project=proj,
+                    zone=inst_zone,
+                    instance=inst_name,
+                    remote_port=6033,
+                    local_host="127.0.0.1",
+                    local_port=temp_port,
+                )
+                tunnel.start()
+                try:
+                    import time
+                    time.sleep(1.0)
+                    t_count, t_desc = check_active_db_connections(
+                        host="127.0.0.1",
+                        port=temp_port,
+                        user=user,
+                        password=password,
+                        db=db,
+                        max_idle_sec=max_idle_sec,
+                    )
+                    if t_count >= 0:
+                        return t_count, f"[via fallback IAP tunnel] {t_desc}"
+                finally:
+                    tunnel.stop()
+        except Exception as tunnel_e:  # noqa: BLE001
+            logger.debug("Fallback IAP tunnel inspection failed: %s", tunnel_e)
+
+    return count, desc
+
+
 def safe_check_and_stop_proxysql(
     project_id: str | None = None,
     zone: str | None = None,
@@ -189,14 +267,18 @@ def safe_check_and_stop_proxysql(
     dry_run: bool = False,
     traffic_threshold_bytes: int = DEFAULT_TRAFFIC_THRESHOLD_BYTES,
     traffic_window_sec: float = DEFAULT_TRAFFIC_WINDOW_SEC,
-    max_idle_sec: int = 300,
+    max_idle_sec: int | None = None,
 ) -> SafeStopResult:
-    """Enforces the 3-condition mechanical safety gate before stopping ProxySQL (Issue #2372).
+    """Enforces the 3-condition mechanical safety gate before stopping ProxySQL (Issue #2372, #2531).
+
+    Fail-closed & other-session protection principles:
+    - Never stop ProxySQL if other sessions (agents, developers, runners) are connected.
+    - If any condition check fails or cannot be verified, stop is strictly REJECTED.
 
     Conditions evaluated before stopping:
-    1. Cloud Run Jobs: No active executions
+    1. Cloud Run Jobs: No active executions (check failure -> reject stop)
     2. Network Traffic: Received bytes in the last traffic_window_sec < traffic_threshold_bytes (1MB)
-    3. DB Connections: No active non-system client connections in SHOW PROCESSLIST
+    3. DB Connections: Zero active non-system client connections (check failure -> reject stop)
 
     Returns:
         SafeStopResult: indicates whether instance was stopped or why stop was skipped.
@@ -218,7 +300,17 @@ def safe_check_and_stop_proxysql(
 
     # Condition 1: Active Cloud Run Jobs
     region = "-".join(inst_zone.split("-")[:2]) if inst_zone else "asia-northeast1"
-    active_jobs, _job_err = _get_active_cloud_run_jobs(proj, region)
+    active_jobs, job_err = _get_active_cloud_run_jobs(proj, region)
+    if job_err:
+        logger.warning(
+            "ProxySQL stop skipped: Cloud Run jobs inspection failed (%s). Failing-closed to protect potential running jobs.",
+            job_err,
+        )
+        return SafeStopResult(
+            stopped=False,
+            skipped_reason="job_check_failed",
+            details=job_err,
+        )
     if active_jobs:
         logger.warning(
             "ProxySQL stop skipped: active Cloud Run jobs detected (%s)",
@@ -234,10 +326,20 @@ def safe_check_and_stop_proxysql(
     # Condition 2: Network Traffic check (unless explicitly bypassed)
     traffic_bytes = None
     if not skip_traffic_check:
-        traffic_bytes, _traffic_err = _get_network_traffic_bytes(
+        traffic_bytes, traffic_err = _get_network_traffic_bytes(
             proj, inst_zone, inst_name, window_sec=traffic_window_sec
         )
-        if traffic_bytes is not None and traffic_bytes >= traffic_threshold_bytes:
+        if traffic_bytes is None:
+            logger.warning(
+                "ProxySQL stop skipped: network traffic inspection failed (%s). Failing-closed to protect active sessions.",
+                traffic_err,
+            )
+            return SafeStopResult(
+                stopped=False,
+                skipped_reason="traffic_unknown",
+                details=traffic_err or "Unknown traffic",
+            )
+        if traffic_bytes >= traffic_threshold_bytes:
             traffic_mb = traffic_bytes / (1024 * 1024)
             logger.warning(
                 "ProxySQL stop skipped: active network traffic detected (%.2f MB >= 1MB in last %ds)",
@@ -252,7 +354,23 @@ def safe_check_and_stop_proxysql(
             )
 
     # Condition 3: Active External DB Connections (SHOW PROCESSLIST)
-    active_db_conns, db_desc = check_active_db_connections(max_idle_sec=max_idle_sec)
+    active_db_conns, db_desc = check_active_db_connections_with_fallback(
+        max_idle_sec=max_idle_sec,
+        project_id=proj,
+        zone=inst_zone,
+        instance_name=inst_name,
+    )
+    if active_db_conns < 0:
+        logger.warning(
+            "ProxySQL stop skipped: DB connection check failed (%s). Failing-closed to protect potential active sessions.",
+            db_desc,
+        )
+        return SafeStopResult(
+            stopped=False,
+            skipped_reason="db_check_failed",
+            details=db_desc,
+            active_db_conns=active_db_conns,
+        )
     if active_db_conns > 0:
         logger.warning(
             "ProxySQL stop skipped: active external DB connections detected (%d connections: %s)",
