@@ -107,6 +107,13 @@ class TestArchitectureHarness:
         assert "ci_governance_gate.py" in issue_gate_src
         assert (REPO_ROOT / "src" / "crawler" / "package" / "utils" / "ci_governance_gate.py").exists()
 
+        # Verify Issue #2527: Long-running job verification policy invariants
+        env_policy_src = (REPO_ROOT / ".agents" / "policies" / "environment_control_policy.md").read_text(encoding="utf-8")
+        assert "長時間実行ジョブの強制終了誤認防止" in env_policy_src
+        assert "全ジョブ消化または停止リミット到達の一次証跡確認の義務" in env_policy_src
+        agents_src = (REPO_ROOT / ".agents" / "AGENTS.md").read_text(encoding="utf-8")
+        assert "長時間実行ジョブの強制終了誤認防止" in agents_src
+
     def test_gate2_model_and_parser_reference_compliance(self):
         """Gate 2: InvestmentBaseModel is abstract, decimal 億円 parses without 10x inflation, no sys reload."""
         assert InvestmentBaseModel._meta.abstract is True

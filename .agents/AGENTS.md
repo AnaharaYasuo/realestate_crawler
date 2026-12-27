@@ -57,6 +57,7 @@ Antigravity の自動ディスカバリ機能により、各サブディレク�
 - **Turbo mode は有効化済みである前提で動作すること**: リモート VM 環境では Turbo mode は既に有効化されている。VM 起動直後や一時的なネットワーク揺らぎにより `apt-get` / `pip` / `curl` / DNS 解決（`Temporary failure resolving` や `5(REFUSED)` 等）が失敗しても、**「Turbo mode が未有効」と誤認してタスクを停止したり、ユーザーへ Turbo mode 有効化を要求したりすることを全面禁止とする**。
 - **待機リトライによる自律継続**: 外部ホストへの名前解決やパッケージ取得が一時的に失敗した場合は、15〜30 秒待機してリトライし、疎通回復後に必ず最後まで作業を自律継続すること。
 - **`gcloud` CLI コマンドの完全排除と Pure-Python 実行**: `gcloud` コマンドに一切依存せず、`/tmp/gcp_sa.json` を書き出した上で `GOOGLE_APPLICATION_CREDENTIALS=/tmp/gcp_sa.json` による Pure-Python GCE/IAP/Monitoring/Run バックエンド（`package.utils.gcp_iap_tunnel.GceRestClient`、`package.utils.proxysql_safety`、`scripts/ops/check_proxysql_status.py` 等）を直接使用すること。
+- **長時間実行ジョブの強制終了誤認防止 ＆ 完了網羅性検証**: 10分を超えるクローラー等のバッチ処理は、ツールのタイムアウトによる強制終了（SIGKILL）を防ぐため永続セッション（`tmux` 等）下で実行すること。exit code が非ゼロ（-1 等）で停止した場合は決して「正常完了」と誤認せず、投入全ジョブの消化または `--stop-time` 到達の一次証跡を確認するまでインフラを停止・完了報告してはならない。
 
 ### 原則 2: CodeGraph ファースト調査・影響範囲分析原則 (CodeGraph First)
 - 広範囲 grep や推測によるファイル全体の連続 Read を禁止する。
