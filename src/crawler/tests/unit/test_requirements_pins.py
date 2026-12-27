@@ -24,3 +24,4 @@ def test_requirements_txt_pins_latest_dependencies():
     pins = _load_requirements_map()
     assert pins["autopep8"] == "2.4.0"
     assert pins["python-dotenv"] == "1.2.5"
+    assert pins["coverage"] == "7.18.1"
