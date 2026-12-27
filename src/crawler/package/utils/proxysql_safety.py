@@ -258,6 +258,124 @@ def check_active_db_connections_with_fallback(
     return count, desc
 
 
+def _evaluate_jobs_safety(project_id: str, zone: str) -> SafeStopResult | None:
+    """Evaluates Condition 1: Active Cloud Run Jobs."""
+    region = "-".join(zone.split("-")[:2]) if zone else "asia-northeast1"
+    active_jobs, job_err = _get_active_cloud_run_jobs(project_id, region)
+    if job_err:
+        logger.warning(
+            "ProxySQL stop skipped: Cloud Run jobs inspection failed (%s). Failing-closed to protect potential running jobs.",
+            job_err,
+        )
+        return SafeStopResult(
+            stopped=False,
+            skipped_reason="job_check_failed",
+            details=job_err,
+        )
+    if active_jobs:
+        logger.warning(
+            "ProxySQL stop skipped: active Cloud Run jobs detected (%s)",
+            active_jobs,
+        )
+        return SafeStopResult(
+            stopped=False,
+            skipped_reason="job_running",
+            details=", ".join(active_jobs),
+            active_jobs=active_jobs,
+        )
+    return None
+
+
+def _evaluate_traffic_safety(
+    project_id: str,
+    zone: str,
+    instance_name: str,
+    *,
+    window_sec: float,
+    threshold_bytes: int,
+) -> tuple[SafeStopResult | None, int | None]:
+    """Evaluates Condition 2: Network Traffic."""
+    traffic_bytes, traffic_err = _get_network_traffic_bytes(
+        project_id, zone, instance_name, window_sec=window_sec
+    )
+    if traffic_bytes is None:
+        logger.warning(
+            "ProxySQL stop skipped: network traffic inspection failed (%s). Failing-closed to protect active sessions.",
+            traffic_err,
+        )
+        return (
+            SafeStopResult(
+                stopped=False,
+                skipped_reason="traffic_unknown",
+                details=traffic_err or "Unknown traffic",
+            ),
+            None,
+        )
+    if traffic_bytes >= threshold_bytes:
+        traffic_mb = traffic_bytes / (1024 * 1024)
+        logger.warning(
+            "ProxySQL stop skipped: active network traffic detected (%.2f MB >= 1MB in last %ds)",
+            traffic_mb,
+            int(window_sec),
+        )
+        return (
+            SafeStopResult(
+                stopped=False,
+                skipped_reason="active_traffic",
+                details=f"{traffic_mb:.2f} MB received in last {int(window_sec)}s",
+                traffic_bytes=traffic_bytes,
+            ),
+            traffic_bytes,
+        )
+    return None, traffic_bytes
+
+
+def _evaluate_db_conns_safety(
+    project_id: str,
+    zone: str,
+    instance_name: str,
+    *,
+    max_idle_sec: int | None,
+) -> tuple[SafeStopResult | None, int]:
+    """Evaluates Condition 3: Active External DB Connections."""
+    active_db_conns, db_desc = check_active_db_connections_with_fallback(
+        max_idle_sec=max_idle_sec,
+        project_id=project_id,
+        zone=zone,
+        instance_name=instance_name,
+    )
+    if active_db_conns < 0:
+        logger.warning(
+            "ProxySQL stop skipped: DB connection check failed (%s). Failing-closed to protect potential active sessions.",
+            db_desc,
+        )
+        return (
+            SafeStopResult(
+                stopped=False,
+                skipped_reason="db_check_failed",
+                details=db_desc,
+                active_db_conns=active_db_conns,
+            ),
+            active_db_conns,
+        )
+    if active_db_conns > 0:
+        logger.warning(
+            "ProxySQL stop skipped: active external DB connections detected (%d connections: %s)",
+            active_db_conns,
+            db_desc,
+        )
+        return (
+            SafeStopResult(
+                stopped=False,
+                skipped_reason="active_db_connections",
+                details=db_desc,
+                active_db_conns=active_db_conns,
+            ),
+            active_db_conns,
+        )
+    return None, active_db_conns
+
+
 def safe_check_and_stop_proxysql(
     project_id: str | None = None,
     zone: str | None = None,
@@ -299,90 +417,31 @@ def safe_check_and_stop_proxysql(
         return SafeStopResult(stopped=False, skipped_reason="already_stopped", details=f"status: {status}")
 
     # Condition 1: Active Cloud Run Jobs
-    region = "-".join(inst_zone.split("-")[:2]) if inst_zone else "asia-northeast1"
-    active_jobs, job_err = _get_active_cloud_run_jobs(proj, region)
-    if job_err:
-        logger.warning(
-            "ProxySQL stop skipped: Cloud Run jobs inspection failed (%s). Failing-closed to protect potential running jobs.",
-            job_err,
-        )
-        return SafeStopResult(
-            stopped=False,
-            skipped_reason="job_check_failed",
-            details=job_err,
-        )
-    if active_jobs:
-        logger.warning(
-            "ProxySQL stop skipped: active Cloud Run jobs detected (%s)",
-            active_jobs,
-        )
-        return SafeStopResult(
-            stopped=False,
-            skipped_reason="job_running",
-            details=", ".join(active_jobs),
-            active_jobs=active_jobs,
-        )
+    job_gate_result = _evaluate_jobs_safety(proj, inst_zone)
+    if job_gate_result is not None:
+        return job_gate_result
 
     # Condition 2: Network Traffic check (unless explicitly bypassed)
-    traffic_bytes = None
     if not skip_traffic_check:
-        traffic_bytes, traffic_err = _get_network_traffic_bytes(
-            proj, inst_zone, inst_name, window_sec=traffic_window_sec
+        traffic_gate_result, _ = _evaluate_traffic_safety(
+            proj,
+            inst_zone,
+            inst_name,
+            window_sec=traffic_window_sec,
+            threshold_bytes=traffic_threshold_bytes,
         )
-        if traffic_bytes is None:
-            logger.warning(
-                "ProxySQL stop skipped: network traffic inspection failed (%s). Failing-closed to protect active sessions.",
-                traffic_err,
-            )
-            return SafeStopResult(
-                stopped=False,
-                skipped_reason="traffic_unknown",
-                details=traffic_err or "Unknown traffic",
-            )
-        if traffic_bytes >= traffic_threshold_bytes:
-            traffic_mb = traffic_bytes / (1024 * 1024)
-            logger.warning(
-                "ProxySQL stop skipped: active network traffic detected (%.2f MB >= 1MB in last %ds)",
-                traffic_mb,
-                int(traffic_window_sec),
-            )
-            return SafeStopResult(
-                stopped=False,
-                skipped_reason="active_traffic",
-                details=f"{traffic_mb:.2f} MB received in last {int(traffic_window_sec)}s",
-                traffic_bytes=traffic_bytes,
-            )
+        if traffic_gate_result is not None:
+            return traffic_gate_result
 
     # Condition 3: Active External DB Connections (SHOW PROCESSLIST)
-    active_db_conns, db_desc = check_active_db_connections_with_fallback(
+    db_gate_result, _ = _evaluate_db_conns_safety(
+        proj,
+        inst_zone,
+        inst_name,
         max_idle_sec=max_idle_sec,
-        project_id=proj,
-        zone=inst_zone,
-        instance_name=inst_name,
     )
-    if active_db_conns < 0:
-        logger.warning(
-            "ProxySQL stop skipped: DB connection check failed (%s). Failing-closed to protect potential active sessions.",
-            db_desc,
-        )
-        return SafeStopResult(
-            stopped=False,
-            skipped_reason="db_check_failed",
-            details=db_desc,
-            active_db_conns=active_db_conns,
-        )
-    if active_db_conns > 0:
-        logger.warning(
-            "ProxySQL stop skipped: active external DB connections detected (%d connections: %s)",
-            active_db_conns,
-            db_desc,
-        )
-        return SafeStopResult(
-            stopped=False,
-            skipped_reason="active_db_connections",
-            details=db_desc,
-            active_db_conns=active_db_conns,
-        )
+    if db_gate_result is not None:
+        return db_gate_result
 
     # All 3 conditions satisfied! Proceed to stop
     if dry_run:
