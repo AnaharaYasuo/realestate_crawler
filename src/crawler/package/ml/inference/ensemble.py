@@ -1,6 +1,7 @@
 """ML 特徴量アライメントとアンサンブル演算・予測区間算出 (Issue #714, #1151)"""
 
 import logging
+import weakref
 from typing import Any
 
 import numpy as np
@@ -8,9 +9,14 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
-_FEATURE_NAMES_CACHE: dict[int, list[str]] = {}
+_FEATURE_NAMES_CACHE: weakref.WeakKeyDictionary[Any, list[str]] = weakref.WeakKeyDictionary()
 DEFAULT_P10_Z_SCORE = 1.2816
 BASE_LOG_UNCERTAINTY = 0.05
+
+
+def clear_feature_names_cache() -> None:
+    """モデル特徴量名キャッシュを明示的にクリアする (Issues #2057, #2541)"""
+    _FEATURE_NAMES_CACHE.clear()
 
 
 def _extract_from_booster(model: Any) -> list[str] | None:
@@ -56,10 +62,13 @@ def _extract_from_attributes(model: Any) -> list[str] | None:
 
 
 def extract_expected_feature_names(model: Any) -> list[str] | None:
-    """モデルから期待される特徴量列名を抽出（モデルオブジェクト ID 単位でキャッシュ）"""
-    m_id = id(model)
-    if m_id in _FEATURE_NAMES_CACHE:
-        return _FEATURE_NAMES_CACHE[m_id]
+    """モデルから期待される特徴量列名を抽出（モデルオブジェクト弱参照単位でキャッシュ）"""
+    try:
+        cached = _FEATURE_NAMES_CACHE.get(model)
+        if cached is not None:
+            return cached
+    except TypeError:
+        cached = None
 
     names = _extract_from_attributes(model) or _extract_from_booster(model)
     if names is None:
@@ -68,7 +77,10 @@ def extract_expected_feature_names(model: Any) -> list[str] | None:
             names = extract_expected_feature_names(base_estimator)
 
     if names is not None:
-        _FEATURE_NAMES_CACHE[m_id] = names
+        try:
+            _FEATURE_NAMES_CACHE[model] = names
+        except TypeError:
+            pass
     return names
 
 
