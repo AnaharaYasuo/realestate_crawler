@@ -141,9 +141,12 @@ class ModelRegistry:
         """キャッシュ済みの学習済みモデル（一次・二次・P10）を解放して2GiB RAM制約下のピークメモリを抑える (Issue #1872)"""
         import gc
 
+        from package.ml.inference.ensemble import clear_feature_names_cache
+
         with self._lock:
             self._models.clear()
             self._p10_models.clear()
+            clear_feature_names_cache()
         gc.collect()
 
     def market_master(self) -> dict[str, Any]:
