@@ -240,14 +240,33 @@ def _slugify_step(step_name: str) -> str:
     return cleaned[:40] or "step"
 
 
+_MAINTENANCE_503_MARKERS = (
+    "HTTP Status 503",
+    "Service Unavailable",
+    "SiteMaintenanceException",
+    "Site Maintenance",
+    "システムメンテナンス",
+    "ホームページの利用停止",
+)
+
+
+def _is_site_maintenance_reason(reason: str) -> bool:
+    return any(marker in reason for marker in _MAINTENANCE_503_MARKERS)
+
+
 def group_instruction_targets(instruction: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Aggregate targets from instruction JSON by `(company, property_type)` key."""
     groups: dict[str, dict[str, Any]] = {}
+    maintenance_companies: set[str] = set()
     for target in instruction.get("targets", []) or []:
         reason = str(target.get("reason") or "")
         if "[source_data_invalid]" in reason:
             continue
         company = str(target.get("company") or "unknown").strip()
+        if _is_site_maintenance_reason(reason):
+            if company and company != "unknown":
+                maintenance_companies.add(company.lower())
+            continue
         prop_type = str(target.get("property_type") or "unknown").strip()
         key = f"{company}:{prop_type}"
         entry = groups.setdefault(
@@ -280,6 +299,9 @@ def group_instruction_targets(instruction: dict[str, Any]) -> dict[str, dict[str
             slug = BARGAIN_NOT_DELIVERED_STEP
         else:
             slug = _slugify_step(step_str)
+        step_company = slug.split("-", 1)[0]
+        if step_company in maintenance_companies:
+            continue
         key = f"pipeline:{slug}"
         groups[key] = {
             "company": "pipeline",

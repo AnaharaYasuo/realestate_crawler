@@ -70,11 +70,12 @@ def extract_expected_feature_names(model: Any) -> list[str] | None:
     except TypeError:
         cached = None
 
-    names = _extract_from_attributes(model) or _extract_from_booster(model)
+    base_estimator = getattr(model, "base_estimator", None)
+    names: list[str] | None = None
+    if base_estimator is not None and base_estimator is not model:
+        names = extract_expected_feature_names(base_estimator)
     if names is None:
-        base_estimator = getattr(model, "base_estimator", None)
-        if base_estimator is not None and base_estimator is not model:
-            names = extract_expected_feature_names(base_estimator)
+        names = _extract_from_attributes(model) or _extract_from_booster(model)
 
     if names is not None:
         try:
