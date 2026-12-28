@@ -29,3 +29,13 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
   - 各アイテムに `isDailyPick`, `slackNotifiedAt`, `recommendationReason`, `aiReport`（`summary`, `areaEvaluation`, `stationEvaluation`, `hazardEvaluation`, `propertySpecEvaluation`, `mansionMarketEvaluation`, `highestAndBestUse`, `positivePoints`, `negativePoints`, `danchouComment`）を含める。
   - `summary` に `dailyPicksCount`, `todayDailyPicksCount`, `latestSlackNotifiedAt` を追加する。
 - `docs/api/openapi.yaml` は `src/crawler/scripts/generate_swagger_spec.py` により同期する。
+
+## 5. 高速バックフィル・バルク Upsert 仕様（Issue #2593）
+
+- `package.ml.viewer_index_sync.bulk_sync_viewer_index`:
+  - 1 件ずつの `update_or_create` を廃止し、`ViewerPropertyIndex.objects.bulk_create(..., update_conflicts=True, update_fields=...)` によりバッチ単位（デフォルト 500 件）の一括 Upsert を実行する。
+  - DB バックエンドの `connection.features.supports_update_conflicts_with_target` を参照し、SQLite/PostgreSQL（`True`）では `unique_fields=["evaluation"]` を指定、MySQL（`False`）では省略して `ON DUPLICATE KEY UPDATE` を発行する。
+  - 同一バッチ内の `evaluation.id` 重複は後勝ちで排除し、`synced_at` を明示的に最新 UTC 時刻で更新する。
+- `scripts/maintenance/backfill_viewer_property_index.py`:
+  - `--batch-size`（デフォルト 500）、レジューム用 `--start-id`、日次割安ピックアップ先行同期用 `--recommended-only` をサポートする。
+  - 長時間バッチ規約（Issue #2530）に従い `PeriodicProgressReporter` で 30 分間隔の進捗報告を行う。

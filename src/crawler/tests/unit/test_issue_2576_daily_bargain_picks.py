@@ -251,3 +251,78 @@ def test_dispatch_single_recommendation_sets_timestamp_and_syncs_viewer_index():
     assert idx.is_slack_notified is True
     assert idx.slack_notified_at is not None
     assert idx.recommendation_reason == "P10割安テスト"
+
+
+def test_bulk_sync_viewer_index_upserts_in_single_bulk_query():
+    """Issue #2593: bulk_sync_viewer_index が bulk_create(update_conflicts=True) で一括作成・更新を行う。"""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from package.ml.viewer_index_sync import bulk_sync_viewer_index
+
+    props = [_make_prop(30 + i, price=7000 + i * 100) for i in range(5)]
+    evals = [_make_eval(p, is_slack_notified=(i % 2 == 0), recommendation_reason=f"理由{i}") for i, p in enumerate(props)]
+    prop_map = {ev.id: p for ev, p in zip(evals, props, strict=True)}
+
+    with CaptureQueriesContext(connection) as ctx:
+        # 同一 evaluation が重複して渡されても競合せず 5 件同期される
+        synced = bulk_sync_viewer_index([*evals, evals[0]], prop_map, batch_size=500)
+
+    assert synced == 5
+    assert ViewerPropertyIndex.objects.count() == 5
+    # viewer_property_index への書き込みが 1 クエリ（一括 Upsert）であること
+    vpi_queries = [q for q in ctx.captured_queries if "viewer_property_index" in q["sql"]]
+    assert len(vpi_queries) == 1
+
+    # 既存レコードの更新（Upsert）確認
+    evals[1].is_slack_notified = True
+    evals[1].recommendation_reason = "更新後理由"
+    evals[1].save(update_fields=["is_slack_notified", "recommendation_reason"])
+    synced2 = bulk_sync_viewer_index([evals[1]], {evals[1].id: props[1]}, batch_size=500)
+    assert synced2 == 1
+    updated = ViewerPropertyIndex.objects.get(evaluation=evals[1])
+    assert updated.is_slack_notified is True
+    assert updated.recommendation_reason == "更新後理由"
+
+
+def test_bulk_sync_viewer_index_omits_unique_fields_on_mysql_backend():
+    """Issue #2593: supports_update_conflicts_with_target=False (MySQL) では unique_fields を渡さない。"""
+    from django.db import connection
+    from package.ml.viewer_index_sync import bulk_sync_viewer_index
+
+    prop = _make_prop(40)
+    ev = _make_eval(prop, is_slack_notified=True)
+
+    with (
+        patch.object(connection.features, "supports_update_conflicts_with_target", False),
+        patch.object(ViewerPropertyIndex.objects, "bulk_create", return_value=[]) as mock_bulk,
+    ):
+        synced = bulk_sync_viewer_index([ev], {ev.id: prop}, batch_size=250)
+
+    assert synced == 1
+    mock_bulk.assert_called_once()
+    kwargs = mock_bulk.call_args.kwargs
+    assert kwargs["batch_size"] == 250
+    assert kwargs["update_conflicts"] is True
+    assert "unique_fields" not in kwargs
+    assert "synced_at" in kwargs["update_fields"]
+
+
+def test_backfill_viewer_index_supports_recommended_only_and_start_id():
+    """Issue #2593: backfill_viewer_index が recommended_only と start_id フィルタを適用する。"""
+    from scripts.maintenance.backfill_viewer_property_index import backfill_viewer_index
+
+    p1 = _make_prop(50)
+    e1 = _make_eval(p1, is_slack_notified=True)
+    p2 = _make_prop(51)
+    _e2 = _make_eval(p2, is_slack_notified=False)
+    p3 = _make_prop(52)
+    e3 = _make_eval(p3, is_slack_notified=True)
+
+    synced_rec = backfill_viewer_index(batch_size=10, recommended_only=True)
+    assert synced_rec == 2
+    assert set(ViewerPropertyIndex.objects.values_list("evaluation_id", flat=True)) == {e1.id, e3.id}
+
+    ViewerPropertyIndex.objects.all().delete()
+    synced_from = backfill_viewer_index(batch_size=10, start_id=e1.id)
+    assert synced_from == 2
+    assert e1.id not in set(ViewerPropertyIndex.objects.values_list("evaluation_id", flat=True))
