@@ -192,11 +192,42 @@ def test_legacy_fallback_daily_picks_includes_ai_report(client):
     assert items[0]["aiReport"]["danchouComment"] == "団長テストコメント"
 
 
-def test_dispatch_single_recommendation_sets_timestamp_and_syncs_viewer_index():
-    """send_recommendations の Slack 配信成功時に slack_notified_at と ViewerPropertyIndex が即時同期される。"""
+def test_dispatch_single_recommendation_skips_partial_sync_when_viewer_index_empty():
+    """Issue #2579: ViewerPropertyIndex が空(未バックフィル)時は部分同期を行わずレガシーフォールバックを維持する。"""
     from scripts.ops import send_recommendations as sr
 
     prop = _make_prop(20)
+    ev = _make_eval(prop, is_slack_notified=False)
+    assert ViewerPropertyIndex.objects.count() == 0
+
+    async def _fake_send(*_args, **_kwargs):
+        return True
+
+    with (
+        patch.object(sr, "send_slack_message", side_effect=_fake_send),
+        patch.object(sr, "_build_recommendation_msg", return_value="test msg"),
+        patch.object(sr, "_get_target_slack_channel", return_value="C_TEST"),
+        patch.object(sr.time, "sleep", return_value=None),
+    ):
+        ok = sr._dispatch_single_recommendation(ev, prop, "P10割安テスト(未バックフィル)", report_data={})
+
+    assert ok is True
+    ev.refresh_from_db()
+    assert ev.is_slack_notified is True
+    assert ev.slack_notified_at is not None
+    assert ev.recommendation_reason == "P10割安テスト(未バックフィル)"
+    assert ViewerPropertyIndex.objects.count() == 0
+
+
+def test_dispatch_single_recommendation_sets_timestamp_and_syncs_viewer_index():
+    """send_recommendations の Slack 配信成功時、バックフィル済みなら slack_notified_at と ViewerPropertyIndex が即時同期される。"""
+    from scripts.ops import send_recommendations as sr
+
+    seed_prop = _make_prop(21)
+    seed_ev = _make_eval(seed_prop, is_slack_notified=False)
+    sync_viewer_index_for_evaluation(seed_ev, seed_prop)
+
+    prop = _make_prop(22)
     ev = _make_eval(prop, is_slack_notified=False)
 
     async def _fake_send(*_args, **_kwargs):
