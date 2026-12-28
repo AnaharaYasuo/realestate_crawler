@@ -1249,6 +1249,13 @@ def _build_valuation_model_config_payload() -> dict:
                 for k, v in ml_constants.DCF_STRUCT_AGE_DECAY.items()
                 if k != "default"
             },
+            "demolition_unit_cost_man": {
+                k: float(v)
+                for k, v in ml_constants.DCF_DEMOLITION_UNIT_COST_MAN.items()
+                if k != "default"
+            },
+            "min_demolition_cost_man": float(ml_constants.DCF_MIN_DEMOLITION_COST_MAN),
+            "physical_floor_haircut": float(ml_constants.DCF_PHYSICAL_FLOOR_HAIRCUT),
             "policy": [
                 "ターゲットリーク完全遮断: 売出価格・掲載表面利回りは DCF 理論価格の入力から除外",
                 "100% 決定論的算定: 周辺賃料マスタ・地価・ハザード・構造係数のみで算出（LLM 不使用）",
@@ -1283,4 +1290,53 @@ def get_viewer_valuation_model_config():
         return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
     finally:
         close_old_connections()
+
+
+@viewer_api_bp.route(
+    "/api/viewer/properties/<int:evaluation_id>/dcf-breakdown",
+    methods=["GET", "OPTIONS"],
+)
+def get_viewer_property_dcf_breakdown(evaluation_id: int):
+    """Return deterministic 10-year DCF calculation breakdown for a single evaluated property (Issue #2599)."""
+    close_old_connections()
+    try:
+        from package.ml.dcf_valuation import evaluate_dcf_with_breakdown
+
+        ev = PropertyEvaluation.objects.filter(id=evaluation_id).first()
+        if ev is None:
+            return _error_response("Property evaluation not found.", 404)
+
+        props_by_eval_id = _batch_fetch_properties([ev])
+        prop = props_by_eval_id.get(ev.id)
+        if prop is None:
+            return _error_response("Source property record not found.", 404)
+
+        interior_score = _to_float(getattr(ev, "interior_score", None))
+        layout_score = _to_float(getattr(ev, "layout_score", None))
+        _, breakdown = evaluate_dcf_with_breakdown(
+            prop,
+            ev.property_type,
+            interior_score=interior_score if interior_score is not None else 3.0,
+            layout_score=layout_score if layout_score is not None else 3.0,
+        )
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "evaluation_id": int(ev.id),
+                    "company": str(ev.company or ""),
+                    "property_type": str(ev.property_type or ""),
+                    "property_name": str(getattr(prop, "propertyName", "") or ""),
+                    "stored_dcf_theoretical_price_man": _to_int(ev.dcf_theoretical_price),
+                    "breakdown": breakdown.to_dict(),
+                }
+            ),
+            200,
+        )
+    except Exception:
+        logger.exception("Failed to compute DCF breakdown for evaluation_id=%s", evaluation_id)
+        return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+    finally:
+        close_old_connections()
+
 
