@@ -188,3 +188,30 @@ class TestEstateScopeDadsDesignSystem:
         assert "44×44" in skill_text or "44x44" in skill_text
         assert "※" in skill_text
         assert "＊" in skill_text
+
+    def test_design_md_and_v2_hybrid_ui_external_design_alignment(self):
+        design_md_path = REPO_ROOT / "DESIGN.md"
+        external_doc_path = (
+            REPO_ROOT / "docs" / "external_design" / "estatescope_v2_hybrid_ui_external_design.md"
+        )
+        assert design_md_path.exists(), f"Missing root DESIGN.md: {design_md_path}"
+        assert external_doc_path.exists(), f"Missing v2 external design doc: {external_doc_path}"
+
+        design_md = design_md_path.read_text(encoding="utf-8")
+        external_doc = external_doc_path.read_text(encoding="utf-8")
+        stitch_url = "https://stitch.google.com/projects/16852926640442223814"
+
+        for token_hex in ("#00428c", "#000000", "#ffd43d", "#949494", "#7f7f7f", "#5109ad"):
+            assert token_hex in design_md.lower(), f"DESIGN.md missing DADS/owner token {token_hex}"
+        assert stitch_url in design_md
+        assert "tabular-nums" in design_md
+        assert "設定 > システム・管理者" in design_md
+        assert "※" in design_md
+        assert "＊" in design_md
+
+        assert stitch_url in external_doc
+        assert "01_Desktop_日次フィード_一般・会員版" in external_doc
+        assert "02_Desktop_日次フィード_オーナー版" in external_doc
+        assert "08_Desktop_条件プリセット・融資前提＆管理設定" in external_doc
+        assert "設定 > システム・管理者" in external_doc
+
