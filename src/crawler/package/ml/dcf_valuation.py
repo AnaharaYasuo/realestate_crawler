@@ -55,8 +55,11 @@ STRUCT_DEFAULT = "default"
 TERM_UNBUILDABLE = "再建築不可"
 
 from package.ml.constants import (
+    DCF_DEMOLITION_UNIT_COST_MAN as _DEMOLITION_UNIT_COST_MAN,
     DCF_DISCOUNT_ILLIQUIDITY_SPREAD_PCT as _DISCOUNT_ILLIQUIDITY_SPREAD_PCT,
     DCF_HOLDING_YEARS as _HOLDING_YEARS,
+    DCF_MIN_DEMOLITION_COST_MAN as _MIN_DEMOLITION_COST_MAN,
+    DCF_PHYSICAL_FLOOR_HAIRCUT as _PHYSICAL_FLOOR_HAIRCUT,
     DCF_RENTABLE_RATIO_DEV as _RENTABLE_RATIO_DEV,
     DCF_SELLING_COST_RATIO as _SELLING_COST_RATIO,
     DCF_STRUCT_AGE_DECAY as _STRUCT_AGE_DECAY,
@@ -81,6 +84,134 @@ class DCFValuationResult:
     expected_net_yield: float
     estimated_annual_rent: int
     dcf_theoretical_price: int
+
+
+@dataclass(slots=True, frozen=True)
+class DCFYearlyCashFlow:
+    """10年保有DCFの年次キャッシュフロー内訳 (万円, Issue #2599)"""
+
+    year: int
+    gross_rent_man: float
+    vacancy_rate_pct: float
+    effective_rent_man: float
+    opex_man: float
+    capex_man: float
+    land_rent_man: float
+    ncf_man: float
+    discount_factor: float
+    pv_ncf_man: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "year": self.year,
+            "gross_rent_man": self.gross_rent_man,
+            "vacancy_rate_pct": self.vacancy_rate_pct,
+            "effective_rent_man": self.effective_rent_man,
+            "opex_man": self.opex_man,
+            "capex_man": self.capex_man,
+            "land_rent_man": self.land_rent_man,
+            "ncf_man": self.ncf_man,
+            "discount_factor": self.discount_factor,
+            "pv_ncf_man": self.pv_ncf_man,
+        }
+
+
+@dataclass(slots=True, frozen=True)
+class DCFTerminalValueBreakdown:
+    """10年後出口価値（ターミナルバリュー）算出内訳 (万円, Issue #2599)"""
+
+    adopted_basis: str  # "income" | "physical_floor"
+    adopted_tv_man: float
+    discount_factor_y10: float
+    pv_terminal_man: float
+    year11_gross_rent_man: float
+    year11_vacancy_rate_pct: float
+    year11_ncf_man: float
+    exit_cap_rate_pct: float
+    exit_spread_pct: float
+    selling_cost_ratio_pct: float
+    income_tv_before_cost_man: float
+    income_tv_net_man: float
+    land_residual_man: float
+    bldg_residual_y10_man: float
+    demolition_cost_man: float
+    physical_floor_tv_net_man: float
+    physical_floor_haircut_ratio: float
+    physical_floor_haircut_tv_man: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "adopted_basis": self.adopted_basis,
+            "adopted_tv_man": self.adopted_tv_man,
+            "discount_factor_y10": self.discount_factor_y10,
+            "pv_terminal_man": self.pv_terminal_man,
+            "year11_gross_rent_man": self.year11_gross_rent_man,
+            "year11_vacancy_rate_pct": self.year11_vacancy_rate_pct,
+            "year11_ncf_man": self.year11_ncf_man,
+            "exit_cap_rate_pct": self.exit_cap_rate_pct,
+            "exit_spread_pct": self.exit_spread_pct,
+            "selling_cost_ratio_pct": self.selling_cost_ratio_pct,
+            "income_tv_before_cost_man": self.income_tv_before_cost_man,
+            "income_tv_net_man": self.income_tv_net_man,
+            "land_residual_man": self.land_residual_man,
+            "bldg_residual_y10_man": self.bldg_residual_y10_man,
+            "demolition_cost_man": self.demolition_cost_man,
+            "physical_floor_tv_net_man": self.physical_floor_tv_net_man,
+            "physical_floor_haircut_ratio": self.physical_floor_haircut_ratio,
+            "physical_floor_haircut_tv_man": self.physical_floor_haircut_tv_man,
+        }
+
+
+@dataclass(slots=True, frozen=True)
+class DCFBreakdown:
+    """10年保有DCF理論価格の完全計算内訳 (SSOT, Issue #2599)"""
+
+    dcf_theoretical_price_man: int
+    pv_ncf_total_man: float
+    pv_terminal_man: float
+    initial_capex_man: float
+    land_floor_fallback_applied: bool
+    unbuildable_tochi_cap_applied: bool
+    holding_years: int
+    expected_gross_yield_pct: float
+    expected_net_yield_pct: float
+    discount_rate_pct: float
+    discount_illiquidity_spread_pct: float
+    rent_decay_rate_pct: float
+    initial_vacancy_rate_pct: float
+    opex_ratio_pct: float
+    capex_ratio_pct: float
+    estimated_annual_rent_yen: int
+    estimated_annual_rent_man: float
+    annual_land_rent_man: float
+    terminal_value: DCFTerminalValueBreakdown
+    yearly_cash_flows: tuple[DCFYearlyCashFlow, ...]
+    property_assumptions: dict[str, Any]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "dcf_theoretical_price_man": self.dcf_theoretical_price_man,
+            "pv_ncf_total_man": self.pv_ncf_total_man,
+            "pv_terminal_man": self.pv_terminal_man,
+            "initial_capex_man": self.initial_capex_man,
+            "land_floor_fallback_applied": self.land_floor_fallback_applied,
+            "unbuildable_tochi_cap_applied": self.unbuildable_tochi_cap_applied,
+            "holding_years": self.holding_years,
+            "expected_gross_yield_pct": self.expected_gross_yield_pct,
+            "expected_net_yield_pct": self.expected_net_yield_pct,
+            "discount_rate_pct": self.discount_rate_pct,
+            "discount_illiquidity_spread_pct": self.discount_illiquidity_spread_pct,
+            "rent_decay_rate_pct": self.rent_decay_rate_pct,
+            "initial_vacancy_rate_pct": self.initial_vacancy_rate_pct,
+            "opex_ratio_pct": self.opex_ratio_pct,
+            "capex_ratio_pct": self.capex_ratio_pct,
+            "estimated_annual_rent_yen": self.estimated_annual_rent_yen,
+            "estimated_annual_rent_man": self.estimated_annual_rent_man,
+            "annual_land_rent_man": self.annual_land_rent_man,
+            "terminal_value": self.terminal_value.to_dict(),
+            "yearly_cash_flows": [row.to_dict() for row in self.yearly_cash_flows],
+            "property_assumptions": dict(self.property_assumptions),
+        }
 
 
 @dataclass(slots=True, frozen=True)
@@ -648,7 +779,10 @@ def _estimate_y10_residuals_and_initial_capex(
     bldg_area = raw_bldg if raw_bldg > 0.0 else 60.0
     age_y10 = ctx.chikunen + float(_HOLDING_YEARS)
     if age_y10 >= lifespan:
-        bldg_y10 = 0.0 if ctx.norm_type == PTYPE_MANSION else -max(80.0, bldg_area * 0.04)
+        demo_unit_cost = float(
+            _DEMOLITION_UNIT_COST_MAN.get(ctx.kouzou_cat, _DEMOLITION_UNIT_COST_MAN[STRUCT_DEFAULT])
+        )
+        bldg_y10 = 0.0 if ctx.norm_type == PTYPE_MANSION else -max(_MIN_DEMOLITION_COST_MAN, bldg_area * demo_unit_cost)
     else:
         bldg_y10 = bldg_area * unit_cost * ((lifespan - age_y10) / lifespan)
 
@@ -657,6 +791,172 @@ def _estimate_y10_residuals_and_initial_capex(
     if init_capex <= 0.0 and ctx.chikunen >= 32.0:
         init_capex = min(350.0, bldg_area * 1.8)
     return land_man, bldg_y10, init_capex
+
+
+def calculate_dcf_breakdown(
+    estimated_annual_rent: int,
+    expected_net_yield: float,
+    vacancy_rate: float,
+    opex_ratio: float,
+    annual_land_rent_yen: int,
+    land_residual_man: float,
+    bldg_residual_y10_man: float,
+    initial_capex_man: float = 0.0,
+    rent_decay_rate: float = 0.007,
+    capex_ratio: float = 0.04,
+    exit_spread_pct: float = 0.65,
+    expected_gross_yield: float = 0.0,
+    property_assumptions: dict[str, Any] | None = None,
+) -> DCFBreakdown:
+    """10年保有DCF法の完全計算内訳を単一ソース（SSOT）で算出する (Issue #2599)。"""
+    g0_man = max(0.0, float(estimated_annual_rent) / 10000.0)
+    land_rent_man = max(0.0, float(annual_land_rent_yen) / 10000.0)
+    discount_rate_pct = expected_net_yield + _DISCOUNT_ILLIQUIDITY_SPREAD_PCT
+    exit_cap_rate_pct = expected_net_yield + exit_spread_pct
+
+    if estimated_annual_rent <= 0 or expected_net_yield <= 0.0:
+        empty_tv = DCFTerminalValueBreakdown(
+            adopted_basis="income",
+            adopted_tv_man=0.0,
+            discount_factor_y10=0.0,
+            pv_terminal_man=0.0,
+            year11_gross_rent_man=0.0,
+            year11_vacancy_rate_pct=round(vacancy_rate * 100.0, 2),
+            year11_ncf_man=0.0,
+            exit_cap_rate_pct=round(exit_cap_rate_pct, 2),
+            exit_spread_pct=round(exit_spread_pct, 2),
+            selling_cost_ratio_pct=round(_SELLING_COST_RATIO * 100.0, 2),
+            income_tv_before_cost_man=0.0,
+            income_tv_net_man=0.0,
+            land_residual_man=round(land_residual_man, 1),
+            bldg_residual_y10_man=round(bldg_residual_y10_man, 1),
+            demolition_cost_man=round(max(0.0, -bldg_residual_y10_man), 1),
+            physical_floor_tv_net_man=0.0,
+            physical_floor_haircut_ratio=_PHYSICAL_FLOOR_HAIRCUT,
+            physical_floor_haircut_tv_man=0.0,
+        )
+        return DCFBreakdown(
+            dcf_theoretical_price_man=0,
+            pv_ncf_total_man=0.0,
+            pv_terminal_man=0.0,
+            initial_capex_man=round(initial_capex_man, 1),
+            land_floor_fallback_applied=False,
+            unbuildable_tochi_cap_applied=False,
+            holding_years=_HOLDING_YEARS,
+            expected_gross_yield_pct=round(expected_gross_yield, 2),
+            expected_net_yield_pct=round(expected_net_yield, 2),
+            discount_rate_pct=round(discount_rate_pct, 2),
+            discount_illiquidity_spread_pct=round(_DISCOUNT_ILLIQUIDITY_SPREAD_PCT, 2),
+            rent_decay_rate_pct=round(rent_decay_rate * 100.0, 2),
+            initial_vacancy_rate_pct=round(vacancy_rate * 100.0, 2),
+            opex_ratio_pct=round(opex_ratio * 100.0, 2),
+            capex_ratio_pct=round(capex_ratio * 100.0, 2),
+            estimated_annual_rent_yen=max(0, int(estimated_annual_rent)),
+            estimated_annual_rent_man=round(g0_man, 1),
+            annual_land_rent_man=round(land_rent_man, 1),
+            terminal_value=empty_tv,
+            yearly_cash_flows=(),
+            property_assumptions=dict(property_assumptions or {}),
+        )
+
+    discount_rate = discount_rate_pct / 100.0
+    exit_cap_rate = exit_cap_rate_pct / 100.0
+
+    pv_ncf_sum = 0.0
+    yearly_rows: list[DCFYearlyCashFlow] = []
+    for t in range(1, _HOLDING_YEARS + 1):
+        gt = g0_man * ((1.0 - rent_decay_rate) ** (t - 1))
+        vt = min(0.28, vacancy_rate + 0.0025 * (t - 1))
+        eff_rent = gt * (1.0 - vt)
+        opex_t = gt * opex_ratio
+        capex_t = gt * capex_ratio
+        ncf_t = gt * (1.0 - vt - opex_ratio - capex_ratio) - land_rent_man
+        df_t = 1.0 / ((1.0 + discount_rate) ** t)
+        pv_t = ncf_t * df_t
+        pv_ncf_sum += pv_t
+        yearly_rows.append(
+            DCFYearlyCashFlow(
+                year=t,
+                gross_rent_man=round(gt, 1),
+                vacancy_rate_pct=round(vt * 100.0, 2),
+                effective_rent_man=round(eff_rent, 1),
+                opex_man=round(opex_t, 1),
+                capex_man=round(capex_t, 1),
+                land_rent_man=round(land_rent_man, 1),
+                ncf_man=round(ncf_t, 1),
+                discount_factor=round(df_t, 4),
+                pv_ncf_man=round(pv_t, 1),
+            )
+        )
+
+    g11 = g0_man * ((1.0 - rent_decay_rate) ** _HOLDING_YEARS)
+    v11 = min(0.30, vacancy_rate + 0.0025 * _HOLDING_YEARS)
+    ncf_11 = max(0.0, g11 * (1.0 - v11 - opex_ratio - capex_ratio) - land_rent_man)
+    income_tv_before_cost = ncf_11 / exit_cap_rate
+    income_tv = income_tv_before_cost * (1.0 - _SELLING_COST_RATIO)
+    physical_floor_tv = max(0.0, land_residual_man + bldg_residual_y10_man) * (1.0 - _SELLING_COST_RATIO)
+    physical_floor_haircut_tv = physical_floor_tv * _PHYSICAL_FLOOR_HAIRCUT
+
+    if physical_floor_haircut_tv > income_tv:
+        adopted_basis = "physical_floor"
+        terminal_value = physical_floor_haircut_tv
+    else:
+        adopted_basis = "income"
+        terminal_value = income_tv
+
+    df_10 = 1.0 / ((1.0 + discount_rate) ** _HOLDING_YEARS)
+    pv_tv = terminal_value * df_10
+
+    total_dcf_man = pv_ncf_sum + pv_tv - initial_capex_man
+    land_floor_fallback_applied = False
+    if total_dcf_man <= 0.0 and land_residual_man > 0.0:
+        total_dcf_man = land_residual_man * 0.65
+        land_floor_fallback_applied = True
+
+    tv_breakdown = DCFTerminalValueBreakdown(
+        adopted_basis=adopted_basis,
+        adopted_tv_man=round(terminal_value, 1),
+        discount_factor_y10=round(df_10, 4),
+        pv_terminal_man=round(pv_tv, 1),
+        year11_gross_rent_man=round(g11, 1),
+        year11_vacancy_rate_pct=round(v11 * 100.0, 2),
+        year11_ncf_man=round(ncf_11, 1),
+        exit_cap_rate_pct=round(exit_cap_rate_pct, 2),
+        exit_spread_pct=round(exit_spread_pct, 2),
+        selling_cost_ratio_pct=round(_SELLING_COST_RATIO * 100.0, 2),
+        income_tv_before_cost_man=round(income_tv_before_cost, 1),
+        income_tv_net_man=round(income_tv, 1),
+        land_residual_man=round(land_residual_man, 1),
+        bldg_residual_y10_man=round(bldg_residual_y10_man, 1),
+        demolition_cost_man=round(max(0.0, -bldg_residual_y10_man), 1),
+        physical_floor_tv_net_man=round(physical_floor_tv, 1),
+        physical_floor_haircut_ratio=_PHYSICAL_FLOOR_HAIRCUT,
+        physical_floor_haircut_tv_man=round(physical_floor_haircut_tv, 1),
+    )
+
+    return DCFBreakdown(
+        dcf_theoretical_price_man=max(0, round(total_dcf_man)),
+        pv_ncf_total_man=round(pv_ncf_sum, 1),
+        pv_terminal_man=round(pv_tv, 1),
+        initial_capex_man=round(initial_capex_man, 1),
+        land_floor_fallback_applied=land_floor_fallback_applied,
+        unbuildable_tochi_cap_applied=False,
+        holding_years=_HOLDING_YEARS,
+        expected_gross_yield_pct=round(expected_gross_yield, 2),
+        expected_net_yield_pct=round(expected_net_yield, 2),
+        discount_rate_pct=round(discount_rate_pct, 2),
+        discount_illiquidity_spread_pct=round(_DISCOUNT_ILLIQUIDITY_SPREAD_PCT, 2),
+        rent_decay_rate_pct=round(rent_decay_rate * 100.0, 2),
+        initial_vacancy_rate_pct=round(vacancy_rate * 100.0, 2),
+        opex_ratio_pct=round(opex_ratio * 100.0, 2),
+        capex_ratio_pct=round(capex_ratio * 100.0, 2),
+        estimated_annual_rent_yen=int(estimated_annual_rent),
+        estimated_annual_rent_man=round(g0_man, 1),
+        annual_land_rent_man=round(land_rent_man, 1),
+        terminal_value=tv_breakdown,
+        yearly_cash_flows=tuple(yearly_rows),
+        property_assumptions=dict(property_assumptions or {}),
+    )
 
 
 def calculate_dcf_theoretical_price(
@@ -673,33 +973,19 @@ def calculate_dcf_theoretical_price(
     exit_spread_pct: float = 0.65,
 ) -> int:
     """10年保有DCF法により割引現在価値＋10年後復帰価値からDCF理論価格（万円）を逆算する。"""
-    if estimated_annual_rent <= 0 or expected_net_yield <= 0.0:
-        return 0
-
-    g0_man = float(estimated_annual_rent) / 10000.0
-    land_rent_man = float(annual_land_rent_yen) / 10000.0
-    discount_rate = (expected_net_yield + _DISCOUNT_ILLIQUIDITY_SPREAD_PCT) / 100.0
-    exit_cap_rate = (expected_net_yield + exit_spread_pct) / 100.0
-
-    pv_ncf_sum = 0.0
-    for t in range(1, _HOLDING_YEARS + 1):
-        gt = g0_man * ((1.0 - rent_decay_rate) ** (t - 1))
-        vt = min(0.28, vacancy_rate + 0.0025 * (t - 1))
-        ncf_t = gt * (1.0 - vt - opex_ratio - capex_ratio) - land_rent_man
-        pv_ncf_sum += ncf_t / ((1.0 + discount_rate) ** t)
-
-    g11 = g0_man * ((1.0 - rent_decay_rate) ** _HOLDING_YEARS)
-    v11 = min(0.30, vacancy_rate + 0.0025 * _HOLDING_YEARS)
-    ncf_11 = max(0.0, g11 * (1.0 - v11 - opex_ratio - capex_ratio) - land_rent_man)
-    income_tv = (ncf_11 / exit_cap_rate) * (1.0 - _SELLING_COST_RATIO)
-    physical_floor_tv = max(0.0, land_residual_man + bldg_residual_y10_man) * (1.0 - _SELLING_COST_RATIO)
-    terminal_value = max(income_tv, physical_floor_tv * 0.85)
-    pv_tv = terminal_value / ((1.0 + discount_rate) ** _HOLDING_YEARS)
-
-    total_dcf_man = pv_ncf_sum + pv_tv - initial_capex_man
-    if total_dcf_man <= 0.0 and land_residual_man > 0.0:
-        total_dcf_man = land_residual_man * 0.65
-    return max(0, round(total_dcf_man))
+    return calculate_dcf_breakdown(
+        estimated_annual_rent=estimated_annual_rent,
+        expected_net_yield=expected_net_yield,
+        vacancy_rate=vacancy_rate,
+        opex_ratio=opex_ratio,
+        annual_land_rent_yen=annual_land_rent_yen,
+        land_residual_man=land_residual_man,
+        bldg_residual_y10_man=bldg_residual_y10_man,
+        initial_capex_man=initial_capex_man,
+        rent_decay_rate=rent_decay_rate,
+        capex_ratio=capex_ratio,
+        exit_spread_pct=exit_spread_pct,
+    ).dcf_theoretical_price_man
 
 
 def _resolve_rent_decay_and_capex_ratio(ctx: _PropertyContext) -> tuple[float, float]:
@@ -720,16 +1006,18 @@ def _resolve_rent_decay_and_capex_ratio(ctx: _PropertyContext) -> tuple[float, f
     return rent_decay, capex_ratio
 
 
-def evaluate_dcf_and_yields(
+def evaluate_dcf_with_breakdown(
     property_obj: Any,
     property_type: str,
     interior_score: float = 3.0,
     layout_score: float = 3.0,
-) -> DCFValuationResult:
+) -> tuple[DCFValuationResult, DCFBreakdown]:
     """
-    単一物件オブジェクトまたは辞書に対して、AI不使用で期待表面利回り・期待実質利回り・想定年間賃料・10年DCF理論価格を算出する。
+    単一物件オブジェクトまたは辞書に対して、AI不使用で期待利回り・想定年間賃料・10年DCF理論価格と
+    その完全計算内訳（DCFBreakdown）を単一ソースで算出する (Issue #2599)。
     """
     ctx = _build_property_context(property_obj, property_type)
+    rentable_area, _ = _resolve_rent_areas(property_obj, ctx)
     annual_rent = estimate_market_rent(
         property_obj, property_type, interior_score=interior_score, layout_score=layout_score, _ctx=ctx
     )
@@ -740,8 +1028,24 @@ def evaluate_dcf_and_yields(
     land_res_man, bldg_y10_man, init_capex_man = _estimate_y10_residuals_and_initial_capex(property_obj, ctx)
     rent_decay, capex_ratio = _resolve_rent_decay_and_capex_ratio(ctx)
     exit_spread = 0.50 if ctx.kouzou_cat in (STRUCT_RC, STRUCT_SRC) else 0.75
+    lifespan = float(LIFESPAN.get(ctx.kouzou_cat, 30))
+    demo_unit_cost = float(
+        _DEMOLITION_UNIT_COST_MAN.get(ctx.kouzou_cat, _DEMOLITION_UNIT_COST_MAN[STRUCT_DEFAULT])
+    )
+    prop_assumptions = {
+        "property_type": ctx.norm_type,
+        "structure": ctx.kouzou_cat,
+        "age_years": round(ctx.chikunen, 1),
+        "lifespan_years": int(lifespan),
+        "rentable_area_m2": round(rentable_area, 1),
+        "land_area_m2": round(ctx.tochi_area, 1),
+        "building_area_m2": round(ctx.senyu_area if ctx.norm_type == PTYPE_MANSION else ctx.tatemono_area, 1),
+        "avg_land_price_yen_m2": round(ctx.avg_land_price),
+        "demolition_unit_cost_man_per_m2": demo_unit_cost,
+        "future_pop_change_pct": round(ctx.future_pop_change, 2),
+    }
 
-    dcf_price = calculate_dcf_theoretical_price(
+    breakdown = calculate_dcf_breakdown(
         estimated_annual_rent=annual_rent,
         expected_net_yield=net_yield,
         vacancy_rate=vac_rate,
@@ -753,15 +1057,59 @@ def evaluate_dcf_and_yields(
         rent_decay_rate=rent_decay,
         capex_ratio=capex_ratio,
         exit_spread_pct=exit_spread,
+        expected_gross_yield=gross_yield,
+        property_assumptions=prop_assumptions,
     )
+    dcf_price = breakdown.dcf_theoretical_price_man
     if ctx.norm_type == PTYPE_TOCHI and (
         TERM_UNBUILDABLE in ctx.combined_text or ctx.effective_land_price_multiplier < 0.60
     ):
-        dcf_price = min(dcf_price, max(1, round(land_res_man * 0.85)))
+        capped_price = min(dcf_price, max(1, round(land_res_man * 0.85)))
+        if capped_price != dcf_price:
+            dcf_price = capped_price
+            breakdown = DCFBreakdown(
+                dcf_theoretical_price_man=dcf_price,
+                pv_ncf_total_man=breakdown.pv_ncf_total_man,
+                pv_terminal_man=breakdown.pv_terminal_man,
+                initial_capex_man=breakdown.initial_capex_man,
+                land_floor_fallback_applied=breakdown.land_floor_fallback_applied,
+                unbuildable_tochi_cap_applied=True,
+                holding_years=breakdown.holding_years,
+                expected_gross_yield_pct=breakdown.expected_gross_yield_pct,
+                expected_net_yield_pct=breakdown.expected_net_yield_pct,
+                discount_rate_pct=breakdown.discount_rate_pct,
+                discount_illiquidity_spread_pct=breakdown.discount_illiquidity_spread_pct,
+                rent_decay_rate_pct=breakdown.rent_decay_rate_pct,
+                initial_vacancy_rate_pct=breakdown.initial_vacancy_rate_pct,
+                opex_ratio_pct=breakdown.opex_ratio_pct,
+                capex_ratio_pct=breakdown.capex_ratio_pct,
+                estimated_annual_rent_yen=breakdown.estimated_annual_rent_yen,
+                estimated_annual_rent_man=breakdown.estimated_annual_rent_man,
+                annual_land_rent_man=breakdown.annual_land_rent_man,
+                terminal_value=breakdown.terminal_value,
+                yearly_cash_flows=breakdown.yearly_cash_flows,
+                property_assumptions=breakdown.property_assumptions,
+            )
 
-    return DCFValuationResult(
+    result = DCFValuationResult(
         expected_gross_yield=gross_yield,
         expected_net_yield=net_yield,
         estimated_annual_rent=annual_rent,
         dcf_theoretical_price=dcf_price,
     )
+    return result, breakdown
+
+
+def evaluate_dcf_and_yields(
+    property_obj: Any,
+    property_type: str,
+    interior_score: float = 3.0,
+    layout_score: float = 3.0,
+) -> DCFValuationResult:
+    """
+    単一物件オブジェクトまたは辞書に対して、AI不使用で期待表面利回り・期待実質利回り・想定年間賃料・10年DCF理論価格を算出する。
+    """
+    result, _ = evaluate_dcf_with_breakdown(
+        property_obj, property_type, interior_score=interior_score, layout_score=layout_score
+    )
+    return result

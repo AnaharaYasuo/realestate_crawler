@@ -413,7 +413,7 @@ def _get_viewer_api_paths():
             "get": {
                 "tags": ["Viewer"],
                 "summary": "DCF・ML計算モデル前提パラメータ取得",
-                "description": "10年保有DCF理論価格モデルおよび4モデルアンサンブルML査定（P10下限予測）の計算前提・採用定数を返却します。",
+                "description": "10年保有DCF理論価格モデル（構造別解体単価含む）および4モデルアンサンブルML査定（P10下限予測）の計算前提・採用定数を返却します。",
                 "security": viewer_security,
                 "responses": {
                     "200": {
@@ -434,6 +434,53 @@ def _get_viewer_api_paths():
                             }
                         },
                     },
+                    **error_responses,
+                },
+            }
+        },
+        "/api/viewer/properties/{evaluation_id}/dcf-breakdown": {
+            "get": {
+                "tags": [TAG_VIEWER],
+                "summary": "単一物件の10年DCF理論価格 完全計算内訳を取得",
+                "description": (
+                    "対象評価レコードの元物件データから決定論的・AI不使用で10年保有DCF理論価格を再算出し、"
+                    "10年純収益PV・10年後出口PV（収益復帰価格 vs 土地建物残存フロア・解体費）・初期改修/開発費・"
+                    "採用前提パラメータ・1〜10年次キャッシュフロー推移を返却します (Issue #2599)。"
+                ),
+                "security": viewer_security,
+                "parameters": [
+                    {
+                        "name": "evaluation_id",
+                        "in": IN_PATH,
+                        "required": True,
+                        "schema": {"type": TYPE_INTEGER},
+                        "description": "PropertyEvaluation レコード ID",
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "DCF完全計算内訳取得成功",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {
+                                    "type": TYPE_OBJECT,
+                                    "properties": {
+                                        "success": {"type": TYPE_BOOLEAN},
+                                        "evaluation_id": {"type": TYPE_INTEGER},
+                                        "company": {"type": TYPE_STRING},
+                                        "property_type": {"type": TYPE_STRING},
+                                        "property_name": {"type": TYPE_STRING},
+                                        "stored_dcf_theoretical_price_man": {
+                                            "type": TYPE_INTEGER,
+                                            "nullable": True,
+                                        },
+                                        "breakdown": {"type": TYPE_OBJECT},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "404": {"$ref": REF_ERROR_RESPONSE},
                     **error_responses,
                 },
             }
@@ -1111,6 +1158,10 @@ def get_openapi_spec_dict():
                                                         "type": "integer",
                                                         "description": "10年保有DCF法により逆算したDCF理論価格（万円） ※AI不使用",
                                                         "example": 4520
+                                                    },
+                                                    "dcf_breakdown": {
+                                                        "type": "object",
+                                                        "description": "10年保有DCF理論価格の完全計算内訳（10年純収益PV・10年後出口PV・解体費・年次CF推移）"
                                                     }
                                                 }
                                             }
@@ -1563,6 +1614,10 @@ def get_openapi_spec_dict():
                                         "type": "integer",
                                         "description": "10年保有DCF法により逆算したDCF理論価格（万円） ※AI不使用",
                                         "example": 4520
+                                    },
+                                    "dcf_breakdown": {
+                                        "type": "object",
+                                        "description": "10年保有DCF理論価格の完全計算内訳（10年純収益PV・10年後出口PV・解体費・年次CF推移）"
                                     },
                                     "message": {
                                         "type": "string",
