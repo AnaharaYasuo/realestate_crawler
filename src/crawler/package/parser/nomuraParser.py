@@ -27,6 +27,9 @@ from package.api.differential import ListItem
 
 JAVASCRIPT_PREFIX = "javascript:"
 NOMU_BASE_URL = "https://www.nomu.com"
+NOMU_PRO_BUKKEN_LOCAL_ID_PATH = "/pro/bukken_local_id/"
+NOMU_PRO_DETAIL_PATH = "/pro/detail/"
+NOMU_DETAIL_PATH_TOKENS = (NOMU_PRO_BUKKEN_LOCAL_ID_PATH, NOMU_PRO_DETAIL_PATH, "/id/")
 
 
 class NomuraParser(InvestmentParser):
@@ -339,7 +342,7 @@ class NomuraParser(InvestmentParser):
             return ""
         if "/pro/contents/" in path or path.rstrip("/") == "/pro/contents":
             return ""
-        if not any(tok in path for tok in ("/pro/bukken_local_id/", "/pro/detail/", "/id/")):
+        if not any(tok in path for tok in NOMU_DETAIL_PATH_TOKENS):
             return ""
         return full_url
 
@@ -444,7 +447,7 @@ class NomuraParser(InvestmentParser):
             href = href.split("?")[0]
             if any(
                 skip in href
-                for skip in ("/id/", "/pro/detail/", "/pro/bukken_local_id/", "/library/", "SearchList")
+                for skip in (*NOMU_DETAIL_PATH_TOKENS, "/library/", "SearchList")
             ):
                 continue
             if href.startswith("/"):
@@ -1150,7 +1153,7 @@ class NomuraInvestmentParser(NomuraParser, InvestmentParserBase):
         path = urllib.parse.urlparse(str(url)).path or ""
         if "/pro/" not in path:
             return False
-        return not any(tok in path for tok in ("/pro/bukken_local_id/", "/pro/detail/", "/id/"))
+        return not any(tok in path for tok in NOMU_DETAIL_PATH_TOKENS)
 
     def _guard_non_detail_pro_page(self, item, response) -> None:
         page_url = getattr(item, "pageUrl", "") or ""
