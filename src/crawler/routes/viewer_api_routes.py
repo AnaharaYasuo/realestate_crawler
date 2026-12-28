@@ -1015,3 +1015,61 @@ def manage_viewer_recommendation_filters():
         return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
     finally:
         close_old_connections()
+
+
+def _build_valuation_model_config_payload() -> dict:
+    """Build canonical DCF & ML valuation model assumptions payload from live constants (Issue #2581)."""
+    from package.ml import constants as ml_constants
+
+    return {
+        "dcf": {
+            "holding_years": int(ml_constants.DCF_HOLDING_YEARS),
+            "discount_illiquidity_spread_pct": float(ml_constants.DCF_DISCOUNT_ILLIQUIDITY_SPREAD_PCT),
+            "selling_cost_ratio": float(ml_constants.DCF_SELLING_COST_RATIO),
+            "rentable_ratio_dev": float(ml_constants.DCF_RENTABLE_RATIO_DEV),
+            "struct_rent_factor": {
+                k: float(v)
+                for k, v in ml_constants.DCF_STRUCT_RENT_FACTOR.items()
+                if k != "default"
+            },
+            "struct_cap_spread_pct": {
+                k: float(v)
+                for k, v in ml_constants.DCF_STRUCT_CAP_SPREAD.items()
+                if k != "default"
+            },
+            "struct_age_decay": {
+                k: [float(v[0]), float(v[1])]
+                for k, v in ml_constants.DCF_STRUCT_AGE_DECAY.items()
+                if k != "default"
+            },
+            "policy": [
+                "ターゲットリーク完全遮断: 売出価格・掲載表面利回りは DCF 理論価格の入力から除外",
+                "100% 決定論的算定: 周辺賃料マスタ・地価・ハザード・構造係数のみで算出（LLM 不使用）",
+            ],
+        },
+        "ml": {
+            "algos": ["LightGBM", "XGBoost", "CatBoost", "RandomForest"],
+            "stages": ["first (特徴量一次予測)", "second (スタッキング補正)"],
+            "cv_strategy": "GroupKFold（同一マンション/近接グループリーク防止）",
+            "decision_quantile": "P10（下限予測値によるリスク調整後お宝判定）",
+            "portal_count": len(ml_constants.COMPANIES),
+            "ensemble_weights": {
+                ptype: {algo: float(w) for algo, w in weights.items()}
+                for ptype, weights in ml_constants.DEFAULT_ENSEMBLE_WEIGHTS.items()
+            },
+        },
+    }
+
+
+@viewer_api_bp.route(
+    "/api/viewer/valuation-model-config",
+    methods=["GET", "OPTIONS"],
+)
+def get_viewer_valuation_model_config():
+    """Return live DCF and ML valuation model assumptions for Viewer UI (/settings/valuation)."""
+    try:
+        return jsonify(_build_valuation_model_config_payload()), 200
+    except Exception:
+        logger.exception("Failed to build valuation model config payload")
+        return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+

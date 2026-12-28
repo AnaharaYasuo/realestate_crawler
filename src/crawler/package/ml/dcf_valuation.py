@@ -54,37 +54,15 @@ STRUCT_RC = "RC"
 STRUCT_DEFAULT = "default"
 TERM_UNBUILDABLE = "再建築不可"
 
-_HOLDING_YEARS = 10
-_DISCOUNT_ILLIQUIDITY_SPREAD_PCT = 0.40
-_SELLING_COST_RATIO = 0.035
-_RENTABLE_RATIO_DEV = 0.82
-
-_STRUCT_RENT_FACTOR: dict[str, float] = {
-    STRUCT_SRC: 1.07,
-    STRUCT_RC: 1.05,
-    "S": 1.01,
-    "LS": 0.99,
-    "W": 0.95,
-    STRUCT_DEFAULT: 0.98,
-}
-
-_STRUCT_AGE_DECAY: dict[str, tuple[float, float]] = {
-    STRUCT_SRC: (0.0070, 0.66),
-    STRUCT_RC: (0.0075, 0.65),
-    "S": (0.0090, 0.60),
-    "LS": (0.0095, 0.58),
-    "W": (0.0110, 0.54),
-    STRUCT_DEFAULT: (0.0095, 0.58),
-}
-
-_STRUCT_CAP_SPREAD: dict[str, float] = {
-    STRUCT_SRC: -0.10,
-    STRUCT_RC: 0.00,
-    "S": 0.30,
-    "LS": 0.45,
-    "W": 0.70,
-    STRUCT_DEFAULT: 0.35,
-}
+from package.ml.constants import (
+    DCF_DISCOUNT_ILLIQUIDITY_SPREAD_PCT as _DISCOUNT_ILLIQUIDITY_SPREAD_PCT,
+    DCF_HOLDING_YEARS as _HOLDING_YEARS,
+    DCF_RENTABLE_RATIO_DEV as _RENTABLE_RATIO_DEV,
+    DCF_SELLING_COST_RATIO as _SELLING_COST_RATIO,
+    DCF_STRUCT_AGE_DECAY as _STRUCT_AGE_DECAY,
+    DCF_STRUCT_CAP_SPREAD as _STRUCT_CAP_SPREAD,
+    DCF_STRUCT_RENT_FACTOR as _STRUCT_RENT_FACTOR,
+)
 
 _RENO_CAPEX_MAN: dict[str, float] = {
     "tier_none": 0.0,
