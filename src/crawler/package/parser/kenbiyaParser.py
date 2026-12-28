@@ -73,6 +73,7 @@ KENPEI_YOUSEKI_FULL = "建ぺい率/容積率"
 SOUKOSU_REGEX = r"総戸数(\d+)戸"
 RATE_LIMITED_KENBIYA_PREFIX = "Rate limited (429) on Kenbiya: "
 KENBIYA_HOME_URL = "https://www.kenbiya.com/"
+_DISABLE_AUTOMATION_ARG = "--disable-blink-features=AutomationControlled"
 DEFAULT_KENBIYA_PPPOE_WAIT_SECONDS: float = DEFAULT_PPPOE_ROTATE_WAIT_SEC
 _KENBIYA_RATIO_SPLIT_RE = re.compile(r"[／/・]")
 _KENBIYA_MAGUCHI_RE = re.compile(
@@ -687,7 +688,7 @@ class KenbiyaParserBase(ParserBase):
         launch_kwargs: dict[str, Any] = {
             "headless": True,
             "args": [
-                "--disable-blink-features=AutomationControlled",
+                _DISABLE_AUTOMATION_ARG,
                 "--no-sandbox",
                 "--disable-setuid-sandbox",
                 "--disable-dev-shm-usage",
@@ -858,7 +859,7 @@ class KenbiyaParserBase(ParserBase):
         launch_kwargs: dict[str, Any] = {
             "channel": "chrome",
             "headless": False,
-            "args": ["--disable-blink-features=AutomationControlled"],
+            "args": [_DISABLE_AUTOMATION_ARG],
         }
         if proxy_url:
             launch_kwargs["proxy"] = {"server": proxy_url}
@@ -877,7 +878,7 @@ class KenbiyaParserBase(ParserBase):
         launch_kwargs: dict[str, Any] = {
             "channel": "chrome",
             "headless": False,
-            "args": ["--disable-blink-features=AutomationControlled"],
+            "args": [_DISABLE_AUTOMATION_ARG],
         }
         if proxy_url:
             launch_kwargs["proxy"] = {"server": proxy_url}
