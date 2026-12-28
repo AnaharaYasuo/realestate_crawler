@@ -409,6 +409,31 @@ def _get_viewer_api_paths():
             }
         },
         "/api/viewer/recommendation-filters": _get_recommendation_filters_path_spec(viewer_security),
+        "/api/viewer/valuation-model-config": {
+            "get": {
+                "tags": ["Viewer"],
+                "summary": "DCF・ML計算モデル前提パラメータ取得",
+                "description": "10年保有DCF理論価格モデルおよび4モデルアンサンブルML査定（P10下限予測）の計算前提・採用定数を返却します。",
+                "security": viewer_security,
+                "responses": {
+                    "200": {
+                        "description": "計算モデル前提パラメータ取得成功",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "dcf": {"type": "object"},
+                                        "ml": {"type": "object"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    **error_responses,
+                },
+            }
+        },
     }
 
 
