@@ -124,12 +124,10 @@ flowchart TD
 - `vpc_access` の `connector` を廃止し、Direct VPC Egress (`network_interfaces`) によるサブネット直接接続への切り替え。
 - 常時稼働する VPC Access Connector (e2-micro 2台) の固定費（約 \$16/月）を削減。
 
-### 4.3 日中帯稼働監視アラート (`alerting.tf`)
-- メトリクス: `compute.googleapis.com/instance_group/size`
-- フィルタ: `resource.type="gce_instance_group_manager" AND resource.labels.instance_group_manager_name="proxysql-mig-prod"`
-- 条件: 閾値 `size > 0`
-- アラート重要度: `ERROR`
-- 目的: セーフティネットをもすり抜ける異常の早期人手介入。
+### 4.3 日中帯稼働監視アラート (`alerting.tf`) — 廃止 (#2563)
+- `proxysql_zombie_running_alert` (`compute.googleapis.com/instance/uptime > 0`, `duration = 900s`) は時間帯フィルタがなく、通常のクロール・バッチ処理で 15 分以上稼働するたびに不要な ERROR メールが発報されるため廃止 (#2563)。
+- ProxySQL の停止漏れ防止は `ensure_resources_stopped.py`（Safety-Net・最大稼働時間超過時の強制停止および Slack 通知）で担保する。
+- ProxySQL のエラーログ監視 (`proxysql_unhealthy_alert`) は引き続き有効。
 
 ### 4.4 統一ラベル仕様 (`variables.tf`, `main.tf`)
 すべての主要リソースに以下を付与：
