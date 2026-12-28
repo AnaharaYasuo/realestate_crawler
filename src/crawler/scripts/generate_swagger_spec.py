@@ -425,6 +425,10 @@ def _get_viewer_api_paths():
                                     "properties": {
                                         "dcf": {"type": "object"},
                                         "ml": {"type": "object"},
+                                        "reference_masters": {
+                                            "type": "array",
+                                            "items": {"type": "object"},
+                                        },
                                     },
                                 }
                             }

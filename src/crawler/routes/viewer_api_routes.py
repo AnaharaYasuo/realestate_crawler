@@ -1017,8 +1017,146 @@ def manage_viewer_recommendation_filters():
         close_old_connections()
 
 
+_REFERENCE_MASTER_SPECS: tuple[tuple[str, str, str, str, str, str], ...] = (
+    (
+        "rent_market_potential",
+        "周辺賃料相場マスタ",
+        "賃料・収益",
+        "rent_market_potential",
+        "自社DB集計: 日次 / 外部メッシュ: 週次",
+        "市区町村・構造・広さ別の想定賃料単価を参照し、DCF理論価格の年間収入と期待利回りを算出します。",
+    ),
+    (
+        "cap_rate_benchmark_potential",
+        "期待利回りベンチマーク",
+        "賃料・収益",
+        "cap_rate_benchmark_potential",
+        "日次同期",
+        "エリア別の基準キャップレート（還元利回り）を供給し、DCFの割引率・出口還元率の基準にします。",
+    ),
+    (
+        "land_price_potential",
+        "市区町村 地価公示・基準地価",
+        "地価・積算",
+        "land_price_potential",
+        "月次（公表期 14日TTL）",
+        "国交省 L01/L02 の市区町村平均地価・前年比上昇率を参照し、積算価格やエリア成長性を評価します。",
+    ),
+    (
+        "land_price_point_potential",
+        "全国標準地 地価ポイント（座標）",
+        "地価・積算",
+        "land_price_point_potential",
+        "月次（約4.7万標準地）",
+        "物件座標から最寄りの標準地を検索し、町丁目レベルのミクロ地価単価を精密に算出します。",
+    ),
+    (
+        "hazard_map_potential",
+        "洪水・土砂災害ハザードマップ",
+        "ハザード・規制",
+        "hazard_map_potential",
+        "月次（TTL 30日）",
+        "国土数値情報 A31/A33 の浸水深・土砂警戒レベルを参照し、担保価値の割引やリスク警告へ反映します。",
+    ),
+    (
+        "urban_planning_zone_potential",
+        "用途地域・建ぺい/容積率規制",
+        "ハザード・規制",
+        "urban_planning_zone_potential",
+        "月次（TTL 30日）",
+        "用途地域ごとの上限建ぺい率・容積率を参照し、建て替えボリュームや容積余力を査定します。",
+    ),
+    (
+        "station_potential",
+        "駅別 1日乗降客数（S12）",
+        "立地・人口",
+        "station_potential",
+        "月次（TTL 30日）",
+        "最寄り駅の乗降客数から賃貸需要の強さ・出口の流動性を数値化します。",
+    ),
+    (
+        "municipal_potential",
+        "自治体 人口・世帯・所得（e-Stat）",
+        "立地・人口",
+        "municipal_potential",
+        "月次（TTL 30日）",
+        "人口増減率・平均課税所得・人口密度を参照し、長期的な賃貸需要を予測します。",
+    ),
+    (
+        "future_population_potential",
+        "将来推計人口（社人研 2035年）",
+        "立地・人口",
+        "future_population_potential",
+        "四半期（TTL 90日）",
+        "10年後の人口維持率を織り込み、出口売却時の空室・価格下落リスクを評価します。",
+    ),
+    (
+        "macro_economic_index",
+        "マクロ経済・金利指標",
+        "マクロ・建物",
+        "macro_economic_index",
+        "日次チェック・月次更新",
+        "REPI不動産価格指数・10年国債利回り・建設物価指数を参照し、相場局面の変化を反映します。",
+    ),
+    (
+        "building_master",
+        "マンション建物マスタ",
+        "マクロ・建物",
+        "building_master",
+        "日次更新",
+        "同一マンションの過去売出・階数・総戸数情報を集約し、区分マンションの査定精度を高めます。",
+    ),
+)
+
+
+def _query_table_count_safe(table_name: str) -> int | None:
+    """Safely query row count for a whitelisted reference master table."""
+    from django.db import connection
+
+    allowed_tables = {spec[3] for spec in _REFERENCE_MASTER_SPECS}
+    if table_name not in allowed_tables:
+        return None
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(f"SELECT COUNT(*) FROM `{table_name}`")  # noqa: S608  # whitelisted constant table name
+            row = cursor.fetchone()
+            return int(row[0]) if row and row[0] is not None else 0
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _collect_reference_masters_summary() -> list[dict[str, Any]]:
+    """Collect held record counts and sync metadata for external reference masters (Issue #2587)."""
+    audit_map: dict[str, str] = {}
+    try:
+        from package.models.external_data_sync_audit import ExternalDataSyncAudit
+
+        for rec in ExternalDataSyncAudit.objects.all().values("source_key", "last_synced_at"):
+            dt = rec.get("last_synced_at")
+            if rec.get("source_key") and dt is not None:
+                audit_map[str(rec["source_key"])] = dt.isoformat()
+    except Exception:  # noqa: BLE001
+        audit_map = {}
+
+    results: list[dict[str, Any]] = []
+    for key, label, category, table, schedule, usage in _REFERENCE_MASTER_SPECS:
+        results.append(
+            {
+                "key": key,
+                "label": label,
+                "category": category,
+                "table": table,
+                "record_count": _query_table_count_safe(table),
+                "last_synced_at": audit_map.get(key),
+                "schedule": schedule,
+                "usage": usage,
+            }
+        )
+    return results
+
+
 def _build_valuation_model_config_payload() -> dict:
-    """Build canonical DCF & ML valuation model assumptions payload from live constants (Issue #2581)."""
+    """Build canonical DCF & ML valuation model assumptions + held reference masters payload (Issue #2581, #2587)."""
     from package.ml import constants as ml_constants
 
     return {
@@ -1058,6 +1196,7 @@ def _build_valuation_model_config_payload() -> dict:
                 for ptype, weights in ml_constants.DEFAULT_ENSEMBLE_WEIGHTS.items()
             },
         },
+        "reference_masters": _collect_reference_masters_summary(),
     }
 
 
@@ -1066,10 +1205,13 @@ def _build_valuation_model_config_payload() -> dict:
     methods=["GET", "OPTIONS"],
 )
 def get_viewer_valuation_model_config():
-    """Return live DCF and ML valuation model assumptions for Viewer UI (/settings/valuation)."""
+    """Return live DCF and ML valuation model assumptions + held reference masters for Viewer UI (/settings/valuation)."""
+    close_old_connections()
     try:
         return jsonify(_build_valuation_model_config_payload()), 200
     except Exception:
         logger.exception("Failed to build valuation model config payload")
         return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+    finally:
+        close_old_connections()
 

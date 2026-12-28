@@ -1156,7 +1156,7 @@ AI定性評価（`report_generator.py`）ではプロンプトに上記除外ル
 - **定数 SSOT 統合 (`src/crawler/package/ml/constants.py`)**:
   - 10年保有 DCF 理論価格モデルの前提定数（`DCF_HOLDING_YEARS`, `DCF_DISCOUNT_ILLIQUIDITY_SPREAD_PCT`, `DCF_SELLING_COST_RATIO`, `DCF_RENTABLE_RATIO_DEV`, `DCF_STRUCT_RENT_FACTOR`, `DCF_STRUCT_AGE_DECAY`, `DCF_STRUCT_CAP_SPREAD`）を `package/ml/constants.py` に集約し、`dcf_valuation.py` と `viewer_api_routes.py` の双方から参照する。
 - **Viewer 向け取得エンドポイント (`GET /api/viewer/valuation-model-config`)**:
-  - `X-API-KEY` 認証（`ESTIMATION_API_KEY`）を適用し、現行 DCF 前提定数・計算ポリシーおよび 4 モデルアンサンブル ML 重み（`DEFAULT_ENSEMBLE_WEIGHTS`）・`GroupKFold`・`P10` 下限予測方針を JSON 返却する。
+  - `X-API-KEY` 認証（`ESTIMATION_API_KEY`）を適用し、現行 DCF 前提定数・計算ポリシー・4 モデルアンサンブル ML 重み（`DEFAULT_ENSEMBLE_WEIGHTS`）に加え、保有参照マスタ全 11 種（周辺賃料・期待利回り・地価公示/標準地・ハザード・用途地域・駅乗降客数・自治体人口/所得・将来人口・マクロ経済・建物マスタ）の保有件数と最終同期日時（`reference_masters`, Issue #2587）を JSON 返却する。
   - OpenAPI 3.0 定義（`docs/api/openapi.yaml`）を `generate_swagger_spec.py` により同期維持する。
 
 ---

@@ -49,3 +49,7 @@ def test_valuation_model_config_http_endpoint() -> None:
         body = res.get_json()
         assert body["dcf"]["holding_years"] == 10
         assert "ensemble_weights" in body["ml"]
+        masters = body.get("reference_masters", [])
+        assert len(masters) == 11
+        master_keys = {m["key"] for m in masters}
+        assert {"rent_market_potential", "land_price_point_potential", "hazard_map_potential"}.issubset(master_keys)

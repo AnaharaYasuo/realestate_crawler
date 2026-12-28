@@ -685,6 +685,10 @@ paths:
                     type: object
                   ml:
                     type: object
+                  reference_masters:
+                    type: array
+                    items:
+                      type: object
         '400': *id002
         '401': *id003
         '403': *id004
