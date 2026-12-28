@@ -652,8 +652,10 @@ $$V_{\text{DCF}} = \sum_{t=1}^{10} \frac{\text{NCF}_t}{(1 + r)^t} + \frac{TV_{10
 2. **割引率 ($r$)**:
    - 期待実質利回り $\text{Cap}_{\text{net}}$ に10年保有期間中の流動性・キャッシュフロー不確実性スプレッド（$+0.4\%$）を加えた割引率を採用。
 3. **10年後ターミナルバリュー ($TV_{10}$)**:
-   - **収益復帰価格**: 11年目想定純収益 $\text{NCF}_{11}$ を、10年経過による老朽化・融資残存期間短縮スプレッド（$+0.5\%\sim +1.0\%$）を上乗せした**出口キャップレート ($\text{Cap}_{\text{exit}}$)** で資本還元し、売却仲介手数料・譲渡諸経費（3.5%）を控除した正味手取り復帰価格。
-   - **土地・建物残存価値アンカーとの統合**: 10年後の想定土地評価額（借地権補正・画地補正済）＋10年後建物残存価値（耐用年数超過かつ再建築可の場合は解体更地化オプション価値＝土地値−解体費）を算出し、建物老朽化後でも土地残存価値（解体費控除後）を下回らない実務的な出口価値 $TV_{10}$ を決定する。
+   - **収益復帰価格**: 11年目想定純収益 $\text{NCF}_{11}$ を、10年経過による老朽化・融資残存期間短縮スプレッド（RC/SRC: $+0.50\%$、その他構造: $+0.75\%$）を上乗せした**出口キャップレート ($\text{Cap}_{\text{exit}}$)** で資本還元し、売却仲介手数料・譲渡諸経費（3.5%）を控除した正味手取り復帰価格。
+   - **土地・建物残存価値アンカーとの統合**: 10年後の想定土地評価額（借地権補正・画地補正済）＋10年後建物残存価値（耐用年数超過かつ区分マンション以外の場合は解体費控除：構造別解体単価 `DCF_DEMOLITION_UNIT_COST_MAN`［W: 1.5、LS: 1.8、S: 2.2、RC: 3.0、SRC: 3.5、default: 2.0 万円/㎡］×建物延床面積、下限80万円）に売却諸費（3.5%）および保守的換金掛け目（85%）を乗じた物理残存フロアを算出し、$\max(\text{収益復帰価格}, 0.85 \times \text{物理残存フロア})$ を出口価値 $TV_{10}$ とする（Issue #2599）。
+4. **完全計算内訳の単一ソース構造化 (`calculate_dcf_breakdown`, `evaluate_dcf_with_breakdown`, Issue #2599)**:
+   - 合計値（`dcf_theoretical_price`）と内訳の二重計算・乖離を防止するため、`calculate_dcf_breakdown` を唯一の計算ソース（SSOT）とし、10年純収益PV合計（`pv_ncf_total_man`）、10年後出口PV（`pv_terminal_man`）、初期改修・開発費控除（`initial_capex_man`）、採用出口根拠（`adopted_basis`: `income` / `physical_floor`）、11年目NCF・出口Cap・売却諸費・土地/建物残存・解体費詳細、採用前提パラメータ、および1〜10年次の年次キャッシュフロー推移（`yearly_cash_flows`）を `DCFBreakdown` として構造化返却する。
 
 ### 13.4 DB・API・お宝物件通知への統合配線
 1. **`PropertyEvaluation` スキーマ拡張（Migration `0070_add_dcf_and_expected_yield_fields.py`）**:
@@ -663,8 +665,10 @@ $$V_{\text{DCF}} = \sum_{t=1}^{10} \frac{\text{NCF}_t}{(1 + r)^t} + \frac{TV_{10
    - `dcf_theoretical_price`: 10年DCF逆算理論価格（`BigIntegerField`, 万円）
 2. **バルク評価・投資評価連携**:
    - `record_builder.py` / `persistence.py` にて全物件種別の評価時に一括算出し、DBへ永続化。
-3. **価格推定API（`evaluation_routes.py`）**:
-   - `/api/evaluation/predict/<type>` および `/api/evaluation/predict-by-url` のレスポンスに `expected_gross_yield`, `expected_net_yield`, `estimated_annual_rent`, `dcf_theoretical_price` を含めて返却し、`_save_property_evaluation` でもDB保存する。
+3. **価格推定API（`evaluation_routes.py`）＆ Viewer 内訳API（`viewer_api_routes.py`）**:
+   - `/api/evaluation/predict/<type>` および `/api/evaluation/predict-by-url` のレスポンスに `expected_gross_yield`, `expected_net_yield`, `estimated_annual_rent`, `dcf_theoretical_price` に加え、完全計算内訳 `dcf_breakdown` を含めて返却し、`_save_property_evaluation` でもDB保存する（Issue #2599）。
+   - `GET /api/viewer/properties/<int:evaluation_id>/dcf-breakdown` により、対象物件の元レコードから決定論的・AI不使用でオンデマンド算出した完全計算内訳（`breakdown`、保存済み `stored_dcf_theoretical_price_man` 併記）をフロントエンド（EstateScope）へ供給する（Issue #2599）。
+   - `GET /api/viewer/valuation-model-config` の `dcf` ペイロードに構造別解体単価 `demolition_unit_cost_man` を含める（Issue #2599）。
 4. **お宝物件Slack通知・AI定性鑑定コンテキスト（`send_recommendations.py`, `report_generator.py`）**:
    - Slack通知メッセージの「💰 価格・割安度（3面アプローチ）」セクションに DCF理論価格および期待表面/実質利回り（想定年間賃料）を併記し、比較法（ML予測）・原価法（積算価格）・収益還元法（10年DCF価格）の鑑定3面アプローチを表示する（数値計算自体はAI不使用、上位選抜後のレポート生成プロンプトには客観参照値として供給）。
 
