@@ -61,8 +61,10 @@ def _extract_from_attributes(model: Any) -> list[str] | None:
     return None
 
 
-def extract_expected_feature_names(model: Any) -> list[str] | None:
+def extract_expected_feature_names(model: Any, _depth: int = 0) -> list[str] | None:
     """モデルから期待される特徴量列名を抽出（モデルオブジェクト弱参照単位でキャッシュ）"""
+    if _depth > 3:
+        return None
     try:
         cached = _FEATURE_NAMES_CACHE.get(model)
         if cached is not None:
@@ -70,10 +72,12 @@ def extract_expected_feature_names(model: Any) -> list[str] | None:
     except TypeError:
         cached = None
 
-    base_estimator = getattr(model, "base_estimator", None)
     names: list[str] | None = None
-    if base_estimator is not None and base_estimator is not model:
-        names = extract_expected_feature_names(base_estimator)
+    model_dict = getattr(model, "__dict__", None)
+    if isinstance(model_dict, dict) and "base_estimator" in model_dict:
+        base_estimator = model_dict["base_estimator"]
+        if base_estimator is not None and base_estimator is not model:
+            names = extract_expected_feature_names(base_estimator, _depth=_depth + 1)
     if names is None:
         names = _extract_from_attributes(model) or _extract_from_booster(model)
 

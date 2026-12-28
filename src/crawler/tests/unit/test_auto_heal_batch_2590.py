@@ -54,6 +54,14 @@ def test_extract_expected_feature_names_prefers_base_estimator_over_wrapper() ->
     assert aligned.shape == (1, 103)
 
 
+def test_extract_expected_feature_names_does_not_recurse_on_magic_mock() -> None:
+    """MagicMock 等の動的ベース属性を持つモックに対して無限再帰しないことを保証する。"""
+    clear_feature_names_cache()
+    mock_model = MagicMock()
+    mock_model.feature_names_in_ = ["area", "age"]
+    assert extract_expected_feature_names(mock_model) == ["area", "age"]
+
+
 def test_keio_parser_raises_site_maintenance_on_http_503_maintenance_html() -> None:
     """Issues #2429/#2443/#2453: 京王不動産 REST API が HTTP 503 メンテナンス画面を返した時は SiteMaintenanceException を送出する。"""
     parser = KeioMansionParser()
