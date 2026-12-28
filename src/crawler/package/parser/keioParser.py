@@ -88,25 +88,31 @@ class KeioParser(ParserBase):
             'Referer': 'https://chukai.keiofudosan.co.jp/',
         }
 
+    @staticmethod
+    def _raise_if_service_unavailable(resp, url: str) -> None:
+        from package.parser.baseParser import ServiceUnavailableException, SiteMaintenanceException
+
+        if getattr(resp, "status_code", 200) != 503:
+            return
+        resp_text = getattr(resp, "text", "") or ""
+        if any(m in resp_text for m in ("利用停止", "メンテナンス", "システムメンテナンス")):
+            raise SiteMaintenanceException(f"HTTP Status 503 Site Maintenance: {url}")
+        raise ServiceUnavailableException(f"HTTP Status 503 Service Unavailable: {url}")
+
     async def getResponseBs(self, session, url, charset=None) -> BeautifulSoup:
         self.current_base_url = url
         if "get_search_result_sale" in url:
-            from package.parser.baseParser import ServiceUnavailableException, SiteMaintenanceException
+            from package.parser.baseParser import ServerBusyException
 
             headers = dict(DEFAULT_HEADERS)
             headers.update(self._get_request_headers())
             try:
                 resp = await asyncio.to_thread(requests.get, url, headers=headers, timeout=20)
-                status_code = getattr(resp, "status_code", 200)
-                resp_text = getattr(resp, "text", "") or ""
-                if status_code == 503:
-                    if any(m in resp_text for m in ("利用停止", "メンテナンス", "システムメンテナンス")):
-                        raise SiteMaintenanceException(f"HTTP Status 503 Site Maintenance: {url}")
-                    raise ServiceUnavailableException(f"HTTP Status 503 Service Unavailable: {url}")
+                self._raise_if_service_unavailable(resp, url)
                 data = resp.json() if hasattr(resp, "json") and callable(resp.json) else {}
                 html = data.get("html", "") if isinstance(data, dict) else ""
                 return BeautifulSoup(html, "html.parser")
-            except (ServiceUnavailableException, SiteMaintenanceException):
+            except ServerBusyException:
                 raise
             except Exception as e:
                 logging.warning(f"Keio REST API fetch error: {e}")
