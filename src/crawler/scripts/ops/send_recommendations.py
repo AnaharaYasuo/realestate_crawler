@@ -1874,11 +1874,21 @@ def _dispatch_single_recommendation(eval_rec, prop, reason: str, report_data: di
     logger.info(f"Sending recommendation for {p_name} ({eval_rec.property_url}) to {channel_id}")
     success = async_to_sync(send_slack_message)(msg, channel=channel_id)
     if success:
+        notified_at = timezone.now()
+        reason_str = str(reason or "").strip()[:255]
         for attempt in range(3):
             try:
                 with transaction.atomic():
                     eval_rec.is_slack_notified = True
-                    eval_rec.save()
+                    eval_rec.slack_notified_at = notified_at
+                    eval_rec.recommendation_reason = reason_str
+                    eval_rec.save(
+                        update_fields=[
+                            "is_slack_notified",
+                            "slack_notified_at",
+                            "recommendation_reason",
+                        ]
+                    )
                 break
             except Exception as dbe:
                 logger.warning(f"DB update failed on recommendation notify (attempt {attempt+1}/3): {dbe}")
@@ -1887,6 +1897,16 @@ def _dispatch_single_recommendation(eval_rec, prop, reason: str, report_data: di
                 if attempt == 2:
                     raise
                 time.sleep(1.0)
+        try:
+            from package.ml.viewer_index_sync import sync_viewer_index_for_evaluation
+
+            sync_viewer_index_for_evaluation(eval_rec, prop)
+        except Exception as sync_err:  # noqa: BLE001
+            logger.warning(
+                "ViewerPropertyIndex sync skipped after recommendation notify for %s: %s",
+                eval_rec.property_url,
+                sync_err,
+            )
         time.sleep(1.0)
         return True
     return False

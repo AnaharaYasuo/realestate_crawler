@@ -105,10 +105,26 @@ def _get_viewer_api_paths():
                         "required": False,
                         "schema": {
                             "type": TYPE_STRING,
-                            "enum": ["all", "unreviewed", "shortlisted", "watching", "passed", "price_dropped", "near_pass"],
+                            "enum": [
+                                "all",
+                                "daily_picks",
+                                "unreviewed",
+                                "shortlisted",
+                                "watching",
+                                "passed",
+                                "price_dropped",
+                                "near_pass",
+                            ],
                             "default": "all",
                         },
-                        "description": "仕分け・フィードタブ絞り込み",
+                        "description": "仕分け・フィードタブ絞り込み（daily_picks で Slack 日次割安ピックアップのみ配信日降順＋AI多面鑑定レポート付きで取得）",
+                    },
+                    {
+                        "name": "recommended_only",
+                        "in": IN_QUERY,
+                        "required": False,
+                        "schema": {"type": TYPE_BOOLEAN, "default": False},
+                        "description": "true の場合、Slack日次割安ピックアップ配信済み物件（is_slack_notified=true）のみを配信日降順・AI多面鑑定レポート付きで返却",
                     },
                     {
                         "name": "profile_id",

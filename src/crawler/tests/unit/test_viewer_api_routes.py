@@ -330,6 +330,7 @@ def test_viewer_api_full_payload_and_potentials(client):
         "plotShapeDescription": "整形地で接道良好",
         "shadowAreaRatio": 0.05,
         "frontageLengthEst": 8.5,
+        "investmentRating": "",
     }
 
     assert item["municipalPotential"] == {
