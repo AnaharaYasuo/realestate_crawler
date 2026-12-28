@@ -1,0 +1,365 @@
+{
+  "$schema": "https://tr.designtokens.org/format/",
+  "$metadata": {
+    "name": "EstateScope Local Design System",
+    "version": "1.0.0",
+    "baseDesignSystem": "Digital Agency Design System (DADS)",
+    "dadsVersion": "2.18.5",
+    "dadsTokensPackage": "@digital-go-jp/design-tokens@2.1.0",
+    "dadsTailwindPluginPackage": "@digital-go-jp/tailwind-theme-plugin@2.0.0",
+    "dadsDocsUrl": "https://design.digital.go.jp/dads/guidance/local-design-system/",
+    "figmaFileKey": "5mz0A5nzt3RctsNkGUNYeJ",
+    "figmaCollectionId": "VariableCollectionId:4:2",
+    "figmaCollectionName": "Wireframe Tokens",
+    "issueNumber": 2547
+  },
+  "accessibilityInvariants": {
+    "standard": "JIS X 8341-3:2016 / WCAG 2.2 AA",
+    "minTextContrastRatio": 4.5,
+    "minNonTextContrastRatio": 3.0,
+    "minTargetSizePx": 44,
+    "baseBodyFontSizePx": 16,
+    "minBodyLineHeight": 1.5,
+    "requiredLabelPrefix": "※",
+    "errorMessagePrefix": "＊",
+    "iconRequiresVisibleLabel": true,
+    "elevationRequiresBorder": true,
+    "focusIndicatorImmutable": {
+      "outline": "#000000",
+      "ring": "#ffd43d",
+      "rule": "Never override DADS dual Black + Yellow-300 focus indicator."
+    },
+    "forcedColorsSupportRequired": true
+  },
+  "figmaVariables": {
+    "text/primary": {
+      "$type": "color",
+      "$value": "#1a1a1a",
+      "dadsPrimitive": "solid-gray-900",
+      "cssVar": "--es-text-primary",
+      "legacyValue": "#111827",
+      "description": "Primary body and heading text (17.40:1 on white)"
+    },
+    "text/secondary": {
+      "$type": "color",
+      "$value": "#4d4d4d",
+      "dadsPrimitive": "solid-gray-700",
+      "cssVar": "--es-text-secondary",
+      "legacyValue": "#4b5563",
+      "description": "Secondary labels and metadata text (8.45:1 on white)"
+    },
+    "text/muted": {
+      "$type": "color",
+      "$value": "#666666",
+      "dadsPrimitive": "solid-gray-600",
+      "cssVar": "--es-text-muted",
+      "legacyValue": "#6b7280",
+      "description": "Helper/caption text staying safely above DADS solid-gray-536 4.54:1 floor (5.74:1 on white)"
+    },
+    "text/inverse": {
+      "$type": "color",
+      "$value": "#ffffff",
+      "dadsPrimitive": "white",
+      "cssVar": "--es-text-inverse",
+      "legacyValue": "#ffffff",
+      "description": "Text on dark or brand-primary solid surfaces"
+    },
+    "bg/canvas": {
+      "$type": "color",
+      "$value": "#f2f2f2",
+      "dadsPrimitive": "solid-gray-50",
+      "cssVar": "--es-bg-canvas",
+      "legacyValue": "#f3f4f6",
+      "description": "Application page canvas background"
+    },
+    "bg/surface": {
+      "$type": "color",
+      "$value": "#ffffff",
+      "dadsPrimitive": "white",
+      "cssVar": "--es-bg-surface",
+      "legacyValue": "#ffffff",
+      "description": "Card, table, and modal surface background"
+    },
+    "bg/muted": {
+      "$type": "color",
+      "$value": "#f2f2f2",
+      "dadsPrimitive": "solid-gray-50",
+      "cssVar": "--es-bg-muted",
+      "legacyValue": "#f9fafb",
+      "description": "Subtle alternating table row or section background"
+    },
+    "bg/subtle": {
+      "$type": "color",
+      "$value": "#e6e6e6",
+      "dadsPrimitive": "solid-gray-100",
+      "cssVar": "--es-bg-subtle",
+      "legacyValue": "#e5e7eb",
+      "description": "Neutral chip/tag fill or hover tint"
+    },
+    "bg/dark": {
+      "$type": "color",
+      "$value": "#1a1a1a",
+      "dadsPrimitive": "solid-gray-900",
+      "cssVar": "--es-bg-dark",
+      "legacyValue": "#1f2937",
+      "description": "High-contrast dark header or inverse container"
+    },
+    "border/default": {
+      "$type": "color",
+      "$value": "#949494",
+      "dadsPrimitive": "solid-gray-420",
+      "cssVar": "--es-border-default",
+      "legacyValue": "#d1d5db",
+      "description": "Default border on white surface meeting WCAG 2.2 3:1 non-text contrast (3.03:1)"
+    },
+    "border/canvas": {
+      "$type": "color",
+      "$value": "#7f7f7f",
+      "dadsPrimitive": "solid-gray-500",
+      "cssVar": "--es-border-canvas",
+      "legacyValue": null,
+      "description": "Card/control border on bg/canvas (#f2f2f2) meeting 3:1 contrast (3.55:1)"
+    },
+    "border/strong": {
+      "$type": "color",
+      "$value": "#4d4d4d",
+      "dadsPrimitive": "solid-gray-700",
+      "cssVar": "--es-border-strong",
+      "legacyValue": "#6b7280",
+      "description": "Emphasized input/table header divider (8.45:1 on white)"
+    },
+    "brand/primary": {
+      "$type": "color",
+      "$value": "#00428c",
+      "dadsPrimitive": "light-blue-1000",
+      "cssVar": "--es-brand-primary",
+      "legacyValue": null,
+      "description": "EstateScope local key primary color for primary CTA and active nav (10.22:1 on white)"
+    },
+    "brand/primary-hover": {
+      "$type": "color",
+      "$value": "#00316a",
+      "dadsPrimitive": "light-blue-1100",
+      "cssVar": "--es-brand-primary-hover",
+      "legacyValue": null,
+      "description": "Hover state for primary CTA (13.34:1 on white)"
+    },
+    "brand/primary-active": {
+      "$type": "color",
+      "$value": "#00234b",
+      "dadsPrimitive": "light-blue-1200",
+      "cssVar": "--es-brand-primary-active",
+      "legacyValue": null,
+      "description": "Active/pressed state for primary CTA (15.89:1 on white)"
+    },
+    "brand/secondary": {
+      "$type": "color",
+      "$value": "#0055ad",
+      "dadsPrimitive": "light-blue-900",
+      "cssVar": "--es-brand-secondary",
+      "legacyValue": null,
+      "description": "Secondary brand accent for outlined buttons and active tabs (7.36:1 on white)"
+    },
+    "brand/surface-subtle": {
+      "$type": "color",
+      "$value": "#f0f9ff",
+      "dadsPrimitive": "light-blue-50",
+      "cssVar": "--es-brand-surface-subtle",
+      "legacyValue": null,
+      "description": "Selected row or AI recommendation highlight tint"
+    },
+    "brand/surface-muted": {
+      "$type": "color",
+      "$value": "#dcf0ff",
+      "dadsPrimitive": "light-blue-100",
+      "cssVar": "--es-brand-surface-muted",
+      "legacyValue": null,
+      "description": "Secondary pill or active nav background tint"
+    },
+    "brand/border": {
+      "$type": "color",
+      "$value": "#0066be",
+      "dadsPrimitive": "light-blue-800",
+      "cssVar": "--es-brand-border",
+      "legacyValue": null,
+      "description": "Active card or selected control outline (5.74:1 on white)"
+    },
+    "semantic/pass-fg": {
+      "$type": "color",
+      "$value": "#115a36",
+      "dadsPrimitive": "green-900",
+      "cssVar": "--es-semantic-pass-fg",
+      "legacyValue": "#166534",
+      "description": "Pass/undervalued (P10) text foreground (7.46:1 on pass-bg, 8.26:1 on white)"
+    },
+    "semantic/pass-bg": {
+      "$type": "color",
+      "$value": "#e6f5ec",
+      "dadsPrimitive": "green-50",
+      "cssVar": "--es-semantic-pass-bg",
+      "legacyValue": "#dcfce7",
+      "description": "Pass/undervalued subtle badge and banner surface"
+    },
+    "semantic/pass-border": {
+      "$type": "color",
+      "$value": "#1d8b56",
+      "dadsPrimitive": "green-700",
+      "cssVar": "--es-semantic-pass-border",
+      "legacyValue": null,
+      "description": "Pass badge/banner non-text border (4.32:1 on white, 3.90:1 on pass-bg)"
+    },
+    "semantic/warn-fg": {
+      "$type": "color",
+      "$value": "#8b3200",
+      "dadsPrimitive": "orange-1000",
+      "cssVar": "--es-semantic-warn-fg",
+      "legacyValue": "#92400e",
+      "description": "Bid-conditional / caution text foreground (7.94:1 on warn-bg, 8.61:1 on white)"
+    },
+    "semantic/warn-bg": {
+      "$type": "color",
+      "$value": "#fbf5e0",
+      "dadsPrimitive": "yellow-50",
+      "cssVar": "--es-semantic-warn-bg",
+      "legacyValue": "#fef3c7",
+      "description": "Warning/bid-conditional subtle badge and banner surface"
+    },
+    "semantic/warn-border": {
+      "$type": "color",
+      "$value": "#927200",
+      "dadsPrimitive": "yellow-900",
+      "cssVar": "--es-semantic-warn-border",
+      "legacyValue": null,
+      "description": "Warning non-text border (4.62:1 on white, 4.26:1 on warn-bg)"
+    },
+    "semantic/danger-fg": {
+      "$type": "color",
+      "$value": "#a90000",
+      "dadsPrimitive": "red-1000",
+      "cssVar": "--es-semantic-danger-fg",
+      "legacyValue": "#991b1b",
+      "description": "Reject/anomaly/risk text foreground (7.02:1 on danger-bg, 7.96:1 on white)"
+    },
+    "semantic/danger-bg": {
+      "$type": "color",
+      "$value": "#fdeeee",
+      "dadsPrimitive": "red-50",
+      "cssVar": "--es-semantic-danger-bg",
+      "legacyValue": "#fee2e2",
+      "description": "Error/anomaly isolation subtle banner surface"
+    },
+    "semantic/danger-border": {
+      "$type": "color",
+      "$value": "#ce0000",
+      "dadsPrimitive": "red-900",
+      "cssVar": "--es-semantic-danger-border",
+      "legacyValue": null,
+      "description": "Error/anomaly non-text border (5.56:1 on white, 4.90:1 on danger-bg)"
+    },
+    "semantic/info-fg": {
+      "$type": "color",
+      "$value": "#1a1a1a",
+      "dadsPrimitive": "solid-gray-900",
+      "cssVar": "--es-semantic-info-fg",
+      "legacyValue": null,
+      "description": "Neutral info banner text foreground (DADS v2.18.4 Info style)"
+    },
+    "semantic/info-bg": {
+      "$type": "color",
+      "$value": "#f2f2f2",
+      "dadsPrimitive": "solid-gray-50",
+      "cssVar": "--es-semantic-info-bg",
+      "legacyValue": null,
+      "description": "Neutral info banner surface"
+    },
+    "semantic/info-border": {
+      "$type": "color",
+      "$value": "#767676",
+      "dadsPrimitive": "solid-gray-536",
+      "cssVar": "--es-semantic-info-border",
+      "legacyValue": null,
+      "description": "DADS v2.18.4 Info notification banner border/icon (4.54:1 on white, 4.04:1 on info-bg)"
+    },
+    "focus/outline": {
+      "$type": "color",
+      "$value": "#000000",
+      "dadsPrimitive": "black",
+      "cssVar": "--es-focus-outline",
+      "legacyValue": null,
+      "description": "Immutable DADS focus outline color"
+    },
+    "focus/ring": {
+      "$type": "color",
+      "$value": "#ffd43d",
+      "dadsPrimitive": "yellow-300",
+      "cssVar": "--es-focus-ring",
+      "legacyValue": null,
+      "description": "Immutable DADS focus outer yellow ring color"
+    },
+    "link/default": {
+      "$type": "color",
+      "$value": "#00118f",
+      "dadsPrimitive": "blue-1000",
+      "cssVar": "--es-link-default",
+      "legacyValue": null,
+      "description": "Default link color requiring underline decoration (13.06:1 on white)"
+    },
+    "link/visited": {
+      "$type": "color",
+      "$value": "#5109ad",
+      "dadsPrimitive": "purple-900",
+      "cssVar": "--es-link-visited",
+      "legacyValue": null,
+      "description": "Visited link color distinct for color-vision diversity (10.67:1 on white)"
+    },
+    "radius/sm": {
+      "$type": "number",
+      "$value": 4,
+      "dadsPrimitive": "border-radius-4",
+      "cssVar": "--es-radius-sm",
+      "legacyValue": 4,
+      "description": "Small radius for dense tags, badges, and table controls (4px)"
+    },
+    "radius/md": {
+      "$type": "number",
+      "$value": 8,
+      "dadsPrimitive": "border-radius-8",
+      "cssVar": "--es-radius-md",
+      "legacyValue": 8,
+      "description": "Default radius for buttons, inputs, and standard cards (8px)"
+    },
+    "radius/lg": {
+      "$type": "number",
+      "$value": 12,
+      "dadsPrimitive": "border-radius-12",
+      "cssVar": "--es-radius-lg",
+      "legacyValue": 12,
+      "description": "Large radius for modal dialogs and prominent panels (12px)"
+    },
+    "radius/pill": {
+      "$type": "number",
+      "$value": 9999,
+      "dadsPrimitive": "border-radius-full",
+      "cssVar": "--es-radius-pill",
+      "legacyValue": 999,
+      "description": "Full pill radius for filter chips and status pills"
+    }
+  },
+  "typographyScale": {
+    "fontFamilySans": "'Noto Sans JP', sans-serif",
+    "fontFamilyMono": "'Noto Sans Mono', monospace",
+    "roles": {
+      "pageTitle": "text-std-28B-150",
+      "sectionHeading": "text-std-20B-150",
+      "cardTitle": "text-std-18B-160",
+      "bodyStandard": "text-std-16N-170",
+      "formLabel": "text-std-16B-170",
+      "tableDense": "text-dns-14N-130",
+      "tableDenseHeader": "text-dns-14B-130",
+      "buttonAndNav": "text-oln-16B-100",
+      "badgeDense": "text-oln-14B-100",
+      "kpiFigure": "text-std-24B-150 (with font-variant-numeric: tabular-nums)",
+      "numericMono": "text-mono-14N-150"
+    }
+  }
+}

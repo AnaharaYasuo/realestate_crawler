@@ -1158,4 +1158,26 @@ stateDiagram-v2
    - `GET / POST /api/viewer/profiles`、`PUT / DELETE /api/viewer/profiles/{profile_id}`: ユーザー別事前条件プロファイル CRUD。
    - `PUT /api/viewer/triage/{evaluation_id}`: ユーザー別仕分け状態 upsert 永続化。
 
+### EstateScope ローカルデザインシステム詳細仕様（DADS v2.18.5 トークン・WCAG 2.2 自動検証・Figma 同期）(Issue #2547)
+1. **機械可読デザイントークン正本 (`config/design_system/estatescope_dads_tokens.json`)**:
+   - `@digital-go-jp/design-tokens@2.1.0` のプリミティブ値を参照し、旧 Figma `Wireframe Tokens`（Collection `4:2`, 21トークン）の後方互換キーをすべて維持しつつ、DADS 準拠コントラスト値へ刷新する。
+   - **主要な刷新点**:
+     - `border/default`: 旧 `#d1d5db`（白背景コントラスト `1.47:1`）→ DADS `solid-gray-420 (#949494)`（白背景 `3.03:1`）へ引き上げ、`bg/canvas (#f2f2f2)` 上の枠線用に `border/canvas: #7f7f7f`（`solid-gray-500`, `3.55:1`）を追加。
+     - `text/primary`・`text/secondary`・`text/muted`: DADS `solid-gray-900 (#1a1a1a)`・`solid-gray-700 (#4d4d4d)`・`solid-gray-600 (#666666)` へ統一（すべて白背景 `5.74:1` 以上）。
+     - キーカラー追加: `brand/primary (#00428c, light-blue-1000)`・`brand/primary-hover (#00316a)`・`brand/primary-active (#00234b)`・`brand/secondary (#0055ad)`・`brand/surface-subtle (#f0f9ff)`・`brand/surface-muted (#dcf0ff)`・`brand/border (#0066be)`。
+     - セマンティック刷新: 合格 `pass`（`#115a36` / `#e6f5ec` / 枠 `#1d8b56`）、要注意 `warn`（`#8b3200` / `#fbf5e0` / 枠 `#927200`）、危険・異常隔離 `danger`（`#a90000` / `#fdeeee` / 枠 `#ce0000`）、情報 `info`（`#1a1a1a` / `#f2f2f2` / 枠 `#767676`）。
+     - 機能カラー追加（変更禁止）: `focus/outline (#000000)`、`focus/ring (#ffd43d)`、`link/default (#00118f)`、`link/visited (#5109ad)`。
+2. **CSS / Tailwind CSS v4 テーマ (`config/design_system/estatescope_dads_theme.css`)**:
+   - `@digital-go-jp/tailwind-theme-plugin/v4` と併用可能な `@theme` / `:root` 定義を提供し、`--es-*` セマンティック変数、`es-focus-ring`（Black + Yellow-300 2重枠）、`es-numeric`（`tabular-nums`）、`es-table-dense`、および `@media (forced-colors: active)` 強制カラーモード保護を標準化する。
+3. **Figma 5画面への適用方針と同期スクリプト (`config/design_system/figma_sync_estatescope_dads.js`)**:
+   - 対象ファイル: `5mz0A5nzt3RctsNkGUNYeJ`（`EstateScope × realestate_crawler Wireframes`）。
+   - **画面01 (`5:3`) / 画面03 (`5:207`)**: フォームラベル `16px`、必須接頭辞 `※`、エラー接頭辞 `＊`、タップ領域 `44×44px` 以上、フォーカス枠適用。
+   - **画面02 (`5:110`)**: 仕分けカードの枠線 `3:1` 以上、異常値隔離バッジを `danger`/`info` 規約＋アイコン併用、下部3択アクションボタン `44px` 以上。
+   - **画面04 (`6:39`)**: 4件横並び比較テーブルに DADS `Dense`（`14px/130%`）＋ `tabular-nums`＋ストライプ枠線 `3:1` 以上を適用。
+   - **画面05 (`7:68`)**: KPI 4項目カードに枠線 `3:1` 以上、散布図の凡例・ポイントに色＋形状の併用（色覚多様性対応）を義務付け。
+   - スクリプトは Figma Plugin API（`use_figma` または Figma Quick Actions / Plugin Console）上で実行し、Collection `4:2` の全変数更新・追加を冪等に反映する。
+4. **WCAG 2.2 & DADS 不変条件の自動テスト (`src/crawler/tests/unit/test_estatescope_design_system.py`)**:
+   - 全テキスト×背景ペアの相対輝度コントラスト比 `>= 4.5`、全非テキスト×背景ペアのコントラスト比 `>= 3.0`、フォーカスカラー不変性、ターゲットサイズ `>= 44`、JSON↔CSS 値完全同期、および旧 `Wireframe Tokens` 21変数の後方互換を CI で常時機械検証する。
+
+
 
