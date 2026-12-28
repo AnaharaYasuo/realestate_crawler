@@ -88,10 +88,22 @@ _CATEGORY_KEYS: frozenset[str] = frozenset(
         "stage1_quota",
         "stage2_quota",
         "min_units",
+        "max_units",
         "require_units_known",
         "min_price_man",
         "max_price_man",
         "max_price_inclusive",
+        "min_area_per_unit_m2",
+        "max_area_per_unit_m2",
+        "min_gross_yield_pct",
+        "max_gross_yield_pct",
+        "max_building_age_years",
+        "min_area_m2",
+        "max_area_m2",
+        "min_land_area_m2",
+        "max_land_area_m2",
+        "max_monthly_fixed_cost_yen",
+        "min_maguchi_m",
     }
 )
 
@@ -138,10 +150,22 @@ class CategoryFilterSettings:
     stage1_quota: int = 10
     stage2_quota: int = 1
     min_units: int | None = None
+    max_units: int | None = None
     require_units_known: bool = False
     min_price_man: int | None = None
     max_price_man: int | None = None
     max_price_inclusive: bool = False
+    min_area_per_unit_m2: float | None = None
+    max_area_per_unit_m2: float | None = None
+    min_gross_yield_pct: float | None = None
+    max_gross_yield_pct: float | None = None
+    max_building_age_years: int | None = None
+    min_area_m2: float | None = None
+    max_area_m2: float | None = None
+    min_land_area_m2: float | None = None
+    max_land_area_m2: float | None = None
+    max_monthly_fixed_cost_yen: int | None = None
+    min_maguchi_m: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -254,10 +278,22 @@ def get_recommendation_filter_schema() -> dict[str, Any]:
             _field_meta("stage1_quota", "Stage 1 一次選抜上限", _TYPE_INT, unit=_UNIT_KEN, min_val=0, max_val=500),
             _field_meta("stage2_quota", "Stage 2 日次配信上限", _TYPE_INT, unit=_UNIT_KEN, min_val=0, max_val=100),
             _field_meta("min_units", "最小総戸数（室数）", _TYPE_INT, unit="室", min_val=1, max_val=500, nullable=True),
+            _field_meta("max_units", "最大総戸数（室数）", _TYPE_INT, unit="室", min_val=1, max_val=500, nullable=True),
             _field_meta("require_units_known", "総戸数未記載を除外", _TYPE_BOOL),
             _field_meta("min_price_man", "売出価格下限", _TYPE_INT, unit=_UNIT_MAN, min_val=1, max_val=500000, nullable=True),
             _field_meta("max_price_man", "売出価格上限", _TYPE_INT, unit=_UNIT_MAN, min_val=1, max_val=500000, nullable=True),
             _field_meta("max_price_inclusive", "価格上限を「以下」として扱う（OFF=未満）", _TYPE_BOOL),
+            _field_meta("min_area_per_unit_m2", "1戸あたり面積下限", _TYPE_FLOAT, unit="㎡/戸", min_val=1.0, max_val=500.0, nullable=True),
+            _field_meta("max_area_per_unit_m2", "1戸あたり面積上限", _TYPE_FLOAT, unit="㎡/戸", min_val=1.0, max_val=500.0, nullable=True),
+            _field_meta("min_gross_yield_pct", "表面利回り下限", _TYPE_FLOAT, unit="%", min_val=0.1, max_val=100.0, nullable=True),
+            _field_meta("max_gross_yield_pct", "表面利回り上限", _TYPE_FLOAT, unit="%", min_val=0.1, max_val=100.0, nullable=True),
+            _field_meta("max_building_age_years", "築年数上限", _TYPE_INT, unit="年", min_val=1, max_val=120, nullable=True),
+            _field_meta("min_area_m2", "専有/建物面積下限", _TYPE_FLOAT, unit="㎡", min_val=1.0, max_val=50000.0, nullable=True),
+            _field_meta("max_area_m2", "専有/建物面積上限", _TYPE_FLOAT, unit="㎡", min_val=1.0, max_val=50000.0, nullable=True),
+            _field_meta("min_land_area_m2", "土地面積下限", _TYPE_FLOAT, unit="㎡", min_val=1.0, max_val=50000.0, nullable=True),
+            _field_meta("max_land_area_m2", "土地面積上限", _TYPE_FLOAT, unit="㎡", min_val=1.0, max_val=50000.0, nullable=True),
+            _field_meta("max_monthly_fixed_cost_yen", "管理費＋修繕積立金上限", _TYPE_INT, unit="円/月", min_val=1000, max_val=500000, nullable=True),
+            _field_meta("min_maguchi_m", "間口下限", _TYPE_FLOAT, unit="m", min_val=0.5, max_val=100.0, nullable=True),
         ],
     }
 
@@ -282,13 +318,24 @@ def _check_int(val: Any, path: str, *, min_val: int, max_val: int, nullable: boo
     return val
 
 
-def _check_float(val: Any, path: str, *, min_val: float, max_val: float) -> float:
+def _check_float(val: Any, path: str, *, min_val: float, max_val: float, nullable: bool = False) -> float | None:
+    if val is None and nullable:
+        return None
     if isinstance(val, bool) or not isinstance(val, (int, float)):
         raise FilterConfigValidationError(f"{path} must be a number")
     num = float(val)
     if num < min_val or num > max_val:
         raise FilterConfigValidationError(f"{path} must be between {min_val} and {max_val}")
     return num
+
+
+def _check_range_order(min_v: float | int | None, max_v: float | int | None, min_path: str, max_path: str, *, strict: bool = True) -> None:
+    if min_v is None or max_v is None:
+        return
+    bad = (min_v >= max_v) if strict else (min_v > max_v)
+    if bad:
+        op = "strictly less than" if strict else "less than or equal to"
+        raise FilterConfigValidationError(f"{min_path} must be {op} {max_path}")
 
 
 def _check_str_list(val: Any, path: str) -> tuple[str, ...]:
@@ -316,8 +363,8 @@ def _validate_common_section(raw_common: Any, base: CommonFilterSettings) -> Com
     merged = base.to_dict()
     merged.update(raw_common)
 
-    min_disc = _check_float(merged["min_discount_pct"], "common.min_discount_pct", min_val=0.0, max_val=95.0)
-    max_disc = _check_float(merged["max_realistic_discount_pct"], "common.max_realistic_discount_pct", min_val=5.0, max_val=99.9)
+    min_disc = float(_check_float(merged["min_discount_pct"], "common.min_discount_pct", min_val=0.0, max_val=95.0))
+    max_disc = float(_check_float(merged["max_realistic_discount_pct"], "common.max_realistic_discount_pct", min_val=5.0, max_val=99.9))
     if min_disc >= max_disc:
         raise FilterConfigValidationError(
             "common.min_discount_pct must be strictly less than common.max_realistic_discount_pct"
@@ -327,14 +374,14 @@ def _validate_common_section(raw_common: Any, base: CommonFilterSettings) -> Com
         lookback_days=int(_check_int(merged["lookback_days"], "common.lookback_days", min_val=1, max_val=365)),
         min_discount_pct=min_disc,
         max_realistic_discount_pct=max_disc,
-        max_realistic_valuation_ratio=_check_float(
-            merged["max_realistic_valuation_ratio"], "common.max_realistic_valuation_ratio", min_val=1.0, max_val=50.0
+        max_realistic_valuation_ratio=float(
+            _check_float(merged["max_realistic_valuation_ratio"], "common.max_realistic_valuation_ratio", min_val=1.0, max_val=50.0)
         ),
         max_walk_minutes=int(_check_int(merged["max_walk_minutes"], "common.max_walk_minutes", min_val=1, max_val=60)),
         min_station_passenger_volume=int(
             _check_int(merged["min_station_passenger_volume"], "common.min_station_passenger_volume", min_val=0, max_val=500000)
         ),
-        min_road_width_m=_check_float(merged["min_road_width_m"], "common.min_road_width_m", min_val=0.0, max_val=20.0),
+        min_road_width_m=float(_check_float(merged["min_road_width_m"], "common.min_road_width_m", min_val=0.0, max_val=20.0)),
         exclude_already_reported=_check_bool(merged["exclude_already_reported"], "common.exclude_already_reported"),
         exclude_leasehold=_check_bool(merged["exclude_leasehold"], "common.exclude_leasehold"),
         exclude_non_rebuildable=_check_bool(merged["exclude_non_rebuildable"], "common.exclude_non_rebuildable"),
@@ -364,18 +411,49 @@ def _validate_single_category(cat_key: str, raw_cat: Any, base: CategoryFilterSe
     prefix = f"categories.{cat_key}"
     min_price = _check_int(merged["min_price_man"], f"{prefix}.min_price_man", min_val=1, max_val=500000, nullable=True)
     max_price = _check_int(merged["max_price_man"], f"{prefix}.max_price_man", min_val=1, max_val=500000, nullable=True)
-    if min_price is not None and max_price is not None and min_price >= max_price:
-        raise FilterConfigValidationError(f"{prefix}.min_price_man must be strictly less than {prefix}.max_price_man")
+    _check_range_order(min_price, max_price, f"{prefix}.min_price_man", f"{prefix}.max_price_man", strict=True)
+
+    min_units = _check_int(merged["min_units"], f"{prefix}.min_units", min_val=1, max_val=500, nullable=True)
+    max_units = _check_int(merged["max_units"], f"{prefix}.max_units", min_val=1, max_val=500, nullable=True)
+    _check_range_order(min_units, max_units, f"{prefix}.min_units", f"{prefix}.max_units", strict=False)
+
+    min_apu = _check_float(merged["min_area_per_unit_m2"], f"{prefix}.min_area_per_unit_m2", min_val=1.0, max_val=500.0, nullable=True)
+    max_apu = _check_float(merged["max_area_per_unit_m2"], f"{prefix}.max_area_per_unit_m2", min_val=1.0, max_val=500.0, nullable=True)
+    _check_range_order(min_apu, max_apu, f"{prefix}.min_area_per_unit_m2", f"{prefix}.max_area_per_unit_m2", strict=True)
+
+    min_gy = _check_float(merged["min_gross_yield_pct"], f"{prefix}.min_gross_yield_pct", min_val=0.1, max_val=100.0, nullable=True)
+    max_gy = _check_float(merged["max_gross_yield_pct"], f"{prefix}.max_gross_yield_pct", min_val=0.1, max_val=100.0, nullable=True)
+    _check_range_order(min_gy, max_gy, f"{prefix}.min_gross_yield_pct", f"{prefix}.max_gross_yield_pct", strict=True)
+
+    min_area = _check_float(merged["min_area_m2"], f"{prefix}.min_area_m2", min_val=1.0, max_val=50000.0, nullable=True)
+    max_area = _check_float(merged["max_area_m2"], f"{prefix}.max_area_m2", min_val=1.0, max_val=50000.0, nullable=True)
+    _check_range_order(min_area, max_area, f"{prefix}.min_area_m2", f"{prefix}.max_area_m2", strict=True)
+
+    min_land = _check_float(merged["min_land_area_m2"], f"{prefix}.min_land_area_m2", min_val=1.0, max_val=50000.0, nullable=True)
+    max_land = _check_float(merged["max_land_area_m2"], f"{prefix}.max_land_area_m2", min_val=1.0, max_val=50000.0, nullable=True)
+    _check_range_order(min_land, max_land, f"{prefix}.min_land_area_m2", f"{prefix}.max_land_area_m2", strict=True)
 
     return CategoryFilterSettings(
         enabled=_check_bool(merged["enabled"], f"{prefix}.enabled"),
         stage1_quota=int(_check_int(merged["stage1_quota"], f"{prefix}.stage1_quota", min_val=0, max_val=500)),
         stage2_quota=int(_check_int(merged["stage2_quota"], f"{prefix}.stage2_quota", min_val=0, max_val=100)),
-        min_units=_check_int(merged["min_units"], f"{prefix}.min_units", min_val=1, max_val=500, nullable=True),
+        min_units=min_units,
+        max_units=max_units,
         require_units_known=_check_bool(merged["require_units_known"], f"{prefix}.require_units_known"),
         min_price_man=min_price,
         max_price_man=max_price,
         max_price_inclusive=_check_bool(merged["max_price_inclusive"], f"{prefix}.max_price_inclusive"),
+        min_area_per_unit_m2=min_apu,
+        max_area_per_unit_m2=max_apu,
+        min_gross_yield_pct=min_gy,
+        max_gross_yield_pct=max_gy,
+        max_building_age_years=_check_int(merged["max_building_age_years"], f"{prefix}.max_building_age_years", min_val=1, max_val=120, nullable=True),
+        min_area_m2=min_area,
+        max_area_m2=max_area,
+        min_land_area_m2=min_land,
+        max_land_area_m2=max_land,
+        max_monthly_fixed_cost_yen=_check_int(merged["max_monthly_fixed_cost_yen"], f"{prefix}.max_monthly_fixed_cost_yen", min_val=1000, max_val=500000, nullable=True),
+        min_maguchi_m=_check_float(merged["min_maguchi_m"], f"{prefix}.min_maguchi_m", min_val=0.5, max_val=100.0, nullable=True),
     )
 
 
