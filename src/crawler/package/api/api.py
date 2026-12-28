@@ -2161,15 +2161,11 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
                     initial_page_url,
                     initial_pages_done,
                 )
-            await self._crawl_pages(
-                session,
-                start_url,
-                all_results,
-                checkpoint=checkpoint,
-                completed_start_urls=completed_start_urls,
-                resume_url=initial_page_url,
-                initial_pages_done=initial_pages_done,
-            )
+            self._checkpoint_resume_url = initial_page_url
+            self._checkpoint_initial_pages_done = initial_pages_done
+            await self._crawl_pages(session, start_url, all_results)
+            self._checkpoint_resume_url = None
+            self._checkpoint_initial_pages_done = 0
             if start_url not in completed_set:
                 completed_start_urls.append(start_url)
                 completed_set.add(start_url)
@@ -2198,17 +2194,11 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
         self._extra_start_urls = tuple(extra_urls) if extra_urls else ()
         return super().main(_url)
 
-    async def _crawl_pages(
-        self,
-        session: aiohttp.ClientSession,
-        start_url: str,
-        all_results: list[Any],
-        *,
-        checkpoint: Any = None,
-        completed_start_urls: list[str] | None = None,
-        resume_url: str | None = None,
-        initial_pages_done: int = 0,
-    ):
+    async def _crawl_pages(self, session: aiohttp.ClientSession, start_url: str, all_results: list[Any]):
+        checkpoint = getattr(self, "_active_list_checkpoint", None)
+        completed_start_urls = getattr(self, "_checkpoint_completed_start_urls", None)
+        resume_url = getattr(self, "_checkpoint_resume_url", None)
+        initial_pages_done = int(getattr(self, "_checkpoint_initial_pages_done", 0) or 0)
         current_url = resume_url or start_url
         visited_urls: set[str] = set()
         pages_done = initial_pages_done
