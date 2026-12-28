@@ -85,7 +85,7 @@ flowchart TB
 | **実行権限** | IAM Service Account | クローラー専用 SA / ProxySQL専用 SA | Cloud SQL クライアント、Storage オブジェクト管理者、Secret アクセサー等を最小権限で付与。 |
 | **予算・請求アラート** | Cloud Billing Budget + Cloud Monitoring | しきい値: 50%, 80%, 100%, 120%(予測) | メール及びPub/Sub通知により、リソース暴走や過大請求を即時防止。 |
 | **ログ重大度昇格 & 監視** | Cloud Logging + Cloud Monitoring | ログベースメトリクス + アラートポリシー (Severity: ERROR / CRITICAL) | MySQL 8.0 ログ `MY-010926` (Access denied) や `[ERROR]`, `MY-010048` (Too many connections) を捕捉し重大度 ERROR として即時アラート発報。 |
-| **日中帯ゾンビ監視** | Cloud Monitoring | `compute.googleapis.com/instance/uptime` | 日中帯 (JST 06:00〜24:00) に ProxySQL が稼働し続けている場合に ERROR 発報。 |
+| **日中帯ゾンビ監視** | 廃止 (`ensure_resources_stopped.py` へ一本化) | Cloud Monitoring `uptime` アラート廃止 (#2563) | 通常クロール・バッチ稼働のたびに誤報となるため `proxysql_zombie_running_alert` を廃止し、Safety-Net による自動停止と Slack 通知へ一本化。 |
 | **ヘルスチェック監視認証** | Cloud SQL User (`monitor`) + ProxySQL | 専用 `monitor` ユーザー (USAGE権限のみ) + ランダムパスワード | ProxySQL の内部死活監視 (`ping`, `read_only`) の認証を正常化し、認証拒否スパムを根絶。 |
 
 

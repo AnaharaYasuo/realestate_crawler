@@ -291,51 +291,7 @@ resource "google_monitoring_alert_policy" "proxysql_unhealthy_alert" {
   ]
 }
 
-# 5. ProxySQL ゾンビ稼働監視アラートポリシー (Severity: ERROR)
-# 目的: バッチ終了後にも関わらず ProxySQL インスタンスが TERMINATED にならず日中帯稼働し続けている場合に早期検知
-resource "google_monitoring_alert_policy" "proxysql_zombie_running_alert" {
-  display_name = "ProxySQL - Unexpected Daytime Instance Running Alert (${var.environment})"
-  combiner     = "OR"
-  severity     = "ERROR"
+# Note: proxysql_zombie_running_alert was removed in Issue #2563.
+# ProxySQL stop-leak protection is handled by ensure_resources_stopped.py (Safety-Net).
 
-  conditions {
-    display_name = "ProxySQL Instance Uptime > 0"
-    condition_threshold {
-      filter          = "metric.type=\"compute.googleapis.com/instance/uptime\" AND resource.type=\"gce_instance\" AND metric.labels.instance_name=\"${google_compute_instance.proxysql_instance.name}\""
-      duration        = "900s" # 15分以上継続して稼働している場合
-      comparison      = "COMPARISON_GT"
-      threshold_value = 0
-
-      trigger {
-        count = 1
-      }
-
-      aggregations {
-        alignment_period     = "300s"
-        per_series_aligner   = "ALIGN_MEAN"
-        cross_series_reducer = "REDUCE_MAX"
-      }
-    }
-  }
-
-  notification_channels = concat(
-    [google_monitoring_notification_channel.alert_pubsub.name],
-    var.alert_email != "" ? [google_monitoring_notification_channel.budget_email[0].name] : []
-  )
-
-  alert_strategy {
-    auto_close = "1800s"
-  }
-
-  documentation {
-    content   = "ProxySQL instance has been running for over 15 minutes. Verify whether a crawler batch is legitimately running or if the instance failed to stop. Trigger ensure_resources_stopped if leaked."
-    mime_type = "text/markdown"
-  }
-
-  depends_on = [
-    google_project_service.enabled_services,
-    google_compute_instance.proxysql_instance,
-    google_monitoring_notification_channel.alert_pubsub
-  ]
-}
 
