@@ -1143,7 +1143,31 @@ class NomuraInvestmentParser(NomuraParser, InvestmentParserBase):
 
     @abstractmethod
     def createEntity(self): pass
+    @staticmethod
+    def _is_non_detail_pro_url(url: str) -> bool:
+        if not url:
+            return False
+        path = urllib.parse.urlparse(str(url)).path or ""
+        if "/pro/" not in path:
+            return False
+        return not any(tok in path for tok in ("/pro/bukken_local_id/", "/pro/detail/", "/id/"))
+
+    def _guard_non_detail_pro_page(self, item, response) -> None:
+        page_url = getattr(item, "pageUrl", "") or ""
+        if self._is_non_detail_pro_url(page_url):
+            raise SkipPropertyException(
+                f"Nomura investment non-detail page URL skipped: {page_url}",
+                permanent=True,
+            )
+        prop_name = self._parsePropertyName(response)
+        if prop_name and "物件一覧" in prop_name and not self._parseAddress(response):
+            raise SkipPropertyException(
+                f"Nomura investment non-detail listing page skipped: {prop_name}",
+                permanent=True,
+            )
+
     def _parsePropertyDetailPage(self, item, response):
+        self._guard_non_detail_pro_page(item, response)
         item.propertyName = self._parsePropertyName(response)
         item.priceStr = self._parsePriceStr(response)
         item.price = self._parsePrice(response)
