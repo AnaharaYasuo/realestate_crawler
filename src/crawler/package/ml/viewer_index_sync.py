@@ -276,6 +276,16 @@ def _build_index_defaults(
         "latest_price_drop_man": latest_price_drop_man,
         "is_published": bool(eval_rec.is_published) and eval_rec.duplicate_of_id is None,
         "delisted_at": None if eval_rec.is_published else datetime.datetime.now(datetime.UTC),
+        "is_slack_notified": bool(getattr(eval_rec, "is_slack_notified", False)),
+        "slack_notified_at": (
+            getattr(eval_rec, "slack_notified_at", None)
+            or (
+                getattr(eval_rec, "analyzed_at", None)
+                if getattr(eval_rec, "is_slack_notified", False)
+                else None
+            )
+        ),
+        "recommendation_reason": _to_str(getattr(eval_rec, "recommendation_reason", ""), 255),
         "is_anomaly": is_anomaly,
         "anomaly_reason": anomaly_reason or "",
         "has_major_risk": has_major_risk,

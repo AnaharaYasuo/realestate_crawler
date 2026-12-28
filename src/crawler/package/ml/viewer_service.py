@@ -339,10 +339,36 @@ def _serialize_triage_dict(triage: ViewerPropertyTriage | None) -> dict[str, Any
     }
 
 
+_JST = datetime.timezone(datetime.timedelta(hours=9))
+
+
+def serialize_ai_report(ev: PropertyEvaluation | None) -> dict[str, Any] | None:
+    """PropertyEvaluation に保存済みの AI 多面鑑定レポート＆団長コメントをシリアライズする。"""
+    if ev is None:
+        return None
+    report = {
+        "summary": (getattr(ev, "ai_evaluation_summary", "") or "").strip(),
+        "areaEvaluation": (getattr(ev, "area_evaluation", "") or "").strip(),
+        "stationEvaluation": (getattr(ev, "station_evaluation", "") or "").strip(),
+        "hazardEvaluation": (getattr(ev, "hazard_evaluation", "") or "").strip(),
+        "propertySpecEvaluation": (getattr(ev, "property_spec_evaluation", "") or "").strip(),
+        "mansionMarketEvaluation": (getattr(ev, "mansion_market_evaluation", "") or "").strip(),
+        "highestAndBestUse": (getattr(ev, "highest_and_best_use", "") or "").strip(),
+        "positivePoints": (getattr(ev, "ai_positive_points", "") or "").strip(),
+        "negativePoints": (getattr(ev, "ai_negative_points", "") or "").strip(),
+        "danchouComment": (getattr(ev, "danchou_comment", "") or "").strip(),
+    }
+    if not any(report.values()):
+        return None
+    return report
+
+
 def _serialize_indexed_item(
     idx: ViewerPropertyIndex,
     triage: ViewerPropertyTriage | None,
     profile_dict: dict[str, Any] | None,
+    *,
+    include_ai_report: bool = False,
 ) -> dict[str, Any]:
     tier, target_bid, target_disc = classify_qualification_tier(idx, profile_dict)
     triage_payload = _serialize_triage_dict(triage)
@@ -351,6 +377,7 @@ def _serialize_indexed_item(
         if (idx.station_name or idx.railway_line)
         else []
     )
+    ai_report = serialize_ai_report(idx.evaluation) if include_ai_report else None
     return {
         "id": idx.evaluation_id,
         "propertyId": idx.property_id,
@@ -383,6 +410,10 @@ def _serialize_indexed_item(
         "latestPriceDropMan": idx.latest_price_drop_man,
         "isPublished": idx.is_published,
         "delistedAt": idx.delisted_at.isoformat() if idx.delisted_at else None,
+        "isDailyPick": bool(idx.is_slack_notified),
+        "slackNotifiedAt": idx.slack_notified_at.isoformat() if idx.slack_notified_at else None,
+        "recommendationReason": idx.recommendation_reason or "",
+        "aiReport": ai_report,
         "isAnomaly": idx.is_anomaly,
         "anomalyReason": idx.anomaly_reason or None,
         "qualificationTier": tier,
@@ -428,6 +459,8 @@ def _matches_tab(
     status = triage.status if triage is not None else STATUS_UNREVIEWED
     if tab == "all" or not tab:
         return True
+    if tab == "daily_picks":
+        return bool(idx.is_slack_notified)
     if tab == STATUS_UNREVIEWED:
         if status == STATUS_PASSED and triage is not None and triage.reappear_price_man:
             return idx.price_man <= triage.reappear_price_man
@@ -450,6 +483,25 @@ def _load_profile_dict(user_email: str, profile_id: int | None) -> dict[str, Any
     return serialize_profile(prof)
 
 
+def _compute_daily_picks_summary(
+    base_published: QuerySet[ViewerPropertyIndex],
+) -> tuple[int, int, str | None]:
+    daily_qs = base_published.filter(is_anomaly=False, is_slack_notified=True)
+    daily_count = daily_qs.count()
+    if daily_count == 0:
+        return 0, 0, None
+    now_jst = datetime.datetime.now(_JST)
+    start_of_today_jst = now_jst.replace(hour=0, minute=0, second=0, microsecond=0)
+    today_count = daily_qs.filter(slack_notified_at__gte=start_of_today_jst).count()
+    latest_dt = (
+        daily_qs.order_by(F("slack_notified_at").desc(nulls_last=True))
+        .values_list("slack_notified_at", flat=True)
+        .first()
+    )
+    latest_iso = latest_dt.isoformat() if latest_dt is not None else None
+    return daily_count, today_count, latest_iso
+
+
 def query_viewer_properties_indexed(
     *,
     user_email: str,
@@ -461,11 +513,15 @@ def query_viewer_properties_indexed(
     include_anomalies: bool = False,
     tab: str = "all",
     profile_id: int | None = None,
+    recommended_only: bool = False,
 ) -> dict[str, Any]:
     """ViewerPropertyIndex を使った高速検索・異常値隔離・カーソルページネーション・仕分け統合取得。"""
     base_published = ViewerPropertyIndex.objects.filter(is_published=True)
     quarantined_count = base_published.filter(is_anomaly=True).count()
     price_dropped_count = base_published.filter(is_anomaly=False, price_drop_count__gt=0).count()
+    daily_picks_count, today_daily_picks_count, latest_notified_at = _compute_daily_picks_summary(
+        base_published
+    )
 
     user_triages = {
         row.evaluation_id: row
@@ -477,6 +533,7 @@ def query_viewer_properties_indexed(
     healthy_total = base_published.filter(is_anomaly=False).count()
     unreviewed_count = max(0, healthy_total - len(reviewed_ids))
 
+    is_daily_picks_mode = recommended_only or tab == "daily_picks"
     qs = _apply_basic_filters(
         base_published,
         company=company,
@@ -484,12 +541,20 @@ def query_viewer_properties_indexed(
         query_text=query_text,
         include_anomalies=include_anomalies,
     )
-    qs = _apply_cursor_filter(qs, decode_cursor(cursor))
-    ordered = qs.order_by(F("total_investment_score").desc(nulls_last=True), "-evaluation_id")
+    if is_daily_picks_mode:
+        qs = qs.filter(is_slack_notified=True).select_related("evaluation")
+        ordered = qs.order_by(F("slack_notified_at").desc(nulls_last=True), "-evaluation_id")
+    else:
+        qs = _apply_cursor_filter(qs, decode_cursor(cursor))
+        ordered = qs.order_by(F("total_investment_score").desc(nulls_last=True), "-evaluation_id")
 
     profile_dict = _load_profile_dict(user_email, profile_id)
     clamped_limit = max(MIN_VIEWER_LIMIT, min(MAX_VIEWER_LIMIT, limit))
-    fetch_window = clamped_limit * 3 + 1 if (tab not in ("", "all") or profile_dict) else clamped_limit + 1
+    fetch_window = (
+        clamped_limit * 3 + 1
+        if (tab not in ("", "all", "daily_picks") or profile_dict)
+        else clamped_limit + 1
+    )
 
     matched: list[dict[str, Any]] = []
     has_more = False
@@ -498,7 +563,12 @@ def query_viewer_properties_indexed(
 
     for idx in ordered[:fetch_window]:
         triage = user_triages.get(idx.evaluation_id)
-        item = _serialize_indexed_item(idx, triage, profile_dict)
+        item = _serialize_indexed_item(
+            idx,
+            triage,
+            profile_dict,
+            include_ai_report=is_daily_picks_mode,
+        )
         if item["qualificationTier"] == TIER_NEAR_PASS:
             near_pass_count += 1
         if not _matches_tab(idx, triage, tab, item["qualificationTier"]):
@@ -512,7 +582,7 @@ def query_viewer_properties_indexed(
 
     next_cursor = (
         encode_cursor(last_idx.total_investment_score, last_idx.evaluation_id)
-        if (has_more and last_idx is not None)
+        if (has_more and last_idx is not None and not is_daily_picks_mode)
         else None
     )
 
@@ -524,6 +594,9 @@ def query_viewer_properties_indexed(
             "priceDroppedCount": price_dropped_count,
             "nearPassCount": near_pass_count,
             "quarantinedAnomalyCount": quarantined_count,
+            "dailyPicksCount": daily_picks_count,
+            "todayDailyPicksCount": today_daily_picks_count,
+            "latestSlackNotifiedAt": latest_notified_at,
         },
         "syncedAt": datetime.datetime.now(datetime.UTC).isoformat(),
     }

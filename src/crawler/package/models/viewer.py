@@ -71,6 +71,10 @@ class ViewerPropertyIndex(models.Model):
     is_published = models.BooleanField(default=True, db_index=True, verbose_name="公開中フラグ")
     delisted_at = models.DateTimeField(null=True, blank=True, verbose_name="掲載終了検知日時")
 
+    is_slack_notified = models.BooleanField(default=False, db_index=True, verbose_name="Slack日次配信済みフラグ")
+    slack_notified_at = models.DateTimeField(null=True, blank=True, db_index=True, verbose_name="Slack日次配信日時")
+    recommendation_reason = models.CharField(max_length=255, blank=True, default="", verbose_name="日次ピックアップ理由")
+
     is_anomaly = models.BooleanField(default=False, db_index=True, verbose_name="異常値隔離フラグ")
     anomaly_reason = models.CharField(max_length=255, blank=True, default="", verbose_name="異常値隔離理由")
 
@@ -103,6 +107,10 @@ class ViewerPropertyIndex(models.Model):
             models.Index(
                 fields=["is_published", "is_anomaly", "p10_discount_pct"],
                 name="vpi_pub_anom_p10disc_idx",
+            ),
+            models.Index(
+                fields=["is_published", "is_anomaly", "is_slack_notified", "slack_notified_at"],
+                name="vpi_daily_picks_idx",
             ),
         ]
 
