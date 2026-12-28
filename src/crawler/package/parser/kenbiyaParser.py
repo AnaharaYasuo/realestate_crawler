@@ -870,12 +870,20 @@ class KenbiyaParserBase(ParserBase):
     async def _fetch_chrome_waf_cookies(
         cls, proxy_url: str | None = None
     ) -> tuple[dict[str, str], str | None]:
-        """常駐 Chrome (headless=False) で新規コンテキストを開き WAF Cookie と User-Agent を高速取得する。"""
+        """一時起動した Chrome で WAF Cookie と User-Agent を取得し、完了・例外時ともに確実にブラウザとドライバを終了する。"""
         import contextlib
+        from playwright.async_api import async_playwright
 
-        key = (id(asyncio.get_running_loop()), proxy_url or "")
-        for attempt in range(2):
-            browser = await cls._get_persistent_waf_browser(proxy_url=proxy_url)
+        launch_kwargs: dict[str, Any] = {
+            "channel": "chrome",
+            "headless": False,
+            "args": ["--disable-blink-features=AutomationControlled"],
+        }
+        if proxy_url:
+            launch_kwargs["proxy"] = {"server": proxy_url}
+
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(**launch_kwargs)
             context = None
             try:
                 context = await browser.new_context()
@@ -891,18 +899,12 @@ class KenbiyaParserBase(ParserBase):
                 ua = await page.evaluate("navigator.userAgent")
                 cookies = {c["name"]: c["value"] for c in await context.cookies()}
                 return cookies, ua
-            except Exception:
-                if attempt == 0:
-                    cls._waf_browsers.pop(key, None)
-                    with contextlib.suppress(Exception):
-                        await browser.close()
-                    continue
-                raise
             finally:
                 if context is not None:
                     with contextlib.suppress(Exception):
                         await context.close()
-        return {}, None
+                with contextlib.suppress(Exception):
+                    await browser.close()
 
     @classmethod
     async def _warmup_detail_waf_cookies(
