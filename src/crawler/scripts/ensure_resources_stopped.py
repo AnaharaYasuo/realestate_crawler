@@ -865,7 +865,7 @@ def _get_instance_network_received_bytes(
 
 
 from package.utils.proxysql_safety import (
-    check_active_db_connections as _get_active_db_connections,
+    check_active_db_connections_with_fallback as _get_active_db_connections,
 )
 
 
@@ -1117,8 +1117,24 @@ def check_and_stop_proxysql_instance(
                 skipped_reason="active_traffic",
             )
 
-    # 3.1 Check active external DB connections before stopping (Issue #2372)
-    active_db_conns, db_desc = _get_active_db_connections()
+    # 3.1 Check active external DB connections before stopping (Issue #2372, #2531)
+    active_db_conns, db_desc = _get_active_db_connections(
+        project_id=project_id,
+        zone=zone,
+        instance_name=instance_name,
+    )
+    if active_db_conns < 0:
+        logger.warning(
+            f"ProxySQL stop skipped: DB connection check failed ({db_desc}). "
+            "Failing-closed to protect potential active sessions."
+        )
+        return ResourceInspectionResult(
+            was_leaked=False,
+            forced_stop=False,
+            leaked_size=1,
+            skipped_reason="db_check_failed",
+            details=db_desc,
+        )
     if active_db_conns > 0:
         info_msg = (
             f":information_source: *【Safety-Net】アクティブな外部DB接続を検知したためProxySQLの起動を継続しました*\n"

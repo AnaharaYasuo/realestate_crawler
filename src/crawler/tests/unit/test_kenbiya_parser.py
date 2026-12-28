@@ -1058,28 +1058,107 @@ async def test_persistent_waf_browser_reuses_and_recovers(monkeypatch):
         chromium = _FakeChromium()
 
     class _FakeAsyncPW:
-        async def start(self):
+        async def __aenter__(self):
             return _FakePW()
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
 
     import playwright.async_api as pw_mod
 
     monkeypatch.setattr(pw_mod, "async_playwright", lambda: _FakeAsyncPW())
 
-    # 1st & 2nd call reuse same browser (b1)
+    # Each call launches a fresh browser and closes it cleanly to prevent Chrome OOM leaks (#2569)
     c1, ua1 = await KenbiyaParserBase._fetch_chrome_waf_cookies(proxy_url="http://192.168.8.1:8882")
-    c2, ua2 = await KenbiyaParserBase._fetch_chrome_waf_cookies(proxy_url="http://192.168.8.1:8882")
     assert c1 == {"waf": "ok"} and ua1 == "Mozilla/5.0 Test"
-    assert c2 == {"waf": "ok"} and ua2 == "Mozilla/5.0 Test"
     assert len(launch_calls) == 1
+    b1.close.assert_awaited_once()
 
-    # Simulate disconnect -> launches b2 (fails once) -> auto-recovers with b3
-    b1.is_connected.return_value = False
+    # On failure, browser is still closed cleanly in finally
+    with pytest.raises(RuntimeError, match="boom"):
+        await KenbiyaParserBase._fetch_chrome_waf_cookies(proxy_url="http://192.168.8.1:8882")
+    b2.close.assert_awaited_once()
+
+    # Subsequent call recovers cleanly with b3
     c3, ua3 = await KenbiyaParserBase._fetch_chrome_waf_cookies(proxy_url="http://192.168.8.1:8882")
     assert c3 == {"waf": "ok"} and ua3 == "Mozilla/5.0 Test"
     assert len(launch_calls) == 3
-    b2.close.assert_awaited_once()
+    b3.close.assert_awaited_once()
 
     KenbiyaParserBase._waf_pw = None
+    KenbiyaParserBase._waf_pw_by_loop = {}
+    KenbiyaParserBase._waf_browsers = {}
+
+
+def test_persistent_waf_browser_isolates_playwright_per_event_loop(monkeypatch):
+    """別スレッド・別イベントループから呼ばれた際に他ループの _waf_pw を再利用せず独立起動すること"""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import AsyncMock, MagicMock
+    from package.parser.kenbiyaParser import KenbiyaParserBase
+
+    KenbiyaParserBase._waf_pw = None
+    KenbiyaParserBase._waf_pw_by_loop = {}
+    KenbiyaParserBase._waf_browsers = {}
+
+    started_loops = []
+
+    class _LoopBoundPW:
+        def __init__(self, loop):
+            self.loop = loop
+            self.chromium = MagicMock()
+            self.chromium.launch = AsyncMock(side_effect=self._launch)
+
+        async def _launch(self, **kwargs):
+            assert asyncio.get_running_loop() is self.loop, "Cross-event-loop Playwright reuse detected!"
+            b = MagicMock()
+            b.is_connected.return_value = True
+            b.close = AsyncMock()
+            ctx = MagicMock()
+            ctx.close = AsyncMock()
+            ctx.cookies = AsyncMock(return_value=[{"name": "waf", "value": "ok"}])
+            page = MagicMock()
+            page.add_init_script = AsyncMock()
+            page.goto = AsyncMock()
+            page.evaluate = AsyncMock(return_value="Mozilla/5.0 LoopTest")
+            ctx.new_page = AsyncMock(return_value=page)
+            b.new_context = AsyncMock(return_value=ctx)
+            return b
+
+    class _FakeAsyncPW:
+        async def __aenter__(self):
+            loop = asyncio.get_running_loop()
+            started_loops.append(loop)
+            return _LoopBoundPW(loop)
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    import playwright.async_api as pw_mod
+
+    monkeypatch.setattr(pw_mod, "async_playwright", lambda: _FakeAsyncPW())
+
+    def _run_in_thread(proxy_url: str):
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            return loop.run_until_complete(
+                KenbiyaParserBase._fetch_chrome_waf_cookies(proxy_url=proxy_url)
+            )
+        finally:
+            loop.close()
+
+    c1, ua1 = _run_in_thread("http://192.168.8.1:8882")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        c2, ua2 = pool.submit(_run_in_thread, "http://192.168.8.1:8881").result(timeout=10)
+
+    assert c1 == {"waf": "ok"} and ua1 == "Mozilla/5.0 LoopTest"
+    assert c2 == {"waf": "ok"} and ua2 == "Mozilla/5.0 LoopTest"
+    assert len(started_loops) == 2
+    assert started_loops[0] is not started_loops[1]
+
+    KenbiyaParserBase._waf_pw = None
+    KenbiyaParserBase._waf_pw_by_loop = {}
     KenbiyaParserBase._waf_browsers = {}
 
 

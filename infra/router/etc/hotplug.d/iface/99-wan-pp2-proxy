@@ -1,0 +1,4 @@
+#!/bin/sh
+[ "$INTERFACE" = "wan_pp2" ] || exit 0
+[ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
+/usr/local/bin/start_wan_pp2_proxy.sh >/dev/null 2>&1 &

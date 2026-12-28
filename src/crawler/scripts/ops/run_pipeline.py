@@ -857,8 +857,20 @@ def main():
         except OSError:
             pass
 
+    from package.utils.periodic_progress_reporter import PeriodicProgressReporter
+
+    periodic_reporter = PeriodicProgressReporter(
+        job_name="run_pipeline",
+        status_provider=lambda: {
+            "task_index": task_index,
+            "task_count": task_count,
+            "assigned_jobs": len(target_jobs),
+        },
+    ).start()
+
     try:
         # Step 0: Slack Connection Pre-flight Check
+
         run_command(
             [
                 sys.executable,
@@ -948,7 +960,9 @@ def main():
         )
         sys.exit(1)
     finally:
+        periodic_reporter.stop()
         _execute_safety_teardown(is_coordinator, scripts_dir)
+
 
 
 if __name__ == "__main__":

@@ -703,8 +703,19 @@ def main(argv=None):
         }
     )
 
+    from package.utils.periodic_progress_reporter import PeriodicProgressReporter
+
+    periodic_reporter = PeriodicProgressReporter(
+        job_name="run_ml_pipeline",
+        status_provider=lambda: {
+            "skip_train": skip_train,
+            "failed_steps": len(pipeline_failed_steps),
+        },
+    ).start()
+
     try:
         # Step 0: Cloud SQL 確認・ProxySQL 起動・疎通確認・DB 待機
+
         start_on_demand_resources(dry_run=args.dry_run)
         run_command(
             [sys.executable, os.path.join(debug_tools_dir, "wait_for_db.py")],
@@ -916,7 +927,9 @@ def main(argv=None):
         raise
 
     finally:
+        periodic_reporter.stop()
         # Step 7: 終了フック (他ジョブやローカル本番実行稼働時は停止をスキップし Safety-Net に委譲)
+
         try:
             if _can_stop_shared_proxysql():
                 logger.info(

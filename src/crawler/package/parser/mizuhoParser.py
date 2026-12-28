@@ -117,12 +117,12 @@ class MizuhoParser(ParserBase):
         if status == 200:
             self.consecutive_timeouts = 0
             return await response.read()
-        if status in (403, 404, 410):
+        if status in (403, 404, 410, 503):
             logging.warning(
                 f"Mizuho: HTTP {status} for {url}. Trying Playwright bypass..."
             )
             return await self._playwright_bypass_or_raise(url, status)
-        if status in (500, 502, 503, 504):
+        if status in (500, 502, 504):
             raise ServerBusyException(
                 f"{_HTTP_STATUS_ERR_PREFIX} {status}: {url}"
             )

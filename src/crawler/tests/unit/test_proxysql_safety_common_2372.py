@@ -10,9 +10,9 @@ from package.utils.proxysql_safety import (
 )
 
 
-def test_check_active_db_connections_filters_system_users(monkeypatch):
+def test_check_active_db_connections_protects_all_external_sessions(monkeypatch):
     """Verify system accounts (root, monitor, event_scheduler, cloudsqladmin) are ignored,
-    while external user connections are counted.
+    while all external user connections (even Sleep) are counted by default to protect other sessions.
     """
     monkeypatch.setenv("DB_USER", "sumifu")
     monkeypatch.setenv("DB_PASSWORD", "dummy_pass")
@@ -34,19 +34,34 @@ def test_check_active_db_connections_filters_system_users(monkeypatch):
     mock_conn.cursor.return_value = mock_cur
 
     with patch("MySQLdb.connect", return_value=mock_conn):
-        count, desc = check_active_db_connections(max_idle_sec=300)
+        # Default: all 3 sumifu connections counted (protect other sessions)
+        count, desc = check_active_db_connections()
+        assert count == 3
+        assert "user 'sumifu'" in desc
 
-    # Only rows 5 and 6 should be counted (row 7 is idle > 300s, 1-4 are system users)
-    assert count == 2
-    assert "user 'sumifu'" in desc
+        # With explicit max_idle_sec=300: only rows 5 and 6
+        count_idle, _ = check_active_db_connections(max_idle_sec=300)
+        assert count_idle == 2
 
 
-def test_check_active_db_connections_graceful_on_missing_driver():
-    """Verify missing MySQLdb returns 0 without raising."""
+def test_check_active_db_connections_fails_closed_on_missing_driver():
+    """Verify missing MySQLdb returns -1 to fail closed (Issue #2531)."""
     with patch.dict("sys.modules", {"MySQLdb": None}):
         count, desc = check_active_db_connections()
-        assert count == 0
-        assert "skipping" in desc.lower()
+        assert count == -1
+        assert "fail-closed" in desc.lower()
+
+
+def test_check_active_db_connections_fails_closed_on_connect_error(monkeypatch):
+    """Verify DB connection error returns -1 to fail closed (Issue #2531)."""
+    monkeypatch.setenv("DB_USER", "sumifu")
+    monkeypatch.setenv("DB_PASSWORD", "dummy_pass")
+    monkeypatch.setenv("DB_NAME", "real_estate")
+
+    with patch("MySQLdb.connect", side_effect=Exception("Connection refused")):
+        count, desc = check_active_db_connections()
+        assert count == -1
+        assert "failed" in desc.lower()
 
 
 @pytest.fixture
@@ -54,7 +69,7 @@ def mock_safety_deps():
     with patch("package.utils.proxysql_safety._get_instance_status") as m_status, \
          patch("package.utils.proxysql_safety._get_active_cloud_run_jobs") as m_jobs, \
          patch("package.utils.proxysql_safety._get_network_traffic_bytes") as m_traffic, \
-         patch("package.utils.proxysql_safety.check_active_db_connections") as m_conn, \
+         patch("package.utils.proxysql_safety.check_active_db_connections_with_fallback") as m_conn, \
          patch("package.utils.proxysql_safety._execute_stop_instance") as m_stop:
         yield {
             "status": m_status,
@@ -81,6 +96,61 @@ def test_safe_check_and_stop_skips_when_db_connections_active(mock_safety_deps):
     assert res.stopped is False
     assert res.skipped_reason == "active_db_connections"
     assert res.active_db_conns == 2
+    mock_safety_deps["stop"].assert_not_called()
+
+
+def test_safe_check_and_stop_skips_when_db_check_fails(mock_safety_deps):
+    """Condition 3 failure: DB connection check error must prevent ProxySQL stop (fail-closed, Issue #2531)."""
+    mock_safety_deps["status"].return_value = "RUNNING"
+    mock_safety_deps["jobs"].return_value = ([], "")
+    mock_safety_deps["traffic"].return_value = (50 * 1024, "")
+    mock_safety_deps["conn"].return_value = (-1, "Connection refused (111)")
+
+    res = safe_check_and_stop_proxysql(
+        project_id="sumifu",
+        zone="asia-northeast1-a",
+        instance_name="proxysql-instance-prod",
+    )
+
+    assert res.stopped is False
+    assert res.skipped_reason == "db_check_failed"
+    assert res.active_db_conns == -1
+    mock_safety_deps["stop"].assert_not_called()
+
+
+def test_safe_check_and_stop_skips_when_job_check_fails(mock_safety_deps):
+    """Condition 1 failure: Cloud Run job inspection error must prevent ProxySQL stop (fail-closed, Issue #2531)."""
+    mock_safety_deps["status"].return_value = "RUNNING"
+    mock_safety_deps["jobs"].return_value = ([], "GCP API 503 Service Unavailable")
+    mock_safety_deps["traffic"].return_value = (50 * 1024, "")
+    mock_safety_deps["conn"].return_value = (0, "")
+
+    res = safe_check_and_stop_proxysql(
+        project_id="sumifu",
+        zone="asia-northeast1-a",
+        instance_name="proxysql-instance-prod",
+    )
+
+    assert res.stopped is False
+    assert res.skipped_reason == "job_check_failed"
+    mock_safety_deps["stop"].assert_not_called()
+
+
+def test_safe_check_and_stop_skips_when_traffic_unknown(mock_safety_deps):
+    """Condition 2 failure: Traffic inspection error must prevent ProxySQL stop (fail-closed, Issue #2531)."""
+    mock_safety_deps["status"].return_value = "RUNNING"
+    mock_safety_deps["jobs"].return_value = ([], "")
+    mock_safety_deps["traffic"].return_value = (None, "Monitoring API quota exceeded")
+    mock_safety_deps["conn"].return_value = (0, "")
+
+    res = safe_check_and_stop_proxysql(
+        project_id="sumifu",
+        zone="asia-northeast1-a",
+        instance_name="proxysql-instance-prod",
+    )
+
+    assert res.stopped is False
+    assert res.skipped_reason == "traffic_unknown"
     mock_safety_deps["stop"].assert_not_called()
 
 
