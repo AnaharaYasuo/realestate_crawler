@@ -1,0 +1,153 @@
+/**
+ * EstateScope Local Design System Theme (v1.0.0)
+ * Inherits: Digital Agency Design System (DADS) v2.18.5
+ *   - @digital-go-jp/design-tokens@2.1.0
+ *   - @digital-go-jp/tailwind-theme-plugin@2.0.0
+ *
+ * Usage with Tailwind CSS v4:
+ *   @import 'tailwindcss';
+ *   @import '@digital-go-jp/tailwind-theme-plugin/v4';
+ *   @import './estatescope_dads_theme.css';
+ */
+
+:root {
+  /* Neutral text & surfaces (DADS solid-gray) */
+  --es-text-primary: #1a1a1a;
+  --es-text-secondary: #4d4d4d;
+  --es-text-muted: #666666;
+  --es-text-inverse: #ffffff;
+  --es-bg-canvas: #f2f2f2;
+  --es-bg-surface: #ffffff;
+  --es-bg-muted: #f2f2f2;
+  --es-bg-subtle: #e6e6e6;
+  --es-bg-dark: #1a1a1a;
+
+  /* Borders meeting WCAG 2.2 AA >= 3.0:1 non-text contrast */
+  --es-border-default: #949494;
+  --es-border-canvas: #7f7f7f;
+  --es-border-strong: #4d4d4d;
+
+  /* EstateScope Local Brand Key Color (DADS light-blue deep scale) */
+  --es-brand-primary: #00428c;
+  --es-brand-primary-hover: #00316a;
+  --es-brand-primary-active: #00234b;
+  --es-brand-secondary: #0055ad;
+  --es-brand-surface-subtle: #f0f9ff;
+  --es-brand-surface-muted: #dcf0ff;
+  --es-brand-border: #0066be;
+
+  /* Semantic colors preserving DADS hue semantics & WCAG 2.2 AA */
+  --es-semantic-pass-fg: #115a36;
+  --es-semantic-pass-bg: #e6f5ec;
+  --es-semantic-pass-border: #1d8b56;
+
+  --es-semantic-warn-fg: #8b3200;
+  --es-semantic-warn-bg: #fbf5e0;
+  --es-semantic-warn-border: #927200;
+
+  --es-semantic-danger-fg: #a90000;
+  --es-semantic-danger-bg: #fdeeee;
+  --es-semantic-danger-border: #ce0000;
+
+  --es-semantic-info-fg: #1a1a1a;
+  --es-semantic-info-bg: #f2f2f2;
+  --es-semantic-info-border: #767676;
+
+  /* Immutable DADS functional colors */
+  --es-focus-outline: #000000;
+  --es-focus-ring: #ffd43d;
+  --es-link-default: #00118f;
+  --es-link-visited: #5109ad;
+
+  /* Radius scale */
+  --es-radius-sm: 4px;
+  --es-radius-md: 8px;
+  --es-radius-lg: 12px;
+  --es-radius-pill: 9999px;
+
+  /* Typography & accessibility minimums */
+  --es-font-sans: 'Noto Sans JP', sans-serif;
+  --es-font-mono: 'Noto Sans Mono', monospace;
+  --es-target-size-min: 44px;
+}
+
+/* Override Tailwind v4 DADS key scale when @digital-go-jp/tailwind-theme-plugin/v4 is imported */
+@theme {
+  --color-key-50: #f0f9ff;
+  --color-key-100: #dcf0ff;
+  --color-key-200: #c0e4ff;
+  --color-key-300: #97d3ff;
+  --color-key-400: #57b8ff;
+  --color-key-500: #39abff;
+  --color-key-600: #008bf2;
+  --color-key-700: #0877d7;
+  --color-key-800: #0066be;
+  --color-key-900: #0055ad;
+  --color-key-1000: #00428c;
+  --color-key-1100: #00316a;
+  --color-key-1200: #00234b;
+}
+
+/* Immutable DADS dual-layer focus indicator (Black + Yellow-300) */
+.es-focus-ring:focus-visible {
+  outline: 4px solid var(--es-focus-outline);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--es-focus-ring);
+  background-color: var(--es-focus-ring);
+  color: var(--es-text-primary);
+}
+
+/* Accessible link with mandatory underline */
+.es-link {
+  color: var(--es-link-default);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.es-link:visited {
+  color: var(--es-link-visited);
+}
+
+/* Interactive target size >= 44x44 CSS px */
+.es-target {
+  min-width: var(--es-target-size-min);
+  min-height: var(--es-target-size-min);
+}
+
+/* Card surface: never rely on shadow alone; enforce >= 3:1 border */
+.es-card {
+  background-color: var(--es-bg-surface);
+  border: 1px solid var(--es-border-canvas);
+  border-radius: var(--es-radius-md);
+}
+
+/* Investment numeric alignment (yield, P10 discount, CF, DSCR) */
+.es-numeric {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+/* DADS-endorsed Dense table variant for 4-property comparison board */
+.es-table-dense {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  line-height: 1.3;
+}
+.es-table-dense th,
+.es-table-dense td {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--es-border-default);
+}
+
+/* DADS forced-colors (Windows High Contrast) preservation */
+@media (forced-colors: active) {
+  .es-card,
+  .es-target,
+  .es-badge {
+    border: 1px solid CanvasText;
+  }
+  .es-focus-ring:focus-visible {
+    outline: 3px solid Highlight;
+    box-shadow: none;
+  }
+}
