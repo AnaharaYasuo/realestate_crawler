@@ -2166,6 +2166,30 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
             completed_detail_urls=self._checkpoint_completed_detail_urls,
         )
 
+    async def _crawl_single_start_url(
+        self,
+        session: aiohttp.ClientSession,
+        start_url: str,
+        all_results: list[Any],
+        *,
+        resume_start_url: str | None,
+        resume_next_page_url: str | None,
+        resume_pages_done: int,
+    ) -> None:
+        is_resume_area = bool(resume_start_url == start_url and resume_next_page_url)
+        self._checkpoint_resume_url = resume_next_page_url if is_resume_area else None
+        self._checkpoint_initial_pages_done = resume_pages_done if is_resume_area else 0
+        if is_resume_area:
+            logger.info(
+                "[ListCheckpoint] Resuming %s from %s (skipping %d completed pages)",
+                start_url,
+                self._checkpoint_resume_url,
+                self._checkpoint_initial_pages_done,
+            )
+        await self._crawl_pages(session, start_url, all_results)
+        self._checkpoint_resume_url = None
+        self._checkpoint_initial_pages_done = 0
+
     async def _crawl_start_urls(self, session: aiohttp.ClientSession, primary_url: Any, all_results: list[Any]) -> None:
         extra_urls = getattr(self, "_extra_start_urls", ()) or ()
         start_urls = list(primary_url) if isinstance(primary_url, (list, tuple)) else [primary_url]
@@ -2186,19 +2210,14 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
             if start_url in completed_set:
                 logger.info("[ListCheckpoint] Skipping already-completed start_url: %s", start_url)
                 continue
-            is_resume_area = bool(resume_start_url == start_url and resume_next_page_url)
-            self._checkpoint_resume_url = resume_next_page_url if is_resume_area else None
-            self._checkpoint_initial_pages_done = resume_pages_done if is_resume_area else 0
-            if is_resume_area:
-                logger.info(
-                    "[ListCheckpoint] Resuming %s from %s (skipping %d completed pages)",
-                    start_url,
-                    self._checkpoint_resume_url,
-                    self._checkpoint_initial_pages_done,
-                )
-            await self._crawl_pages(session, start_url, all_results)
-            self._checkpoint_resume_url = None
-            self._checkpoint_initial_pages_done = 0
+            await self._crawl_single_start_url(
+                session,
+                start_url,
+                all_results,
+                resume_start_url=resume_start_url,
+                resume_next_page_url=resume_next_page_url,
+                resume_pages_done=resume_pages_done,
+            )
             self._record_completed_start_url(checkpoint, completed_start_urls, completed_set, start_url)
 
         if self._defer_detail_dispatch_until_list_complete():
