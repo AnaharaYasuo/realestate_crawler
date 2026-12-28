@@ -65,6 +65,9 @@ def backfill_viewer_index(
     batch_size: int = 500,
     limit: int | None = None,
     company: str | None = None,
+    start_id: int = 0,
+    recommended_only: bool = False,
+    progress_state: dict[str, int] | None = None,
 ) -> int:
     """公開中の評価レコードを ViewerPropertyIndex へバックフィル同期する。"""
     qs = PropertyEvaluation.objects.filter(
@@ -73,9 +76,11 @@ def backfill_viewer_index(
     ).order_by("id")
     if company:
         qs = qs.filter(company=company.strip().lower())
+    if recommended_only:
+        qs = qs.filter(is_slack_notified=True)
 
     total_synced = 0
-    last_id = 0
+    last_id = max(0, int(start_id))
     while True:
         remaining = (limit - total_synced) if limit is not None else batch_size
         if remaining <= 0:
@@ -86,8 +91,11 @@ def backfill_viewer_index(
             break
         last_id = batch[-1].id
         prop_map = _fetch_props_for_batch(batch)
-        synced = bulk_sync_viewer_index(batch, prop_map)
+        synced = bulk_sync_viewer_index(batch, prop_map, batch_size=batch_size)
         total_synced += synced
+        if progress_state is not None:
+            progress_state["synced"] = total_synced
+            progress_state["last_id"] = last_id
         logger.info("Synced %d rows (total=%d, last_id=%d)", synced, total_synced, last_id)
         close_old_connections()
 
@@ -103,13 +111,29 @@ def main() -> int:
     parser.add_argument("--batch-size", type=int, default=500, help="Chunk size per DB roundtrip")
     parser.add_argument("--limit", type=int, default=None, help="Maximum evaluations to process")
     parser.add_argument("--company", type=str, default=None, help="Filter by specific company code")
+    parser.add_argument("--start-id", type=int, default=0, help="Resume strictly after this PropertyEvaluation ID")
+    parser.add_argument(
+        "--recommended-only",
+        action="store_true",
+        help="Sync only Slack-notified (daily bargain pick) evaluations",
+    )
     args = parser.parse_args()
 
-    total = backfill_viewer_index(
-        batch_size=max(1, args.batch_size),
-        limit=args.limit,
-        company=args.company,
-    )
+    from package.utils.periodic_progress_reporter import PeriodicProgressReporter
+
+    progress_state: dict[str, int] = {"synced": 0, "last_id": max(0, int(args.start_id))}
+    with PeriodicProgressReporter(
+        job_name="backfill_viewer_property_index",
+        status_provider=lambda: dict(progress_state),
+    ):
+        total = backfill_viewer_index(
+            batch_size=max(1, args.batch_size),
+            limit=args.limit,
+            company=args.company,
+            start_id=args.start_id,
+            recommended_only=args.recommended_only,
+            progress_state=progress_state,
+        )
     logger.info("Backfill completed: total_synced=%d", total)
     return 0
 

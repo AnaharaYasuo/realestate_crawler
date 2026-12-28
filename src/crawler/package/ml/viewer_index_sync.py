@@ -357,25 +357,50 @@ def _prefetch_price_histories(urls: list[str]) -> dict[str, list[PropertyPriceHi
 def bulk_sync_viewer_index(
     evaluations: list[PropertyEvaluation],
     prop_map: dict[int, Any],
+    *,
+    batch_size: int = 500,
 ) -> int:
-    """複数評価レコードをバッチで ViewerPropertyIndex へ同期し、同期件数を返す。"""
+    """複数評価レコードを bulk_create(update_conflicts=True) で一括 Upsert し、同期件数を返す。"""
     if not evaluations:
         return 0
-    matched_props = [prop_map[ev.id] for ev in evaluations if ev.id in prop_map]
-    station_vols = _prefetch_station_volumes(matched_props)
-    history_map = _prefetch_price_histories([ev.property_url for ev in evaluations if ev.property_url])
+    from django.db import connection
 
-    synced = 0
+    # 同一バッチ内に同一 evaluation.id が重複して含まれても競合しないよう後勝ちで重複排除する
+    deduped: dict[int, PropertyEvaluation] = {}
     for ev in evaluations:
-        prop = prop_map.get(ev.id)
-        if prop is None:
-            continue
+        if ev.id in prop_map:
+            deduped[ev.id] = ev
+    if not deduped:
+        return 0
+
+    target_evals = list(deduped.values())
+    matched_props = [prop_map[ev.id] for ev in target_evals]
+    station_vols = _prefetch_station_volumes(matched_props)
+    history_map = _prefetch_price_histories([ev.property_url for ev in target_evals if ev.property_url])
+
+    now = datetime.datetime.now(datetime.UTC)
+    objs: list[ViewerPropertyIndex] = []
+    update_fields: list[str] | None = None
+    for ev in target_evals:
+        prop = prop_map[ev.id]
         raw_station = str(getattr(prop, "station1", "") or "").strip().removesuffix("駅")
-        sync_viewer_index_for_evaluation(
+        defaults = _build_index_defaults(
             ev,
             prop,
             price_history_rows=history_map.get(ev.property_url, []),
             station_passenger_volume=station_vols.get(raw_station),
         )
-        synced += 1
-    return synced
+        if update_fields is None:
+            update_fields = [*defaults.keys(), "synced_at"]
+        objs.append(ViewerPropertyIndex(evaluation=ev, synced_at=now, **defaults))
+
+    bulk_kwargs: dict[str, Any] = {
+        "batch_size": max(1, batch_size),
+        "update_conflicts": True,
+        "update_fields": update_fields or [],
+    }
+    if connection.features.supports_update_conflicts_with_target:
+        bulk_kwargs["unique_fields"] = ["evaluation"]
+
+    ViewerPropertyIndex.objects.bulk_create(objs, **bulk_kwargs)
+    return len(objs)
