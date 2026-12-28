@@ -12,9 +12,13 @@ from __future__ import annotations
 import base64
 import datetime
 import json
+import os
+import sys
+import threading
+import time
 from typing import Any
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import F, Q, QuerySet
 from package.models.evaluation import PropertyEvaluation
 from package.models.viewer import (
@@ -486,6 +490,46 @@ def _load_profile_dict(user_email: str, profile_id: int | None) -> dict[str, Any
     return serialize_profile(prof)
 
 
+_SUMMARY_CACHE_LOCK = threading.Lock()
+_SUMMARY_CACHE_DATA: dict[str, Any] | None = None
+_SUMMARY_CACHE_TS: float = 0.0
+_DEFAULT_SUMMARY_CACHE_TTL_SECONDS = 30.0
+
+
+def _get_summary_cache_ttl_seconds() -> float:
+    raw = os.environ.get("VIEWER_SUMMARY_CACHE_TTL_SECONDS")
+    if raw is not None and raw.strip() != "":
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            return _DEFAULT_SUMMARY_CACHE_TTL_SECONDS
+    if "pytest" in sys.modules:
+        return 0.0
+    return _DEFAULT_SUMMARY_CACHE_TTL_SECONDS
+
+
+def clear_viewer_summary_cache() -> None:
+    """プロセス内の ViewerPropertyIndex サマリー集計キャッシュをクリアする。"""
+    global _SUMMARY_CACHE_DATA, _SUMMARY_CACHE_TS
+    with _SUMMARY_CACHE_LOCK:
+        _SUMMARY_CACHE_DATA = None
+        _SUMMARY_CACHE_TS = 0.0
+
+
+def _order_by_desc_nulls_last(
+    qs: QuerySet[ViewerPropertyIndex],
+    field_name: str,
+    tiebreaker: str,
+) -> QuerySet[ViewerPropertyIndex]:
+    """
+    MySQL では ORDER BY col DESC で NULL が自然に末尾へ配置されるため、
+    IS NULL ソートによる filesort を回避して複合インデックスを活用する (Issue #2607)。
+    """
+    if connection.vendor == "mysql":
+        return qs.order_by(f"-{field_name}", tiebreaker)
+    return qs.order_by(F(field_name).desc(nulls_last=True), tiebreaker)
+
+
 def _compute_daily_picks_summary(
     base_published: QuerySet[ViewerPropertyIndex],
 ) -> tuple[int, int, str | None]:
@@ -497,12 +541,47 @@ def _compute_daily_picks_summary(
     start_of_today_jst = now_jst.replace(hour=0, minute=0, second=0, microsecond=0)
     today_count = daily_qs.filter(slack_notified_at__gte=start_of_today_jst).count()
     latest_dt = (
-        daily_qs.order_by(F("slack_notified_at").desc(nulls_last=True))
+        daily_qs.filter(slack_notified_at__isnull=False)
+        .order_by("-slack_notified_at")
         .values_list("slack_notified_at", flat=True)
         .first()
     )
     latest_iso = latest_dt.isoformat() if latest_dt is not None else None
     return daily_count, today_count, latest_iso
+
+
+def _get_global_viewer_summary(
+    base_published: QuerySet[ViewerPropertyIndex],
+) -> dict[str, Any]:
+    """公開中 ViewerPropertyIndex の全体サマリー件数を取得する（本番では30秒 TTL キャッシュ）。"""
+    global _SUMMARY_CACHE_DATA, _SUMMARY_CACHE_TS
+    ttl = _get_summary_cache_ttl_seconds()
+    now = time.monotonic()
+    if ttl > 0.0:
+        with _SUMMARY_CACHE_LOCK:
+            if _SUMMARY_CACHE_DATA is not None and (now - _SUMMARY_CACHE_TS) < ttl:
+                return dict(_SUMMARY_CACHE_DATA)
+
+    quarantined_count = base_published.filter(is_anomaly=True).count()
+    price_dropped_count = base_published.filter(is_anomaly=False, price_drop_count__gt=0).count()
+    daily_picks_count, today_daily_picks_count, latest_notified_at = _compute_daily_picks_summary(
+        base_published
+    )
+    healthy_total = base_published.filter(is_anomaly=False).count()
+
+    computed = {
+        "quarantined_count": quarantined_count,
+        "price_dropped_count": price_dropped_count,
+        "daily_picks_count": daily_picks_count,
+        "today_daily_picks_count": today_daily_picks_count,
+        "latest_notified_at": latest_notified_at,
+        "healthy_total": healthy_total,
+    }
+    if ttl > 0.0:
+        with _SUMMARY_CACHE_LOCK:
+            _SUMMARY_CACHE_DATA = dict(computed)
+            _SUMMARY_CACHE_TS = time.monotonic()
+    return computed
 
 
 def query_viewer_properties_indexed(
@@ -520,11 +599,13 @@ def query_viewer_properties_indexed(
 ) -> dict[str, Any]:
     """ViewerPropertyIndex を使った高速検索・異常値隔離・カーソルページネーション・仕分け統合取得。"""
     base_published = ViewerPropertyIndex.objects.filter(is_published=True)
-    quarantined_count = base_published.filter(is_anomaly=True).count()
-    price_dropped_count = base_published.filter(is_anomaly=False, price_drop_count__gt=0).count()
-    daily_picks_count, today_daily_picks_count, latest_notified_at = _compute_daily_picks_summary(
-        base_published
-    )
+    global_summary = _get_global_viewer_summary(base_published)
+    quarantined_count = global_summary["quarantined_count"]
+    price_dropped_count = global_summary["price_dropped_count"]
+    daily_picks_count = global_summary["daily_picks_count"]
+    today_daily_picks_count = global_summary["today_daily_picks_count"]
+    latest_notified_at = global_summary["latest_notified_at"]
+    healthy_total = global_summary["healthy_total"]
 
     user_triages = {
         row.evaluation_id: row
@@ -533,7 +614,6 @@ def query_viewer_properties_indexed(
     reviewed_ids = {
         eid for eid, tr in user_triages.items() if tr.status != STATUS_UNREVIEWED
     }
-    healthy_total = base_published.filter(is_anomaly=False).count()
     unreviewed_count = max(0, healthy_total - len(reviewed_ids))
 
     is_daily_picks_mode = recommended_only or tab == "daily_picks"
@@ -546,10 +626,10 @@ def query_viewer_properties_indexed(
     )
     if is_daily_picks_mode:
         qs = qs.filter(is_slack_notified=True).select_related("evaluation")
-        ordered = qs.order_by(F("slack_notified_at").desc(nulls_last=True), "-evaluation_id")
+        ordered = _order_by_desc_nulls_last(qs, "slack_notified_at", "-evaluation_id")
     else:
         qs = _apply_cursor_filter(qs, decode_cursor(cursor))
-        ordered = qs.order_by(F("total_investment_score").desc(nulls_last=True), "-evaluation_id")
+        ordered = _order_by_desc_nulls_last(qs, "total_investment_score", "-evaluation_id")
 
     profile_dict = _load_profile_dict(user_email, profile_id)
     clamped_limit = max(MIN_VIEWER_LIMIT, min(MAX_VIEWER_LIMIT, limit))
