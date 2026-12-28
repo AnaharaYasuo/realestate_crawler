@@ -685,6 +685,10 @@ paths:
                     type: object
                   ml:
                     type: object
+                  reference_masters:
+                    type: array
+                    items:
+                      type: object
         '400': *id002
         '401': *id003
         '403': *id004
@@ -774,6 +778,18 @@ components:
         tatemonoMenseki:
           type: number
           nullable: true
+        kenpei:
+          type: string
+          nullable: true
+          description: '建ぺい率（例: ''60%''）'
+        youseki:
+          type: string
+          nullable: true
+          description: '容積率（例: ''200%''）'
+        youtoChiiki:
+          type: string
+          nullable: true
+          description: 用途地域
         madori:
           type: string
           nullable: true

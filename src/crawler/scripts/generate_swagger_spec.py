@@ -425,6 +425,10 @@ def _get_viewer_api_paths():
                                     "properties": {
                                         "dcf": {"type": "object"},
                                         "ml": {"type": "object"},
+                                        "reference_masters": {
+                                            "type": "array",
+                                            "items": {"type": "object"},
+                                        },
                                     },
                                 }
                             }
@@ -557,6 +561,9 @@ def _get_viewer_api_schemas():
                 "senyuMenseki": {"type": TYPE_NUMBER, "nullable": True},
                 "tochiMenseki": {"type": TYPE_NUMBER, "nullable": True},
                 "tatemonoMenseki": {"type": TYPE_NUMBER, "nullable": True},
+                "kenpei": {"type": TYPE_STRING, "nullable": True, "description": "建ぺい率（例: '60%'）"},
+                "youseki": {"type": TYPE_STRING, "nullable": True, "description": "容積率（例: '200%'）"},
+                "youtoChiiki": {"type": TYPE_STRING, "nullable": True, "description": "用途地域"},
                 "madori": {"type": TYPE_STRING, "nullable": True},
                 "kouzou": {"type": TYPE_STRING, "nullable": True},
                 "kaisu": {"type": TYPE_STRING, "nullable": True},
