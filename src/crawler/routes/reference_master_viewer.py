@@ -56,6 +56,7 @@ class MasterDetailSpec:
 
 _MOD_EVAL = "package.models.evaluation"
 _MOD_BLDG = "package.models.building_master"
+_HINT_PREF_CITY = "都道府県・市区町村で検索"
 
 REFERENCE_MASTER_DETAIL_SPECS: dict[str, MasterDetailSpec] = {
     "rent_market_potential": MasterDetailSpec(
@@ -157,7 +158,7 @@ REFERENCE_MASTER_DETAIL_SPECS: dict[str, MasterDetailSpec] = {
         ),
         search_fields=("prefecture", "city"),
         order_by=("prefecture", "city", "id"),
-        search_hint="都道府県・市区町村で検索",
+        search_hint=_HINT_PREF_CITY,
     ),
     "urban_planning_zone_potential": MasterDetailSpec(
         key="urban_planning_zone_potential",
@@ -200,7 +201,7 @@ REFERENCE_MASTER_DETAIL_SPECS: dict[str, MasterDetailSpec] = {
         ),
         search_fields=("prefecture", "city"),
         order_by=("-total_population", "id"),
-        search_hint="都道府県・市区町村で検索",
+        search_hint=_HINT_PREF_CITY,
     ),
     "future_population_potential": MasterDetailSpec(
         key="future_population_potential",
@@ -219,7 +220,7 @@ REFERENCE_MASTER_DETAIL_SPECS: dict[str, MasterDetailSpec] = {
         ),
         search_fields=("prefecture", "city"),
         order_by=("-target_year", "-projected_population", "id"),
-        search_hint="都道府県・市区町村で検索",
+        search_hint=_HINT_PREF_CITY,
     ),
     "macro_economic_index": MasterDetailSpec(
         key="macro_economic_index",
