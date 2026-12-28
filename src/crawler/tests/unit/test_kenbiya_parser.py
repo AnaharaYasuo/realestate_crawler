@@ -1058,26 +1058,32 @@ async def test_persistent_waf_browser_reuses_and_recovers(monkeypatch):
         chromium = _FakeChromium()
 
     class _FakeAsyncPW:
-        async def start(self):
+        async def __aenter__(self):
             return _FakePW()
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
 
     import playwright.async_api as pw_mod
 
     monkeypatch.setattr(pw_mod, "async_playwright", lambda: _FakeAsyncPW())
 
-    # 1st & 2nd call reuse same browser (b1)
+    # Each call launches a fresh browser and closes it cleanly to prevent Chrome OOM leaks (#2569)
     c1, ua1 = await KenbiyaParserBase._fetch_chrome_waf_cookies(proxy_url="http://192.168.8.1:8882")
-    c2, ua2 = await KenbiyaParserBase._fetch_chrome_waf_cookies(proxy_url="http://192.168.8.1:8882")
     assert c1 == {"waf": "ok"} and ua1 == "Mozilla/5.0 Test"
-    assert c2 == {"waf": "ok"} and ua2 == "Mozilla/5.0 Test"
     assert len(launch_calls) == 1
+    b1.close.assert_awaited_once()
 
-    # Simulate disconnect -> launches b2 (fails once) -> auto-recovers with b3
-    b1.is_connected.return_value = False
+    # On failure, browser is still closed cleanly in finally
+    with pytest.raises(RuntimeError, match="boom"):
+        await KenbiyaParserBase._fetch_chrome_waf_cookies(proxy_url="http://192.168.8.1:8882")
+    b2.close.assert_awaited_once()
+
+    # Subsequent call recovers cleanly with b3
     c3, ua3 = await KenbiyaParserBase._fetch_chrome_waf_cookies(proxy_url="http://192.168.8.1:8882")
     assert c3 == {"waf": "ok"} and ua3 == "Mozilla/5.0 Test"
     assert len(launch_calls) == 3
-    b2.close.assert_awaited_once()
+    b3.close.assert_awaited_once()
 
     KenbiyaParserBase._waf_pw = None
     KenbiyaParserBase._waf_pw_by_loop = {}
@@ -1120,10 +1126,13 @@ def test_persistent_waf_browser_isolates_playwright_per_event_loop(monkeypatch):
             return b
 
     class _FakeAsyncPW:
-        async def start(self):
+        async def __aenter__(self):
             loop = asyncio.get_running_loop()
             started_loops.append(loop)
             return _LoopBoundPW(loop)
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
 
     import playwright.async_api as pw_mod
 
