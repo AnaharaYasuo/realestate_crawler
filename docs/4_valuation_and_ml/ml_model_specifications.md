@@ -1159,3 +1159,13 @@ AI定性評価（`report_generator.py`）ではプロンプトに上記除外ル
   - `X-API-KEY` 認証（`ESTIMATION_API_KEY`）を適用し、現行 DCF 前提定数・計算ポリシーおよび 4 モデルアンサンブル ML 重み（`DEFAULT_ENSEMBLE_WEIGHTS`）・`GroupKFold`・`P10` 下限予測方針を JSON 返却する。
   - OpenAPI 3.0 定義（`docs/api/openapi.yaml`）を `generate_swagger_spec.py` により同期維持する。
 
+---
+
+## 追記: 種別別拡張数値しきい値仕様 (Issue #2584)
+
+- **`CategoryFilterSettings` 拡張 (`recommendation_filter_config.py`)**:
+  - 既存の価格上下限・最小戸数に加え、すべて `nullable=True`（既定 `None`・後方互換）で以下 12 項目を追加：
+    - 総戸数上限 (`max_units`)、1戸あたり面積レンジ (`min_area_per_unit_m2` / `max_area_per_unit_m2`)、表面利回りレンジ (`min_gross_yield_pct` / `max_gross_yield_pct`)、築年数上限 (`max_building_age_years`)、専有/建物面積レンジ (`min_area_m2` / `max_area_m2`)、土地面積レンジ (`min_land_area_m2` / `max_land_area_m2`)、管理費＋修繕積立金上限 (`max_monthly_fixed_cost_yen`)、間口下限 (`min_maguchi_m`)。
+- **日次ピックアップ評価 (`send_recommendations.py`)**:
+  - `_check_category_filter_exclusion` が上記 12 項目を評価し、しきい値外物件を除外理由ログ付きでフィルタリングする。
+

@@ -1362,28 +1362,128 @@ def _check_category_price_exclusion(cat_key: str, cat_cfg: Any, prop: Any) -> st
 
 
 def _check_category_units_exclusion(cat_key: str, cat_cfg: Any, prop: Any) -> str | None:
-    if (cat_cfg.min_units is None and not cat_cfg.require_units_known) or _is_unconfigured_mock_units(prop):
+    if (
+        cat_cfg.min_units is None
+        and cat_cfg.max_units is None
+        and not cat_cfg.require_units_known
+    ) or _is_unconfigured_mock_units(prop):
         return None
     units = extract_property_units(prop)
     if units is None:
         return f"{cat_key} units missing (< {cat_cfg.min_units or 1})" if cat_cfg.require_units_known else None
     if cat_cfg.min_units is not None and units < cat_cfg.min_units:
         return f"{cat_key} units < {cat_cfg.min_units}"
+    if cat_cfg.max_units is not None and units > cat_cfg.max_units:
+        return f"{cat_key} units > {cat_cfg.max_units}"
+    return None
+
+
+def _safe_positive_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    return num if num > 0 else None
+
+
+def _check_numeric_range(
+    cat_key: str,
+    label: str,
+    val: float | None,
+    min_val: float | None,
+    max_val: float | None,
+    unit: str,
+) -> str | None:
+    if val is None:
+        return None
+    if min_val is not None and val < min_val:
+        return f"{cat_key} {label} < {min_val}{unit}"
+    if max_val is not None and val > max_val:
+        return f"{cat_key} {label} > {max_val}{unit}"
+    return None
+
+
+def _check_category_extended_thresholds(cat_key: str, cat_cfg: Any, prop: Any) -> str | None:
+    """種別別の拡張数値しきい値（1戸あたり面積・表面利回り・築年数・専有/建物/土地面積・管理修繕費・間口）を評価 (Issue #2584)。"""
+    # 1. 表面利回りレンジ (grossYield)
+    if cat_cfg.min_gross_yield_pct is not None or cat_cfg.max_gross_yield_pct is not None:
+        gross_yield = _safe_positive_float(getattr(prop, "grossYield", None))
+        err = _check_numeric_range(
+            cat_key, "gross_yield", gross_yield, cat_cfg.min_gross_yield_pct, cat_cfg.max_gross_yield_pct, "%"
+        )
+        if err:
+            return err
+
+    # 2. 専有/建物面積レンジ (senyuMenseki or tatemonoMenseki)
+    building_or_senyu = _safe_positive_float(getattr(prop, "senyuMenseki", None)) or _safe_positive_float(
+        getattr(prop, "tatemonoMenseki", None)
+    )
+    if cat_cfg.min_area_m2 is not None or cat_cfg.max_area_m2 is not None:
+        err = _check_numeric_range(cat_key, "area", building_or_senyu, cat_cfg.min_area_m2, cat_cfg.max_area_m2, "㎡")
+        if err:
+            return err
+
+    # 3. 1戸あたり面積レンジ (tatemonoMenseki / units)
+    if cat_cfg.min_area_per_unit_m2 is not None or cat_cfg.max_area_per_unit_m2 is not None:
+        units = extract_property_units(prop)
+        bldg = _safe_positive_float(getattr(prop, "tatemonoMenseki", None))
+        per_unit = (bldg / units) if (bldg and units and units > 0) else None
+        err = _check_numeric_range(
+            cat_key, "area_per_unit", per_unit, cat_cfg.min_area_per_unit_m2, cat_cfg.max_area_per_unit_m2, "㎡/戸"
+        )
+        if err:
+            return err
+
+    # 4. 土地面積レンジ (tochiMenseki)
+    if cat_cfg.min_land_area_m2 is not None or cat_cfg.max_land_area_m2 is not None:
+        land_area = _safe_positive_float(getattr(prop, "tochiMenseki", None))
+        err = _check_numeric_range(
+            cat_key, "land_area", land_area, cat_cfg.min_land_area_m2, cat_cfg.max_land_area_m2, "㎡"
+        )
+        if err:
+            return err
+
+    # 5. 築年数上限 (chikunengetsu)
+    if cat_cfg.max_building_age_years is not None:
+        built_date = getattr(prop, "chikunengetsu", None)
+        if hasattr(built_date, "year"):
+            age_years = max(0, datetime.date.today().year - int(built_date.year))
+            if age_years > cat_cfg.max_building_age_years:
+                return f"{cat_key} building_age > {cat_cfg.max_building_age_years}年"
+
+    # 6. 管理費＋修繕積立金上限 (kanrihi + syuzenTsumitate)
+    if cat_cfg.max_monthly_fixed_cost_yen is not None:
+        kanri = _safe_positive_float(getattr(prop, "kanrihi", None)) or 0.0
+        syuzen = _safe_positive_float(getattr(prop, "syuzenTsumitate", None)) or 0.0
+        total_fixed = kanri + syuzen
+        if total_fixed > 0 and total_fixed > cat_cfg.max_monthly_fixed_cost_yen:
+            return f"{cat_key} monthly_fixed_cost > {cat_cfg.max_monthly_fixed_cost_yen}円"
+
+    # 7. 間口下限 (maguchi)
+    if cat_cfg.min_maguchi_m is not None:
+        maguchi = _safe_positive_float(getattr(prop, "maguchi", None))
+        if maguchi is not None and maguchi < cat_cfg.min_maguchi_m:
+            return f"{cat_key} maguchi < {cat_cfg.min_maguchi_m}m"
+
     return None
 
 
 def _check_category_filter_exclusion(
     eval_rec, prop, cfg: RecommendationFilterSettings
 ) -> str | None:
-    """種別別の動的フィルタ（有効フラグ・価格上下限・最小戸数）に抵触した場合にログ用除外理由を返す (Issue #2495)。"""
+    """種別別の動的フィルタ（有効フラグ・価格上下限・総戸数・拡張数値しきい値）に抵触した場合にログ用除外理由を返す (Issue #2495, #2584)。"""
     cat_key = _resolve_candidate_category_key(eval_rec, prop)
     cat_cfg = cfg.get_category(cat_key)
     if cat_cfg is None:
         return None
     if not cat_cfg.enabled:
         return f"category disabled ({cat_key})"
-    return _check_category_price_exclusion(cat_key, cat_cfg, prop) or _check_category_units_exclusion(
-        cat_key, cat_cfg, prop
+    return (
+        _check_category_price_exclusion(cat_key, cat_cfg, prop)
+        or _check_category_units_exclusion(cat_key, cat_cfg, prop)
+        or _check_category_extended_thresholds(cat_key, cat_cfg, prop)
     )
 
 
