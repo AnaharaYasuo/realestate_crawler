@@ -106,6 +106,7 @@ SINGLE_CONCURRENCY_COMPANIES: frozenset[str] = frozenset(
     {"ietan"}
 )
 DEFAULT_LOCAL_ONLY_COMPANIES: frozenset[str] = frozenset({"kenbiya"})
+DEFAULT_WAF_BLOCKED_COMPANIES: frozenset[str] = frozenset({"homes", "reguide", "keikyu"})
 _EXCLUDED_NON_PROPERTY_URL_SEGMENTS: tuple[str, ...] = (
     "/jigyo/",
     "/buyers/business/",
@@ -2361,6 +2362,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Include kenbiya in full-company TTL recrawl (excluded by default because kenbiya runs locally via run_kenbiya_ttl_recrawl.py).",
     )
     parser.add_argument(
+        "--include-waf-blocked",
+        action="store_true",
+        default=False,
+        help="Include WAF-blocked companies (homes, reguide, keikyu) in full-company TTL recrawl (excluded by default per Issue #2571).",
+    )
+    parser.add_argument(
         "--skip-portals",
         action="store_true",
         default=False,
@@ -2471,13 +2478,17 @@ def _resolve_effective_exclude_company(
     company: str | None,
     exclude_company: str | None,
     include_kenbiya: bool = False,
+    include_waf_blocked: bool = False,
 ) -> str | None:
-    """Exclude local-only companies (kenbiya) by default unless explicitly targeted or opted in."""
-    if company or include_kenbiya:
+    """Exclude local-only (kenbiya) and WAF-blocked (homes, reguide, keikyu) companies by default unless explicitly targeted or opted in."""
+    if company:
         return exclude_company
     excluded = _parse_csv_company_set(exclude_company) or set()
-    excluded.update(DEFAULT_LOCAL_ONLY_COMPANIES)
-    return ",".join(sorted(excluded))
+    if not include_kenbiya:
+        excluded.update(DEFAULT_LOCAL_ONLY_COMPANIES)
+    if not include_waf_blocked:
+        excluded.update(DEFAULT_WAF_BLOCKED_COMPANIES)
+    return ",".join(sorted(excluded)) or None
 
 
 def _run_job_body(args: argparse.Namespace) -> dict[str, Any]:
@@ -2505,6 +2516,7 @@ def _run_job_body(args: argparse.Namespace) -> dict[str, Any]:
         company=args.company,
         exclude_company=getattr(args, "exclude_company", None),
         include_kenbiya=bool(getattr(args, "include_kenbiya", False)),
+        include_waf_blocked=bool(getattr(args, "include_waf_blocked", False)),
     )
     if effective_exclude:
         collect_kwargs.update(
