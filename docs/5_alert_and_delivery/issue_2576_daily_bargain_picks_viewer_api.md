@@ -18,7 +18,7 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
 
 - `send_recommendations._dispatch_single_recommendation`:
   - Slack 送信成功時に `is_slack_notified=True`, `slack_notified_at=timezone.now()`, `recommendation_reason` を永続化する。
-  - 直後にベストエフォートで `sync_viewer_index_for_evaluation(eval_rec, prop)` を呼び出し、`ViewerPropertyIndex` へ即時反映する。
+  - 直後にベストエフォートで `ViewerPropertyIndex.objects.exists()` を確認し、**既にバックフィル済み（1 件以上存在）の場合のみ** `sync_viewer_index_for_evaluation(eval_rec, prop)` を呼び出して即時反映する（Issue #2579: 未バックフィル時に数件だけ部分同期してレガシーフォールバックが遮断されるのを防ぐ安全ガード）。
 - 過去配信済みレコード（`is_slack_notified=True` かつ `slack_notified_at IS NULL`）については、`viewer_index_sync` およびレガシー API 経路で `analyzed_at` をフォールバック日時として扱う。
 
 ## 4. Viewer API 契約（`GET /api/viewer/properties`）
