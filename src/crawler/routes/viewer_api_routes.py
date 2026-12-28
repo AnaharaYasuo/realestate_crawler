@@ -485,6 +485,7 @@ def _serialize_evaluation(ev: PropertyEvaluation) -> dict[str, Any]:
         "plotShapeDescription": ev.plot_shape_description or "",
         "shadowAreaRatio": _to_float(ev.shadow_area_ratio),
         "frontageLengthEst": _to_float(ev.frontage_length_est),
+        "investmentRating": (getattr(ev, "investment_rating", "") or ""),
     }
 
 
@@ -516,13 +517,21 @@ def _serialize_item(
     record: _ResolvedRecord,
     muni_map: dict[tuple[str, str], MunicipalPotential],
     station_map: dict[str, list[StationPotential]],
+    *,
+    include_ai_report: bool = False,
 ) -> dict[str, Any]:
+    from package.ml.viewer_service import serialize_ai_report
+
     ev = record.evaluation
     prop = record.prop
     muni = muni_map.get((record.prefecture, record.city))
     station = _select_station_potential(record.routes, station_map)
     current_status = _to_optional_str(getattr(prop, "currentStatus", None)) or _to_optional_str(
         getattr(prop, "genkyo", None)
+    )
+    ai_report = serialize_ai_report(ev) if include_ai_report else None
+    notified_dt = getattr(ev, "slack_notified_at", None) or (
+        getattr(ev, "analyzed_at", None) if getattr(ev, "is_slack_notified", False) else None
     )
     return {
         "id": ev.id,
@@ -554,6 +563,10 @@ def _serialize_item(
         "currentStatus": current_status,
         "inputDate": _to_iso_date(getattr(prop, "inputDate", None)),
         "updateDateTime": _to_iso_datetime(getattr(prop, "updateDateTime", None)),
+        "isDailyPick": bool(getattr(ev, "is_slack_notified", False)),
+        "slackNotifiedAt": _to_iso_datetime(notified_dt),
+        "recommendationReason": str(getattr(ev, "recommendation_reason", "") or ""),
+        "aiReport": ai_report,
         "evaluation": _serialize_evaluation(ev),
         "municipalPotential": _serialize_municipal_potential(muni),
         "stationPotential": _serialize_station_potential(station),
@@ -578,11 +591,15 @@ def _query_evaluations(
     company: str,
     property_type: str,
     scan_limit: int,
+    *,
+    recommended_only: bool = False,
 ) -> list[PropertyEvaluation]:
     qs = PropertyEvaluation.objects.filter(
         is_published=True,
         duplicate_of__isnull=True,
     )
+    if recommended_only:
+        qs = qs.filter(is_slack_notified=True)
     if company and company != "all":
         qs = qs.filter(company=company)
     if property_type and property_type != "all":
@@ -592,17 +609,22 @@ def _query_evaluations(
         else:
             qs = qs.filter(property_type=property_type)
 
-    ordered = qs.order_by(F("total_investment_score").desc(nulls_last=True), "-id")
+    if recommended_only:
+        ordered = qs.order_by(
+            F("slack_notified_at").desc(nulls_last=True),
+            F("analyzed_at").desc(nulls_last=True),
+            "-id",
+        )
+    else:
+        ordered = qs.order_by(F("total_investment_score").desc(nulls_last=True), "-id")
     # 2段階ID取得 (Deferred Join): ソート対象を id のみに絞り、未使用の長文 TEXT 10列を除外して本体を取得 (Issue #2200)
     eval_ids = list(ordered.values_list("id", flat=True)[:scan_limit])
     if not eval_ids:
         return []
-    fetched = {
-        ev.id: ev
-        for ev in PropertyEvaluation.objects.filter(id__in=eval_ids).defer(
-            *_VIEWER_DEFERRED_EVAL_FIELDS
-        )
-    }
+    fetch_qs = PropertyEvaluation.objects.filter(id__in=eval_ids)
+    if not recommended_only:
+        fetch_qs = fetch_qs.defer(*_VIEWER_DEFERRED_EVAL_FIELDS)
+    fetched = {ev.id: ev for ev in fetch_qs}
     return [fetched[eid] for eid in eval_ids if eid in fetched]
 
 
@@ -612,9 +634,15 @@ def _fetch_viewer_properties(
     property_type: str,
     query_text: str,
     limit: int,
+    recommended_only: bool = False,
 ) -> list[dict[str, Any]]:
     scan_limit = SEARCH_SCAN_LIMIT if query_text else limit
-    evaluations = _query_evaluations(company, property_type, scan_limit)
+    evaluations = _query_evaluations(
+        company,
+        property_type,
+        scan_limit,
+        recommended_only=recommended_only,
+    )
     if not evaluations:
         return []
 
@@ -646,7 +674,10 @@ def _fetch_viewer_properties(
 
     muni_map = _batch_fetch_municipal_potentials(records)
     station_map = _batch_fetch_station_potentials(records)
-    return [_serialize_item(rec, muni_map, station_map) for rec in records]
+    return [
+        _serialize_item(rec, muni_map, station_map, include_ai_report=recommended_only)
+        for rec in records
+    ]
 
 
 @viewer_api_bp.route("/api/viewer/properties", methods=["GET", "OPTIONS"])
@@ -658,6 +689,11 @@ def get_viewer_properties():
         property_type = (request.args.get("property_type") or "").strip().lower()
         query_text = (request.args.get("q") or "").strip()
         limit = _parse_limit(request.args.get("limit"))
+        tab = (request.args.get("tab") or "all").strip().lower()
+        recommended_only = (request.args.get("recommended_only") or "").strip().lower() in (
+            "true",
+            "1",
+        ) or tab == "daily_picks"
 
         if ViewerPropertyIndex.objects.exists():
             from package.ml.viewer_service import query_viewer_properties_indexed
@@ -667,7 +703,6 @@ def get_viewer_properties():
                 "true",
                 "1",
             )
-            tab = (request.args.get("tab") or "all").strip().lower()
             profile_id = _to_int(request.args.get("profile_id"))
 
             result = query_viewer_properties_indexed(
@@ -680,6 +715,7 @@ def get_viewer_properties():
                 include_anomalies=include_anomalies,
                 tab=tab,
                 profile_id=profile_id,
+                recommended_only=recommended_only,
             )
             return jsonify(result), 200
 
@@ -688,6 +724,7 @@ def get_viewer_properties():
             property_type=property_type,
             query_text=query_text,
             limit=limit,
+            recommended_only=recommended_only,
         )
         synced_at = datetime.datetime.now(datetime.UTC).isoformat()
         return jsonify({"items": items, "syncedAt": synced_at}), 200
