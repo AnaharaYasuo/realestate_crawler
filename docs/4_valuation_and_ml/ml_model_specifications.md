@@ -1148,3 +1148,14 @@ AI定性評価（`report_generator.py`）ではプロンプトに上記除外ル
   - 一次モデル・二次モデルそれぞれの解放直後に `gc.collect()` および glibc `malloc_trim(0)` を呼び出し、OS へ空きヒープを即時返却する。
 - **Cloud Run Job メモリ容量 (`realestate-ml-pipeline-prod`)**:
   - `deploy-production.yml` における `realestate-ml-pipeline-prod` のメモリ割り当てを `4Gi` 以上とし、土地・戸建て 25,000 件規模の 4 アルゴリズム + P10 分位点回帰および各種オープンデータキャッシュ常駐時の SIGKILL (`exit code -9`) OOM を根絶する。
+
+---
+
+## 追記: DCF・ML 計算モデル前提パラメータ公開 API 仕様 (Issue #2581)
+
+- **定数 SSOT 統合 (`src/crawler/package/ml/constants.py`)**:
+  - 10年保有 DCF 理論価格モデルの前提定数（`DCF_HOLDING_YEARS`, `DCF_DISCOUNT_ILLIQUIDITY_SPREAD_PCT`, `DCF_SELLING_COST_RATIO`, `DCF_RENTABLE_RATIO_DEV`, `DCF_STRUCT_RENT_FACTOR`, `DCF_STRUCT_AGE_DECAY`, `DCF_STRUCT_CAP_SPREAD`）を `package/ml/constants.py` に集約し、`dcf_valuation.py` と `viewer_api_routes.py` の双方から参照する。
+- **Viewer 向け取得エンドポイント (`GET /api/viewer/valuation-model-config`)**:
+  - `X-API-KEY` 認証（`ESTIMATION_API_KEY`）を適用し、現行 DCF 前提定数・計算ポリシーおよび 4 モデルアンサンブル ML 重み（`DEFAULT_ENSEMBLE_WEIGHTS`）・`GroupKFold`・`P10` 下限予測方針を JSON 返却する。
+  - OpenAPI 3.0 定義（`docs/api/openapi.yaml`）を `generate_swagger_spec.py` により同期維持する。
+
