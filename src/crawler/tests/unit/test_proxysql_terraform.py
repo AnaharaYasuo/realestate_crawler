@@ -503,17 +503,19 @@ def test_proxysql_startup_script_has_no_unescaped_shell_interpolation():
             f"Unexpected Terraform interpolation '${{{ref}}}' in startup script (escape shell vars as $${{...}})."
 
 
-def test_proxysql_zombie_running_alert_filter():
-    """ProxySQL 稼働監視・エラー監視アラートポリシーが alerting.tf に定義されていることを検証"""
+def test_proxysql_zombie_running_alert_removed():
+    """不要な ProxySQL Uptime アラート (proxysql_zombie_running_alert) が削除され、異常ログ監視 (proxysql_unhealthy_alert) が維持されていることを検証 (#2563)"""
     alerting_tf = os.path.join(TERRAFORM_DIR, "alerting.tf")
     with open(alerting_tf, encoding="utf-8") as f:
         content = f.read()
 
-    assert (
-        'resource "google_monitoring_alert_policy" "proxysql_error_alert"' in content or
-        'resource "google_monitoring_alert_policy" "proxysql_zombie_running_alert"' in content or
-        'resource "google_monitoring_alert_policy" "proxysql_uptime_alert"' in content
-    ), "alerting.tf must define ProxySQL alert policy."
+    assert 'resource "google_monitoring_alert_policy" "proxysql_unhealthy_alert"' in content, \
+        "alerting.tf must keep proxysql_unhealthy_alert."
+    assert 'resource "google_monitoring_alert_policy" "proxysql_zombie_running_alert"' not in content, \
+        "alerting.tf must not define noisy proxysql_zombie_running_alert (#2563)."
+    assert 'ProxySQL Instance Uptime > 0' not in content, \
+        "alerting.tf must not define 'ProxySQL Instance Uptime > 0' condition (#2563)."
+
 
 
 
