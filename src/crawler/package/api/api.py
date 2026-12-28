@@ -2081,20 +2081,18 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
             return None
         return ListCrawlCheckpoint(self.__class__.__name__)
 
-    async def _crawl_start_urls(self, session: aiohttp.ClientSession, primary_url: Any, all_results: list[Any]) -> None:
-        extra_urls = getattr(self, "_extra_start_urls", ()) or ()
-        start_urls = list(primary_url) if isinstance(primary_url, (list, tuple)) else [primary_url]
-        start_urls.extend(extra_urls)
+    @staticmethod
+    def _extend_unique_str_list(target: list[str], seen: set[str], values: Any) -> None:
+        if not isinstance(values, list):
+            return
+        for value in values:
+            if isinstance(value, str) and value and value not in seen:
+                seen.add(value)
+                target.append(value)
 
-        checkpoint = self._build_list_checkpoint()
-        completed_start_urls: list[str] = []
-        resume_start_url: str | None = None
-        resume_next_page_url: str | None = None
-        resume_pages_done = 0
-        pending_detail_urls: list[str] = []
-
+    def _init_list_checkpoint_state(self, checkpoint: Any) -> tuple[list[str], str | None, str | None, int, list[str]]:
         self._active_list_checkpoint = checkpoint
-        self._checkpoint_completed_start_urls: list[str] = completed_start_urls
+        self._checkpoint_completed_start_urls: list[str] = []
         self._checkpoint_current_start_url: str | None = None
         self._checkpoint_next_page_url: str | None = None
         self._checkpoint_pages_done: int = 0
@@ -2103,84 +2101,105 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
         self._checkpoint_completed_detail_urls: list[str] = []
         self._checkpoint_completed_detail_seen: set[str] = set()
 
-        if checkpoint is not None:
-            saved = checkpoint.load()
-            if saved:
-                completed_start_urls = [u for u in saved.get("completed_start_urls", []) if isinstance(u, str)]
-                self._checkpoint_completed_start_urls = completed_start_urls
-                resume_start_url = saved.get("current_start_url") if isinstance(saved.get("current_start_url"), str) else None
-                resume_next_page_url = saved.get("next_page_url") if isinstance(saved.get("next_page_url"), str) else None
-                resume_pages_done = int(saved.get("pages_done", 0) or 0)
-                for u in saved.get("collected_detail_urls", []):
-                    if isinstance(u, str) and u and u not in self._checkpoint_collected_detail_seen:
-                        self._checkpoint_collected_detail_seen.add(u)
-                        self._checkpoint_collected_detail_urls.append(u)
-                for u in saved.get("completed_detail_urls", []):
-                    if isinstance(u, str) and u and u not in self._checkpoint_completed_detail_seen:
-                        self._checkpoint_completed_detail_seen.add(u)
-                        self._checkpoint_completed_detail_urls.append(u)
-                pending_detail_urls = [
-                    u for u in self._checkpoint_collected_detail_urls
-                    if u not in self._checkpoint_completed_detail_seen
-                ]
-                logger.info(
-                    "[ListCheckpoint] Loaded checkpoint for %s: completed_areas=%d, resume_area=%s, next_page=%s, pages_done=%d, pending_detail_urls=%d (completed=%d)",
-                    self.__class__.__name__,
-                    len(completed_start_urls),
-                    resume_start_url,
-                    resume_next_page_url,
-                    resume_pages_done,
-                    len(pending_detail_urls),
-                    len(self._checkpoint_completed_detail_urls),
-                )
+        saved = checkpoint.load() if checkpoint is not None else None
+        if not saved:
+            return [], None, None, 0, []
 
-        if pending_detail_urls:
-            logger.info(
-                "[ListCheckpoint] Resuming %d unsearched detail URLs from checkpoint (skipping %d already completed).",
-                len(pending_detail_urls),
-                len(self._checkpoint_completed_detail_urls),
-            )
-            chunk_size = 200
-            for idx in range(0, len(pending_detail_urls), chunk_size):
-                chunk = pending_detail_urls[idx : idx + chunk_size]
-                await self._flush_middle_page_chunk(chunk, all_results)
+        completed_start_urls = [u for u in saved.get("completed_start_urls", []) if isinstance(u, str)]
+        self._checkpoint_completed_start_urls = completed_start_urls
+        resume_start_url = saved.get("current_start_url") if isinstance(saved.get("current_start_url"), str) else None
+        resume_next_page_url = saved.get("next_page_url") if isinstance(saved.get("next_page_url"), str) else None
+        resume_pages_done = int(saved.get("pages_done", 0) or 0)
+        self._extend_unique_str_list(
+            self._checkpoint_collected_detail_urls,
+            self._checkpoint_collected_detail_seen,
+            saved.get("collected_detail_urls", []),
+        )
+        self._extend_unique_str_list(
+            self._checkpoint_completed_detail_urls,
+            self._checkpoint_completed_detail_seen,
+            saved.get("completed_detail_urls", []),
+        )
+        pending_detail_urls = [
+            u for u in self._checkpoint_collected_detail_urls
+            if u not in self._checkpoint_completed_detail_seen
+        ]
+        logger.info(
+            "[ListCheckpoint] Loaded checkpoint for %s: completed_areas=%d, resume_area=%s, next_page=%s, pages_done=%d, pending_detail_urls=%d (completed=%d)",
+            self.__class__.__name__,
+            len(completed_start_urls),
+            resume_start_url,
+            resume_next_page_url,
+            resume_pages_done,
+            len(pending_detail_urls),
+            len(self._checkpoint_completed_detail_urls),
+        )
+        return completed_start_urls, resume_start_url, resume_next_page_url, resume_pages_done, pending_detail_urls
+
+    async def _redispatch_pending_checkpoint_details(self, pending_detail_urls: list[str], all_results: list[Any]) -> None:
+        if not pending_detail_urls:
+            return
+        logger.info(
+            "[ListCheckpoint] Resuming %d unsearched detail URLs from checkpoint (skipping %d already completed).",
+            len(pending_detail_urls),
+            len(self._checkpoint_completed_detail_urls),
+        )
+        chunk_size = 200
+        for idx in range(0, len(pending_detail_urls), chunk_size):
+            await self._flush_middle_page_chunk(pending_detail_urls[idx : idx + chunk_size], all_results)
+
+    def _record_completed_start_url(self, checkpoint: Any, completed_start_urls: list[str], completed_set: set[str], start_url: str) -> None:
+        if start_url not in completed_set:
+            completed_start_urls.append(start_url)
+            completed_set.add(start_url)
+        if checkpoint is None:
+            return
+        self._checkpoint_current_start_url = None
+        self._checkpoint_next_page_url = None
+        self._checkpoint_pages_done = 0
+        checkpoint.save(
+            completed_start_urls=completed_start_urls,
+            current_start_url=None,
+            next_page_url=None,
+            pages_done=0,
+            collected_detail_urls=self._checkpoint_collected_detail_urls,
+            completed_detail_urls=self._checkpoint_completed_detail_urls,
+        )
+
+    async def _crawl_start_urls(self, session: aiohttp.ClientSession, primary_url: Any, all_results: list[Any]) -> None:
+        extra_urls = getattr(self, "_extra_start_urls", ()) or ()
+        start_urls = list(primary_url) if isinstance(primary_url, (list, tuple)) else [primary_url]
+        start_urls.extend(extra_urls)
+
+        checkpoint = self._build_list_checkpoint()
+        (
+            completed_start_urls,
+            resume_start_url,
+            resume_next_page_url,
+            resume_pages_done,
+            pending_detail_urls,
+        ) = self._init_list_checkpoint_state(checkpoint)
+        await self._redispatch_pending_checkpoint_details(pending_detail_urls, all_results)
 
         completed_set = set(completed_start_urls)
         for start_url in start_urls:
             if start_url in completed_set:
                 logger.info("[ListCheckpoint] Skipping already-completed start_url: %s", start_url)
                 continue
-            initial_page_url = None
-            initial_pages_done = 0
-            if resume_start_url == start_url and resume_next_page_url:
-                initial_page_url = resume_next_page_url
-                initial_pages_done = resume_pages_done
+            is_resume_area = bool(resume_start_url == start_url and resume_next_page_url)
+            self._checkpoint_resume_url = resume_next_page_url if is_resume_area else None
+            self._checkpoint_initial_pages_done = resume_pages_done if is_resume_area else 0
+            if is_resume_area:
                 logger.info(
                     "[ListCheckpoint] Resuming %s from %s (skipping %d completed pages)",
                     start_url,
-                    initial_page_url,
-                    initial_pages_done,
+                    self._checkpoint_resume_url,
+                    self._checkpoint_initial_pages_done,
                 )
-            self._checkpoint_resume_url = initial_page_url
-            self._checkpoint_initial_pages_done = initial_pages_done
             await self._crawl_pages(session, start_url, all_results)
             self._checkpoint_resume_url = None
             self._checkpoint_initial_pages_done = 0
-            if start_url not in completed_set:
-                completed_start_urls.append(start_url)
-                completed_set.add(start_url)
-            if checkpoint is not None:
-                self._checkpoint_current_start_url = None
-                self._checkpoint_next_page_url = None
-                self._checkpoint_pages_done = 0
-                checkpoint.save(
-                    completed_start_urls=completed_start_urls,
-                    current_start_url=None,
-                    next_page_url=None,
-                    pages_done=0,
-                    collected_detail_urls=self._checkpoint_collected_detail_urls,
-                    completed_detail_urls=self._checkpoint_completed_detail_urls,
-                )
+            self._record_completed_start_url(checkpoint, completed_start_urls, completed_set, start_url)
 
         if self._defer_detail_dispatch_until_list_complete():
             label = start_urls[0] if len(start_urls) == 1 else f"{len(start_urls)} areas ({start_urls[0]} ...)"
