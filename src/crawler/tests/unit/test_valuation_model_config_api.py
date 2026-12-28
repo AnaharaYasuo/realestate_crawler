@@ -53,3 +53,80 @@ def test_valuation_model_config_http_endpoint() -> None:
         assert len(masters) == 11
         master_keys = {m["key"] for m in masters}
         assert {"rent_market_potential", "land_price_point_potential", "hazard_map_potential"}.issubset(master_keys)
+
+
+def test_reference_master_tables_match_django_models() -> None:
+    """Every reference master table in _REFERENCE_MASTER_SPECS must match a real Django model db_table (Issue #2595)."""
+    from package.models.building_master import BuildingMaster
+    from package.models.evaluation import (
+        CapRateBenchmarkPotential,
+        HazardMapPotential,
+        LandPricePointPotential,
+        LandPricePotential,
+        MacroEconomicIndex,
+        MunicipalFuturePotential,
+        MunicipalPotential,
+        RentMarketPotential,
+        StationPotential,
+        UrbanPlanningZonePotential,
+    )
+    from routes.viewer_api_routes import _REFERENCE_MASTER_COUNT_SQL, _REFERENCE_MASTER_SPECS
+
+    expected_tables = {
+        RentMarketPotential._meta.db_table,
+        CapRateBenchmarkPotential._meta.db_table,
+        LandPricePotential._meta.db_table,
+        LandPricePointPotential._meta.db_table,
+        HazardMapPotential._meta.db_table,
+        UrbanPlanningZonePotential._meta.db_table,
+        StationPotential._meta.db_table,
+        MunicipalPotential._meta.db_table,
+        MunicipalFuturePotential._meta.db_table,
+        MacroEconomicIndex._meta.db_table,
+        BuildingMaster._meta.db_table,
+    }
+    spec_tables = {spec[3] for spec in _REFERENCE_MASTER_SPECS}
+    assert spec_tables == expected_tables
+    assert set(_REFERENCE_MASTER_COUNT_SQL.keys()) == expected_tables
+
+
+def test_collect_reference_masters_resolves_audit_dataset_keys_and_fallback() -> None:
+    """_collect_reference_masters_summary must read ExternalDataSyncAudit.dataset_key and fall back to MAX(updated_at) (Issue #2595)."""
+    import datetime
+    from unittest.mock import MagicMock
+
+    from routes import viewer_api_routes
+
+    synced_rent = datetime.datetime(2026, 12, 28, 3, 0, tzinfo=datetime.timezone.utc)
+    synced_estat = datetime.datetime(2026, 12, 20, 1, 30, tzinfo=datetime.timezone.utc)
+    synced_future = datetime.datetime(2026, 11, 15, 0, 0, tzinfo=datetime.timezone.utc)
+
+    mock_qs = MagicMock()
+    mock_qs.values.return_value = [
+        {"dataset_key": "rent_cap_rates", "last_synced_at": synced_rent},
+        {"dataset_key": "estat", "last_synced_at": synced_estat},
+        {"dataset_key": "future_pop", "last_synced_at": synced_future},
+    ]
+
+    with (
+        patch("package.models.external_data_sync_audit.ExternalDataSyncAudit.objects") as mock_objects,
+        patch.object(viewer_api_routes, "_query_table_count_safe", return_value=1234),
+        patch.object(
+            viewer_api_routes,
+            "_query_table_max_updated_at_safe",
+            side_effect=lambda tbl: "2026-12-27T12:00:00+00:00" if tbl == "building_master" else None,
+        ),
+    ):
+        mock_objects.all.return_value = mock_qs
+        masters = viewer_api_routes._collect_reference_masters_summary()
+
+    by_key = {m["key"]: m for m in masters}
+    assert by_key["rent_market_potential"]["record_count"] == 1234
+    assert by_key["rent_market_potential"]["last_synced_at"] == synced_rent.isoformat()
+    assert by_key["cap_rate_benchmark_potential"]["last_synced_at"] == synced_rent.isoformat()
+    assert by_key["municipal_potential"]["last_synced_at"] == synced_estat.isoformat()
+    assert by_key["future_population_potential"]["table"] == "municipal_future_potential"
+    assert by_key["future_population_potential"]["last_synced_at"] == synced_future.isoformat()
+    # Falls back to MAX(updated_at) when not present in ExternalDataSyncAudit
+    assert by_key["building_master"]["last_synced_at"] == "2026-12-27T12:00:00+00:00"
+
