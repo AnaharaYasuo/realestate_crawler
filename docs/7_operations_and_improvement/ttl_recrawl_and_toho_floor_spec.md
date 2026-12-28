@@ -228,3 +228,20 @@ Issue #2220 / #2232 で純 Python の GCE REST API / IAP WebSocket v4 トンネ�
   - `DEFAULT_KENBIYA_COMPANY_RATIO_QUOTA` を `14` から `None` に変更し、未指定時は 14日超過した健美家物件を全件対象とする。
 - **定期タスク登録スクリプト (`setup_daily_ttl_recrawl_task.ps1`, `setup_daily_kenbiya_ttl_recrawl_task.ps1`)**:
   - `--company-ratio-quota 14` および `--daily-quota 8500` を引数から削除し、`--ttl-days 14` 全件対象で登録する。
+
+---
+
+## 追記 (2026-12-28 / Issue #2571): WAFブロック対象 3 社（`homes`, `reguide`, `keikyu`）の TTL 再クロールデフォルト除外
+
+### 1. 背景
+14日TTL超過物件の本番日次再クロールにおいて、実HTTPレスポンス確認の結果、以下の 3 社が恒常的に WAF ブロック（AWS WAF HTTP 202 / Cloudflare WAF HTTP 403）により全件スキップ（計約 2 万件の `transient_skipped`）となっていることが確認された：
+- `homes`（`toushi.homes.co.jp`: AWS WAF HTTP 202）
+- `reguide`（`re-guide.jp`: AWS WAF HTTP 202）
+- `keikyu`（`www.keikyu-sumai.com`: Cloudflare WAF HTTP 403）
+
+### 2. 仕様
+- **`src/crawler/scripts/ops/run_ttl_expired_recrawl.py`**:
+  - `DEFAULT_WAF_BLOCKED_COMPANIES: frozenset[str] = frozenset({"homes", "reguide", "keikyu"})` を定義する。
+  - CLI オプション `--include-waf-blocked`（デフォルト `False`）を追加する。
+  - `_resolve_effective_exclude_company()` は `--company` 未指定（全社実行）かつ `--include-waf-blocked` 未指定時、`DEFAULT_WAF_BLOCKED_COMPANIES` を自動的に `exclude_company` へ合流させる。
+  - `--company homes` 等の明示指定時、または `--include-waf-blocked` 指定時は従来どおり対象に含める。

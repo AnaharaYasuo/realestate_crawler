@@ -12,26 +12,34 @@ from scripts.ops import run_ttl_expired_recrawl as recrawl_mod
 
 
 class TestDefaultLocalOnlyExclusion:
-    def test_excludes_kenbiya_by_default_when_company_unspecified(self) -> None:
+    def test_excludes_kenbiya_and_waf_blocked_by_default_when_company_unspecified(self) -> None:
         effective = recrawl_mod._resolve_effective_exclude_company(
             company=None,
             exclude_company=None,
             include_kenbiya=False,
         )
-        assert effective == "kenbiya"
+        assert set(effective.split(",")) == {"kenbiya", "homes", "reguide", "keikyu"}
 
-    def test_merges_kenbiya_with_explicit_exclude_company(self) -> None:
+    def test_merges_default_exclusions_with_explicit_exclude_company(self) -> None:
         effective = recrawl_mod._resolve_effective_exclude_company(
             company=None,
             exclude_company="ietan, sumifu",
             include_kenbiya=False,
         )
-        assert set(effective.split(",")) == {"ietan", "sumifu", "kenbiya"}
+        assert set(effective.split(",")) == {"ietan", "sumifu", "kenbiya", "homes", "reguide", "keikyu"}
 
-    def test_keeps_kenbiya_when_company_explicitly_specified(self) -> None:
+    def test_keeps_targets_when_company_explicitly_specified(self) -> None:
         assert (
             recrawl_mod._resolve_effective_exclude_company(
                 company="kenbiya",
+                exclude_company=None,
+                include_kenbiya=False,
+            )
+            is None
+        )
+        assert (
+            recrawl_mod._resolve_effective_exclude_company(
+                company="homes",
                 exclude_company=None,
                 include_kenbiya=False,
             )
@@ -47,22 +55,42 @@ class TestDefaultLocalOnlyExclusion:
         )
 
     def test_keeps_kenbiya_when_include_kenbiya_flag_is_true(self) -> None:
+        effective = recrawl_mod._resolve_effective_exclude_company(
+            company=None,
+            exclude_company=None,
+            include_kenbiya=True,
+        )
+        assert set(effective.split(",")) == {"homes", "reguide", "keikyu"}
+
+    def test_keeps_waf_blocked_when_include_waf_blocked_flag_is_true(self) -> None:
+        assert (
+            recrawl_mod._resolve_effective_exclude_company(
+                company=None,
+                exclude_company=None,
+                include_kenbiya=False,
+                include_waf_blocked=True,
+            )
+            == "kenbiya"
+        )
         assert (
             recrawl_mod._resolve_effective_exclude_company(
                 company=None,
                 exclude_company=None,
                 include_kenbiya=True,
+                include_waf_blocked=True,
             )
             is None
         )
 
-    def test_arg_parser_supports_include_kenbiya_flag(self) -> None:
+    def test_arg_parser_supports_include_flags(self) -> None:
         parser = recrawl_mod.build_arg_parser()
         default_args = parser.parse_args([])
         assert default_args.include_kenbiya is False
+        assert default_args.include_waf_blocked is False
 
-        explicit_args = parser.parse_args(["--include-kenbiya"])
+        explicit_args = parser.parse_args(["--include-kenbiya", "--include-waf-blocked"])
         assert explicit_args.include_kenbiya is True
+        assert explicit_args.include_waf_blocked is True
 
 
 class TestRunKenbiyaTtlRecrawl:
