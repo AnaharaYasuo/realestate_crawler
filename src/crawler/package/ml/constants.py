@@ -60,3 +60,16 @@ DCF_STRUCT_CAP_SPREAD: dict[str, float] = {
     "default": 0.35,
 }
 
+# 耐用年数超過時の構造別標準解体単価（万円/㎡, Issue #2599）
+DCF_DEMOLITION_UNIT_COST_MAN: dict[str, float] = {
+    "SRC": 3.5,
+    "RC": 3.0,
+    "S": 2.2,
+    "LS": 1.8,
+    "W": 1.5,
+    "default": 2.0,
+}
+DCF_MIN_DEMOLITION_COST_MAN: float = 80.0
+DCF_PHYSICAL_FLOOR_HAIRCUT: float = 0.85
+
+
