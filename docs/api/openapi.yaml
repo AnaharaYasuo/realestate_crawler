@@ -666,6 +666,29 @@ paths:
                 $ref: '#/components/schemas/RecommendationFilterConfigConflictResponse'
         '500':
           $ref: '#/components/responses/ErrorResponse'
+  /api/viewer/valuation-model-config:
+    get:
+      tags:
+      - Viewer
+      summary: DCF・ML計算モデル前提パラメータ取得
+      description: 10年保有DCF理論価格モデルおよび4モデルアンサンブルML査定（P10下限予測）の計算前提・採用定数を返却します。
+      security: *id001
+      responses:
+        '200':
+          description: 計算モデル前提パラメータ取得成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  dcf:
+                    type: object
+                  ml:
+                    type: object
+        '400': *id002
+        '401': *id003
+        '403': *id004
+        '500': *id005
 components:
   schemas:
     ViewerPropertyItem:
