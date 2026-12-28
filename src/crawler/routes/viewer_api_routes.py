@@ -1017,6 +1017,9 @@ def manage_viewer_recommendation_filters():
         close_old_connections()
 
 
+_SCHEDULE_MONTHLY_TTL30 = "月次（TTL 30日）"
+_CAT_LOCATION = "立地・人口"
+
 _REFERENCE_MASTER_SPECS: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         "rent_market_potential",
@@ -1055,7 +1058,7 @@ _REFERENCE_MASTER_SPECS: tuple[tuple[str, str, str, str, str, str], ...] = (
         "洪水・土砂災害ハザードマップ",
         "ハザード・規制",
         "hazard_map_potential",
-        "月次（TTL 30日）",
+        _SCHEDULE_MONTHLY_TTL30,
         "国土数値情報 A31/A33 の浸水深・土砂警戒レベルを参照し、担保価値の割引やリスク警告へ反映します。",
     ),
     (
@@ -1063,29 +1066,29 @@ _REFERENCE_MASTER_SPECS: tuple[tuple[str, str, str, str, str, str], ...] = (
         "用途地域・建ぺい/容積率規制",
         "ハザード・規制",
         "urban_planning_zone_potential",
-        "月次（TTL 30日）",
+        _SCHEDULE_MONTHLY_TTL30,
         "用途地域ごとの上限建ぺい率・容積率を参照し、建て替えボリュームや容積余力を査定します。",
     ),
     (
         "station_potential",
         "駅別 1日乗降客数（S12）",
-        "立地・人口",
+        _CAT_LOCATION,
         "station_potential",
-        "月次（TTL 30日）",
+        _SCHEDULE_MONTHLY_TTL30,
         "最寄り駅の乗降客数から賃貸需要の強さ・出口の流動性を数値化します。",
     ),
     (
         "municipal_potential",
         "自治体 人口・世帯・所得（e-Stat）",
-        "立地・人口",
+        _CAT_LOCATION,
         "municipal_potential",
-        "月次（TTL 30日）",
+        _SCHEDULE_MONTHLY_TTL30,
         "人口増減率・平均課税所得・人口密度を参照し、長期的な賃貸需要を予測します。",
     ),
     (
         "future_population_potential",
         "将来推計人口（社人研 2035年）",
-        "立地・人口",
+        _CAT_LOCATION,
         "future_population_potential",
         "四半期（TTL 90日）",
         "10年後の人口維持率を織り込み、出口売却時の空室・価格下落リスクを評価します。",
@@ -1108,17 +1111,31 @@ _REFERENCE_MASTER_SPECS: tuple[tuple[str, str, str, str, str, str], ...] = (
     ),
 )
 
+_REFERENCE_MASTER_COUNT_SQL: dict[str, str] = {
+    "rent_market_potential": "SELECT COUNT(*) FROM `rent_market_potential`",
+    "cap_rate_benchmark_potential": "SELECT COUNT(*) FROM `cap_rate_benchmark_potential`",
+    "land_price_potential": "SELECT COUNT(*) FROM `land_price_potential`",
+    "land_price_point_potential": "SELECT COUNT(*) FROM `land_price_point_potential`",
+    "hazard_map_potential": "SELECT COUNT(*) FROM `hazard_map_potential`",
+    "urban_planning_zone_potential": "SELECT COUNT(*) FROM `urban_planning_zone_potential`",
+    "station_potential": "SELECT COUNT(*) FROM `station_potential`",
+    "municipal_potential": "SELECT COUNT(*) FROM `municipal_potential`",
+    "future_population_potential": "SELECT COUNT(*) FROM `future_population_potential`",
+    "macro_economic_index": "SELECT COUNT(*) FROM `macro_economic_index`",
+    "building_master": "SELECT COUNT(*) FROM `building_master`",
+}
+
 
 def _query_table_count_safe(table_name: str) -> int | None:
-    """Safely query row count for a whitelisted reference master table."""
+    """Safely query row count for a whitelisted reference master table using static SQL literals."""
     from django.db import connection
 
-    allowed_tables = {spec[3] for spec in _REFERENCE_MASTER_SPECS}
-    if table_name not in allowed_tables:
+    sql = _REFERENCE_MASTER_COUNT_SQL.get(table_name)
+    if sql is None:
         return None
     try:
         with connection.cursor() as cursor:
-            cursor.execute(f"SELECT COUNT(*) FROM `{table_name}`")  # noqa: S608  # whitelisted constant table name
+            cursor.execute(sql)
             row = cursor.fetchone()
             return int(row[0]) if row and row[0] is not None else 0
     except Exception:  # noqa: BLE001
