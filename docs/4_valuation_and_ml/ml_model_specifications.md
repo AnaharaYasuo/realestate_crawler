@@ -1161,6 +1161,9 @@ AI定性評価（`report_generator.py`）ではプロンプトに上記除外ル
   - 10年保有 DCF 理論価格モデルの前提定数（`DCF_HOLDING_YEARS`, `DCF_DISCOUNT_ILLIQUIDITY_SPREAD_PCT`, `DCF_SELLING_COST_RATIO`, `DCF_RENTABLE_RATIO_DEV`, `DCF_STRUCT_RENT_FACTOR`, `DCF_STRUCT_AGE_DECAY`, `DCF_STRUCT_CAP_SPREAD`）を `package/ml/constants.py` に集約し、`dcf_valuation.py` と `viewer_api_routes.py` の双方から参照する。
 - **Viewer 向け取得エンドポイント (`GET /api/viewer/valuation-model-config`)**:
   - `X-API-KEY` 認証（`ESTIMATION_API_KEY`）を適用し、現行 DCF 前提定数・計算ポリシー・4 モデルアンサンブル ML 重み（`DEFAULT_ENSEMBLE_WEIGHTS`）に加え、保有参照マスタ全 11 種（周辺賃料・期待利回り・地価公示/標準地・ハザード・用途地域・駅乗降客数・自治体人口/所得・将来人口・マクロ経済・建物マスタ）の保有件数と最終同期日時（`reference_masters`, Issue #2587）を JSON 返却する。
+  - **実テーブル名整合 ＆ 同期日時解決 (Issue #2595)**:
+    - 全 11 マスタの集計対象テーブル名は実 Django モデルの `db_table`（将来推計人口は `municipal_future_potential`）と完全一致させ、静的 SQL リテラルのみで件数を取得する。
+    - `last_synced_at` は `ExternalDataSyncAudit.dataset_key`（`rent_cap_rates`, `land_prices`, `hazard_map`, `urban_zones`, `stations`, `estat`, `future_pop`, `macro`, `building_master`）からマッピング解決し、監査レコード未登録かつ `updated_at` カラムを持つマスタテーブルは静的 SQL の `SELECT MAX(updated_at)` へフォールバックする。
   - OpenAPI 3.0 定義（`docs/api/openapi.yaml`）を `generate_swagger_spec.py` により同期維持する。
 
 ---
