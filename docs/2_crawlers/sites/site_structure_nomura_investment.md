@@ -44,3 +44,7 @@
 
 ## 利回り・賃料未記載物件の永続スキップ仕様 (#2538)
 - `NomuraInvestmentParser._require_invest_yield_and_rent` は、サイト側で想定利回り・現行利回り（`―`）および年間/月額賃料がいずれも未掲載（`0` または `None`）の投資物件について `SkipPropertyException(..., permanent=True)` を送出し、`PARSER_EXTRACTION_ERROR` を防止する。
+
+## レガシー非詳細ページ（特集・一覧URL）の永続スキップ仕様 (#2559)
+- `NomuraInvestmentParser._guard_non_detail_pro_page` は、一覧URLフィルタ導入以前にDBへ誤混入した `/pro/special/` 等の特集・物件一覧ページ（`/pro/` 配下で詳細トークン `/pro/bukken_local_id/`, `/pro/detail/`, `/id/` のいずれも含まないURL、またはタイトルに `物件一覧` を含み所在地が空のページ）を検知した際、`SkipPropertyException(..., permanent=True)` を送出する。
+- これにより、TTL再クロール時に `StrictExtractionFailed`（`transient_skipped`）としてDBに残り続ける事象を防止し、確実に掲載終了（delist）処理を行う。
