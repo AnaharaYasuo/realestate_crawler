@@ -2103,7 +2103,7 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
 
         saved = checkpoint.load() if checkpoint is not None else None
         if not saved:
-            return [], None, None, 0, []
+            return self._checkpoint_completed_start_urls, None, None, 0, []
 
         completed_start_urls = [u for u in saved.get("completed_start_urls", []) if isinstance(u, str)]
         self._checkpoint_completed_start_urls = completed_start_urls
