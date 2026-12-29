@@ -112,6 +112,12 @@
   - **`run_kenbiya_ttl_recrawl.py` の起動時メモリクランプ**:
     - 起動時に `--playwright-concurrency` を `compute_dynamic_playwright_slots` の結果へ自動クランプし、8 GB RAM 等の低メモリ環境での過並列を防止する。
 
+## Auto-Heal 仕様追記 (2026-12-30 #2567)
+- **土地物件の1万円未満プレースホルダー価格スキップ (`KenbiyaTochiParser._parsePropertyDetailPage`)**:
+  - 健美家土地（`/pp5/`）において、土地面積が通常サイズ（5㎡超）であっても価格が 1万円未満（`0 <= price < 10,000`、例: `1円` / `0.0万円` 等のダミー・相談用プレースホルダー価格）で掲載される物件が存在する。
+  - `KenbiyaTochiParser._parsePropertyDetailPage` では、`0 <= float(item.price) < 10_000` の場合に `SkipPropertyException` を送出して DB 登録および価格異常・平米単価異常の混入を防止する。
+
+
 
 
 
