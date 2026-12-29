@@ -696,6 +696,78 @@ paths:
         '401': *id003
         '403': *id004
         '500': *id005
+  /api/viewer/reference-masters/{master_key}:
+    get:
+      tags:
+      - Viewer & Tax Simulation
+      summary: 保有参照マスタ詳細レコード一覧取得（検索・ページング対応）
+      description: '周辺賃料相場マスタ・期待利回り・地価公示/標準地・ハザード・用途地域・駅乗降客数・自治体人口/所得・将来人口・マクロ経済・マンション建物マスタ（全11種）の保有レコード詳細をキーワード検索およびページネーション付きで取得します
+        (Issue #2603)。'
+      security: *id001
+      parameters:
+      - name: master_key
+        in: path
+        required: true
+        schema:
+          type: string
+        description: '参照マスタキー（例: rent_market_potential, land_price_point_potential）'
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+        description: 検索キーワード（部分一致・最大100文字）
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 50
+          minimum: 1
+          maximum: 200
+        description: 取得件数上限（1〜200）
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 0
+          minimum: 0
+        description: 取得開始オフセット
+      responses:
+        '200':
+          description: 参照マスタ詳細レコード取得成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  master:
+                    type: object
+                  columns:
+                    type: array
+                    items:
+                      type: object
+                  search_hint:
+                    type: string
+                  total_count:
+                    type: integer
+                  filtered_count:
+                    type: integer
+                  limit:
+                    type: integer
+                  offset:
+                    type: integer
+                  q:
+                    type: string
+                  rows:
+                    type: array
+                    items:
+                      type: object
+        '400': *id002
+        '401': *id003
+        '403': *id004
+        '500': *id005
   /api/viewer/properties/{evaluation_id}/dcf-breakdown:
     get:
       tags:

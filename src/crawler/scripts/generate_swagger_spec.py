@@ -438,6 +438,72 @@ def _get_viewer_api_paths():
                 },
             }
         },
+        "/api/viewer/reference-masters/{master_key}": {
+            "get": {
+                "tags": [TAG_VIEWER],
+                "summary": "保有参照マスタ詳細レコード一覧取得（検索・ページング対応）",
+                "description": (
+                    "周辺賃料相場マスタ・期待利回り・地価公示/標準地・ハザード・用途地域・駅乗降客数・"
+                    "自治体人口/所得・将来人口・マクロ経済・マンション建物マスタ（全11種）の保有レコード詳細を"
+                    "キーワード検索およびページネーション付きで取得します (Issue #2603)。"
+                ),
+                "security": viewer_security,
+                "parameters": [
+                    {
+                        "name": "master_key",
+                        "in": IN_PATH,
+                        "required": True,
+                        "schema": {"type": TYPE_STRING},
+                        "description": "参照マスタキー（例: rent_market_potential, land_price_point_potential）",
+                    },
+                    {
+                        "name": "q",
+                        "in": "query",
+                        "required": False,
+                        "schema": {"type": TYPE_STRING},
+                        "description": "検索キーワード（部分一致・最大100文字）",
+                    },
+                    {
+                        "name": "limit",
+                        "in": "query",
+                        "required": False,
+                        "schema": {"type": TYPE_INTEGER, "default": 50, "minimum": 1, "maximum": 200},
+                        "description": "取得件数上限（1〜200）",
+                    },
+                    {
+                        "name": "offset",
+                        "in": "query",
+                        "required": False,
+                        "schema": {"type": TYPE_INTEGER, "default": 0, "minimum": 0},
+                        "description": "取得開始オフセット",
+                    },
+                ],
+                "responses": {
+                    "200": {
+                        "description": "参照マスタ詳細レコード取得成功",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {
+                                    "type": TYPE_OBJECT,
+                                    "properties": {
+                                        "master": {"type": TYPE_OBJECT},
+                                        "columns": {"type": "array", "items": {"type": TYPE_OBJECT}},
+                                        "search_hint": {"type": TYPE_STRING},
+                                        "total_count": {"type": TYPE_INTEGER},
+                                        "filtered_count": {"type": TYPE_INTEGER},
+                                        "limit": {"type": TYPE_INTEGER},
+                                        "offset": {"type": TYPE_INTEGER},
+                                        "q": {"type": TYPE_STRING},
+                                        "rows": {"type": "array", "items": {"type": TYPE_OBJECT}},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    **error_responses,
+                },
+            }
+        },
         "/api/viewer/properties/{evaluation_id}/dcf-breakdown": {
             "get": {
                 "tags": [TAG_VIEWER],
