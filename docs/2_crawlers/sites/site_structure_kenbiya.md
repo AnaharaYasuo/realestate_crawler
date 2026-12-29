@@ -91,4 +91,10 @@
   - `KenbiyaParserBase._handle_response_or_403` は HTTP 403 レスポンスを `ListingEndedException` と判定せず、`ServerBusyException`（アクセスブロック／一時スキップ）として扱う。
   - `KenbiyaParserBase._fetch_with_playwright` / `_goto_with_home_warmup` は Playwright の `page.goto()` が返す HTTP ステータス（ホームウォームアップ・ターゲット URL 双方）を検証し、`403` / `429` の場合は偽装 `not_found` HTML を返却せず `ServerBusyException` を送出する。真の掲載終了（`ListingEndedException`）は HTTP 404 または HTTP 200 上の `not_found` / 終了文言ページのみに限定する。
 
+## Auto-Heal 仕様追記 (2026-12-29 #2598)
+- **Cloud Run 等でのシステム Chrome 不在時における Playwright バンドル Chromium への自動フォールバック (`KenbiyaParserBase._launch_waf_browser`)**:
+  - `KenbiyaParserBase._get_persistent_waf_browser` および `_fetch_chrome_waf_cookies` は、まず実 Chrome（`channel="chrome"`, `headless=False`）の起動を試行する。
+  - Cloud Run コンテナ等の `/opt/google/chrome/chrome` 不在またはヘッドレス環境で起動が失敗した場合は、自動的に Playwright バンドル Chromium（`channel` なし、`headless=True`、`--no-sandbox`、`--disable-dev-shm-usage`）へフォールバックして WAF Cookie ウォームアップを継続する。
+
+
 
