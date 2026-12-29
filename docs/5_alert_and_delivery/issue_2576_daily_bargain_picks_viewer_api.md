@@ -39,3 +39,13 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
 - `scripts/maintenance/backfill_viewer_property_index.py`:
   - `--batch-size`（デフォルト 500）、レジューム用 `--start-id`、日次割安ピックアップ先行同期用 `--recommended-only` をサポートする。
   - 長時間バッチ規約（Issue #2530）に従い `PeriodicProgressReporter` で 30 分間隔の進捗報告を行う。
+
+## 6. クエリ負荷軽減 ＆ サマリー集計 TTL キャッシュ仕様（Issue #2607）
+
+- **MySQL インデックス活用ソート (`package.ml.viewer_service._order_by_desc_nulls_last`)**:
+  - DB スキーマ変更を行わず、MySQL バックエンドでは `F(...).desc(nulls_last=True)` による `IS NULL` filesort を回避し、直接 `ORDER BY <field> DESC, evaluation_id DESC` を発行する（MySQL の `DESC` では `NULL` が末尾となる）。SQLite 等のテスト環境では `nulls_last=True` を維持する。
+- **日次ピックアップ最新日時取得の最適化 (`_compute_daily_picks_summary`)**:
+  - `slack_notified_at__isnull=False` を明示して `-slack_notified_at` で先頭 1 件を取得し、既存インデックス `vpi_daily_picks_idx` を活用する。
+- **全体サマリー集計のプロセス内 TTL キャッシュ (`_get_global_viewer_summary`)**:
+  - 毎リクエスト実行される公開中件数・隔離件数・値下げ件数・日次ピックアップ件数の `COUNT(*)` 集計にデフォルト 30 秒のプロセス内 TTL キャッシュ（環境変数 `VIEWER_SUMMARY_CACHE_TTL_SECONDS` で調整可能、`pytest` 実行時は 0 秒で自動バイパス）を導入し、並列リクエスト時の Cloud SQL ディスク I/O 負荷を軽減する。
+
