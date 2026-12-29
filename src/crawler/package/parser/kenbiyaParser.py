@@ -361,6 +361,34 @@ class KenbiyaParserBase(ParserBase):
         return get_list_pppoe_interface()
 
     @classmethod
+    async def _sleep_with_interface_switch_check(
+        cls,
+        trigger_url: str,
+        iface: str,
+        wait_sec: float,
+        allow_switch: bool,
+    ) -> bool:
+        """Sleep for wait_sec, returning True if the preferred route switches away from iface."""
+        if wait_sec <= 0:
+            return False
+        if not allow_switch or wait_sec <= 30.0:
+            await asyncio.sleep(wait_sec)
+            return False
+        remaining_wait = float(wait_sec)
+        while remaining_wait > 0:
+            chunk = min(15.0, remaining_wait)
+            await asyncio.sleep(chunk)
+            remaining_wait -= chunk
+            current_iface = resolve_kenbiya_route_for_url(trigger_url).interface
+            if current_iface and current_iface != iface:
+                logging.info(
+                    f"[Kenbiya503Recovery] Preferred interface switched ({iface} -> {current_iface}) "
+                    f"during {wait_sec:.0f}s wait for {trigger_url}; aborting {iface} wait and resuming."
+                )
+                return True
+        return False
+
+    @classmethod
     async def _rotate_pppoe_ip(
         cls,
         trigger_url: str,
@@ -415,25 +443,9 @@ class KenbiyaParserBase(ParserBase):
                     f"disconnecting {iface} and sleeping {wait_sec:.0f}s..."
                 )
                 disconnect_wan_pppoe(interface=iface)
-                switched_during_wait = False
-                if wait_sec > 0:
-                    if interface is None and wait_sec > 30.0:
-                        remaining_wait = float(wait_sec)
-                        while remaining_wait > 0:
-                            chunk = min(15.0, remaining_wait)
-                            await asyncio.sleep(chunk)
-                            remaining_wait -= chunk
-                            current_iface = resolve_kenbiya_route_for_url(trigger_url).interface
-                            if current_iface and current_iface != iface:
-                                logging.info(
-                                    f"[Kenbiya503Recovery] Preferred interface switched ({iface} -> {current_iface}) "
-                                    f"during {wait_sec:.0f}s wait for {trigger_url}; aborting {iface} wait and resuming."
-                                )
-                                switched_during_wait = True
-                                break
-                    else:
-                        await asyncio.sleep(wait_sec)
-                if switched_during_wait:
+                if await cls._sleep_with_interface_switch_check(
+                    trigger_url, iface, wait_sec, allow_switch=(interface is None)
+                ):
                     break
                 logging.info(
                     f"[Kenbiya503Recovery] Reconnecting {iface} and reloading routing "

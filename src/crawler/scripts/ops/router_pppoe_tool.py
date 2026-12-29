@@ -27,8 +27,8 @@ def _load_env() -> None:
         from dotenv import load_dotenv
 
         load_dotenv(_REPO_ROOT / ".env")
-    except Exception:
-        pass
+    except ImportError:
+        return
 
 
 def _open_luci_network_page(page: Any, host: str, password: str) -> None:
