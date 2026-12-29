@@ -2622,10 +2622,10 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
         if isinstance(exc, ServerBusyException):
             logging.warning(f"ServerBusy detected{suffix} ({type(exc).__name__} for URL: {self.url}); aborting remaining detail workers.")
             _server_busy_abort_event.set()
-            return None, False, None
+            return None, False, None, True
         if isinstance(exc, IncompatiblePropertyTypeException):
             logging.info(f"Skipping property{suffix} (IncompatiblePropertyType): {type(exc).__name__} for URL: {self.url}")
-            return None, False, None
+            return None, False, None, True
         if isinstance(exc, SkipPropertyException):
             if getattr(exc, "permanent", False):
                 logging.info(f"Skipping property permanently{suffix} (Delisting stale record): {exc} for URL: {self.url}")
@@ -2637,7 +2637,7 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
             else:
                 _detail_circuit_breaker.record_skip(host)
             logging.info(f"Skipping property{suffix} (ServerBusy/Blocked/Other): {type(exc).__name__} for URL: {self.url}")
-            return None, False, None
+            return None, False, None, True
         return None, False, exc
 
     def _get_cooldown_config(self) -> tuple[float, float] | None:
@@ -3362,6 +3362,7 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
         item = fetch_res[0] if len(fetch_res) > 0 else None
         is_delisted = fetch_res[1] if len(fetch_res) > 1 else False
         parser_err = fetch_res[2] if len(fetch_res) > 2 else None
+        is_skipped = fetch_res[3] if len(fetch_res) > 3 else False
 
         if item is not None:
             await self._handle_saved_property(item)
@@ -3369,6 +3370,8 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
             await self._handle_skipped_property()
         elif parser_err is not None:
             await self._handle_parser_failure(parser_err)
+        elif is_skipped:
+            return None
         else:
             try:
                 await asyncio.to_thread(CrawlerReporter.failure, self.url, self.parser.createEntity().__class__.__name__, "Item is None")
