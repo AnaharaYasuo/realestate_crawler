@@ -856,6 +856,13 @@ class KenbiyaParserBase(ParserBase):
             cls._waf_pw_by_loop[loop_id] = (current_loop, pw)
             cls._waf_pw = pw
 
+        browser = await cls._launch_waf_browser(pw, proxy_url=proxy_url)
+        cls._waf_browsers[key] = browser
+        return browser
+
+    @classmethod
+    async def _launch_waf_browser(cls, pw: Any, proxy_url: str | None = None) -> Any:
+        """WAF Cookie 取得用ブラウザを起動する。実 Chrome 不在時（Cloud Run 等）は Playwright バンドル Chromium (headless=True) へ自動フォールバックする。"""
         launch_kwargs: dict[str, Any] = {
             "channel": "chrome",
             "headless": False,
@@ -863,28 +870,35 @@ class KenbiyaParserBase(ParserBase):
         }
         if proxy_url:
             launch_kwargs["proxy"] = {"server": proxy_url}
-        browser = await pw.chromium.launch(**launch_kwargs)
-        cls._waf_browsers[key] = browser
-        return browser
+        try:
+            return await pw.chromium.launch(**launch_kwargs)
+        except Exception as e:
+            logging.info(
+                "Kenbiya WAF browser falling back to headless bundled Chromium (system chrome unavailable): %s",
+                e,
+            )
+            fallback_kwargs: dict[str, Any] = {
+                "headless": True,
+                "args": [
+                    _DISABLE_AUTOMATION_ARG,
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                ],
+            }
+            if proxy_url:
+                fallback_kwargs["proxy"] = {"server": proxy_url}
+            return await pw.chromium.launch(**fallback_kwargs)
 
     @classmethod
     async def _fetch_chrome_waf_cookies(
         cls, proxy_url: str | None = None
     ) -> tuple[dict[str, str], str | None]:
-        """一時起動した Chrome で WAF Cookie と User-Agent を取得し、完了・例外時ともに確実にブラウザとドライバを終了する。"""
+        """一時起動した Chrome（不在時は headless Chromium）で WAF Cookie と User-Agent を取得し、完了・例外時ともに確実にブラウザとドライバを終了する。"""
         import contextlib
         from playwright.async_api import async_playwright
 
-        launch_kwargs: dict[str, Any] = {
-            "channel": "chrome",
-            "headless": False,
-            "args": [_DISABLE_AUTOMATION_ARG],
-        }
-        if proxy_url:
-            launch_kwargs["proxy"] = {"server": proxy_url}
-
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch(**launch_kwargs)
+            browser = await cls._launch_waf_browser(pw, proxy_url=proxy_url)
             context = None
             try:
                 context = await browser.new_context()
