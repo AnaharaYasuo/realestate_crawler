@@ -28,6 +28,4 @@
 * GitHub Issue #2405: `poetry update --lock` による Python 依存パッケージ最新化（`boto3`/`botocore`, `chardet`, `httpcore2`, `httpx2`, `plotly`, `pygments`, `s3transfer`, `xgboost` 等）・`requirements.txt` 同期、および `npm update --package-lock-only`（`jwa` 等）最新化
 * GitHub Issue #2523: `poetry update --lock` による Python 依存パッケージ最新化（`autopep8 2.4.0`, `python-dotenv 1.2.5`）・`requirements.txt` 同期、および `package.json` / `package-lock.json`（`qs 6.17.2`）同期
 * GitHub Issue #2544: `poetry update --lock` による Python 依存パッケージ最新化（`coverage 7.18.1`）・`requirements.txt` 同期、および `npm update --package-lock-only` 同期（`tenacity` は `google-genai <9.2.0` 制約により 9.1.4 を維持）
-
-
-
+* GitHub Issue #2604: `poetry update --lock` による Python 依存パッケージ最新化（`annotated-types 0.9.0`, `boto3 1.45.9`, `botocore 1.45.9`, `httpcore2 2.18.4`, `httpx2 2.18.4`, `numpy 2.6.0` [Python >=3.14]）・`requirements.txt` 同期、および `npm update --package-lock-only`（`get-intrinsic 1.3.2` 等）同期

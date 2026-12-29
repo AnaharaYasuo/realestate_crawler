@@ -1092,7 +1092,7 @@ _REFERENCE_MASTER_SPECS: tuple[tuple[str, str, str, str, str, str], ...] = (
         "future_population_potential",
         "将来推計人口（社人研 2035年）",
         _CAT_LOCATION,
-        "future_population_potential",
+        "municipal_future_potential",
         "四半期（TTL 90日）",
         "10年後の人口維持率を織り込み、出口売却時の空室・価格下落リスクを評価します。",
     ),
@@ -1123,9 +1123,30 @@ _REFERENCE_MASTER_COUNT_SQL: dict[str, str] = {
     "urban_planning_zone_potential": "SELECT COUNT(*) FROM `urban_planning_zone_potential`",
     "station_potential": "SELECT COUNT(*) FROM `station_potential`",
     "municipal_potential": "SELECT COUNT(*) FROM `municipal_potential`",
-    "future_population_potential": "SELECT COUNT(*) FROM `future_population_potential`",
+    "municipal_future_potential": "SELECT COUNT(*) FROM `municipal_future_potential`",
     "macro_economic_index": "SELECT COUNT(*) FROM `macro_economic_index`",
     "building_master": "SELECT COUNT(*) FROM `building_master`",
+}
+
+_REFERENCE_MASTER_MAX_UPDATED_SQL: dict[str, str] = {
+    "rent_market_potential": "SELECT MAX(updated_at) FROM `rent_market_potential`",
+    "cap_rate_benchmark_potential": "SELECT MAX(updated_at) FROM `cap_rate_benchmark_potential`",
+    "land_price_point_potential": "SELECT MAX(updated_at) FROM `land_price_point_potential`",
+    "building_master": "SELECT MAX(updated_at) FROM `building_master`",
+}
+
+_REFERENCE_MASTER_AUDIT_KEYS: dict[str, tuple[str, ...]] = {
+    "rent_market_potential": ("rent_cap_rates", "rent_market_potential"),
+    "cap_rate_benchmark_potential": ("rent_cap_rates", "cap_rate_benchmark_potential"),
+    "land_price_potential": ("land_prices", "land_price_potential"),
+    "land_price_point_potential": ("land_prices", "land_price_point_potential"),
+    "hazard_map_potential": ("hazard_map", "hazard_map_potential"),
+    "urban_planning_zone_potential": ("urban_zones", "urban_planning_zone_potential"),
+    "station_potential": ("stations", "station_potential"),
+    "municipal_potential": ("estat", "municipal_potential"),
+    "future_population_potential": ("future_pop", "future_population_potential", "municipal_future_potential"),
+    "macro_economic_index": ("macro", "macro_economic_index"),
+    "building_master": ("building_master",),
 }
 
 
@@ -1145,16 +1166,44 @@ def _query_table_count_safe(table_name: str) -> int | None:
         return None
 
 
+def _query_table_max_updated_at_safe(table_name: str) -> str | None:
+    """Safely query MAX(updated_at) for whitelisted reference master tables that track updated_at."""
+    from django.db import connection
+
+    sql = _REFERENCE_MASTER_MAX_UPDATED_SQL.get(table_name)
+    if sql is None:
+        return None
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(sql)
+            row = cursor.fetchone()
+            val = row[0] if row else None
+            if val is None:
+                return None
+            return val.isoformat() if hasattr(val, "isoformat") else str(val)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _resolve_master_last_synced_at(key: str, table: str, audit_map: dict[str, str]) -> str | None:
+    """Resolve last synced timestamp from ExternalDataSyncAudit dataset_key map, falling back to table MAX(updated_at)."""
+    for candidate_key in _REFERENCE_MASTER_AUDIT_KEYS.get(key, (key,)):
+        synced_at = audit_map.get(candidate_key)
+        if synced_at:
+            return synced_at
+    return _query_table_max_updated_at_safe(table)
+
+
 def _collect_reference_masters_summary() -> list[dict[str, Any]]:
-    """Collect held record counts and sync metadata for external reference masters (Issue #2587)."""
+    """Collect held record counts and sync metadata for external reference masters (Issue #2587, #2595)."""
     audit_map: dict[str, str] = {}
     try:
         from package.models.external_data_sync_audit import ExternalDataSyncAudit
 
-        for rec in ExternalDataSyncAudit.objects.all().values("source_key", "last_synced_at"):
+        for rec in ExternalDataSyncAudit.objects.all().values("dataset_key", "last_synced_at"):
             dt = rec.get("last_synced_at")
-            if rec.get("source_key") and dt is not None:
-                audit_map[str(rec["source_key"])] = dt.isoformat()
+            if rec.get("dataset_key") and dt is not None:
+                audit_map[str(rec["dataset_key"])] = dt.isoformat()
     except Exception:  # noqa: BLE001
         audit_map = {}
 
@@ -1167,7 +1216,7 @@ def _collect_reference_masters_summary() -> list[dict[str, Any]]:
                 "category": category,
                 "table": table,
                 "record_count": _query_table_count_safe(table),
-                "last_synced_at": audit_map.get(key),
+                "last_synced_at": _resolve_master_last_synced_at(key, table, audit_map),
                 "schedule": schedule,
                 "usage": usage,
             }
@@ -1200,6 +1249,13 @@ def _build_valuation_model_config_payload() -> dict:
                 for k, v in ml_constants.DCF_STRUCT_AGE_DECAY.items()
                 if k != "default"
             },
+            "demolition_unit_cost_man": {
+                k: float(v)
+                for k, v in ml_constants.DCF_DEMOLITION_UNIT_COST_MAN.items()
+                if k != "default"
+            },
+            "min_demolition_cost_man": float(ml_constants.DCF_MIN_DEMOLITION_COST_MAN),
+            "physical_floor_haircut": float(ml_constants.DCF_PHYSICAL_FLOOR_HAIRCUT),
             "policy": [
                 "ターゲットリーク完全遮断: 売出価格・掲載表面利回りは DCF 理論価格の入力から除外",
                 "100% 決定論的算定: 周辺賃料マスタ・地価・ハザード・構造係数のみで算出（LLM 不使用）",
@@ -1234,4 +1290,114 @@ def get_viewer_valuation_model_config():
         return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
     finally:
         close_old_connections()
+
+
+def _build_reference_master_meta_map() -> dict[str, dict[str, Any]]:
+    audit_map: dict[str, str] = {}
+    try:
+        from package.models.external_data_sync_audit import ExternalDataSyncAudit
+
+        for rec in ExternalDataSyncAudit.objects.all().values("dataset_key", "last_synced_at"):
+            dt = rec.get("last_synced_at")
+            if rec.get("dataset_key") and dt is not None:
+                audit_map[str(rec["dataset_key"])] = dt.isoformat()
+    except Exception:  # noqa: BLE001
+        audit_map = {}
+
+    return {
+        key: {
+            "key": key,
+            "label": label,
+            "category": category,
+            "table": table,
+            "schedule": schedule,
+            "usage": usage,
+            "last_synced_at": _resolve_master_last_synced_at(key, table, audit_map),
+        }
+        for key, label, category, table, schedule, usage in _REFERENCE_MASTER_SPECS
+    }
+
+
+@viewer_api_bp.route(
+    "/api/viewer/reference-masters/<string:master_key>",
+    methods=["GET", "OPTIONS"],
+)
+def get_viewer_reference_master_detail(master_key: str):
+    """Return paginated and searchable records for a whitelisted external reference master (Issue #2603)."""
+    close_old_connections()
+    try:
+        from routes.reference_master_viewer import (
+            build_reference_master_detail_payload,
+            parse_detail_pagination,
+        )
+
+        limit, offset = parse_detail_pagination(
+            request.args.get("limit"),
+            request.args.get("offset"),
+        )
+        q = str(request.args.get("q") or "")
+        payload = build_reference_master_detail_payload(
+            master_key,
+            _build_reference_master_meta_map(),
+            q=q,
+            limit=limit,
+            offset=offset,
+        )
+        if payload is None:
+            return _error_response("Unknown reference master key.", 404)
+        return jsonify(payload), 200
+    except Exception:
+        logger.exception("Failed to query reference master detail for %s", master_key)
+        return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+    finally:
+        close_old_connections()
+
+
+@viewer_api_bp.route(
+    "/api/viewer/properties/<int:evaluation_id>/dcf-breakdown",
+    methods=["GET", "OPTIONS"],
+)
+def get_viewer_property_dcf_breakdown(evaluation_id: int):
+    """Return deterministic 10-year DCF calculation breakdown for a single evaluated property (Issue #2599)."""
+    close_old_connections()
+    try:
+        from package.ml.dcf_valuation import evaluate_dcf_with_breakdown
+
+        ev = PropertyEvaluation.objects.filter(id=evaluation_id).first()
+        if ev is None:
+            return _error_response("Property evaluation not found.", 404)
+
+        props_by_eval_id = _batch_fetch_properties([ev])
+        prop = props_by_eval_id.get(ev.id)
+        if prop is None:
+            return _error_response("Source property record not found.", 404)
+
+        interior_score = _to_float(getattr(ev, "interior_score", None))
+        layout_score = _to_float(getattr(ev, "layout_score", None))
+        _, breakdown = evaluate_dcf_with_breakdown(
+            prop,
+            ev.property_type,
+            interior_score=interior_score if interior_score is not None else 3.0,
+            layout_score=layout_score if layout_score is not None else 3.0,
+        )
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "evaluation_id": int(ev.id),
+                    "company": str(ev.company or ""),
+                    "property_type": str(ev.property_type or ""),
+                    "property_name": str(getattr(prop, "propertyName", "") or ""),
+                    "stored_dcf_theoretical_price_man": _to_int(ev.dcf_theoretical_price),
+                    "breakdown": breakdown.to_dict(),
+                }
+            ),
+            200,
+        )
+    except Exception:
+        logger.exception("Failed to compute DCF breakdown for evaluation_id=%s", evaluation_id)
+        return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+    finally:
+        close_old_connections()
+
 

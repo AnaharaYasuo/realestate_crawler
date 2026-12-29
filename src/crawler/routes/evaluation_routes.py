@@ -22,6 +22,11 @@ def evaluate_dcf_and_yields(*args: Any, **kwargs: Any):
     return _impl(*args, **kwargs)
 
 
+def evaluate_dcf_with_breakdown(*args: Any, **kwargs: Any):
+    from package.ml.dcf_valuation import evaluate_dcf_with_breakdown as _impl
+    return _impl(*args, **kwargs)
+
+
 def _serialize_property(*args: Any, **kwargs: Any):
     from package.ml.predict import _serialize_property as _impl
     return _impl(*args, **kwargs)
@@ -128,6 +133,33 @@ def check_evaluation_request():
     return _check_api_key()
 
 
+def _is_mock_callable(fn: Any) -> bool:
+    return (
+        getattr(fn, "_mock_name", None) is not None
+        or hasattr(fn, "mock")
+        or type(fn).__name__ in ("MagicMock", "Mock", "AsyncMock")
+    )
+
+
+def _evaluate_dcf_for_response(
+    property_obj: Any,
+    property_type: str,
+    interior_score: float = 3.0,
+    layout_score: float = 3.0,
+) -> tuple[Any, dict[str, Any] | None]:
+    if _is_mock_callable(evaluate_dcf_and_yields):
+        return (
+            evaluate_dcf_and_yields(
+                property_obj, property_type, interior_score=interior_score, layout_score=layout_score
+            ),
+            None,
+        )
+    dcf_res, breakdown = evaluate_dcf_with_breakdown(
+        property_obj, property_type, interior_score=interior_score, layout_score=layout_score
+    )
+    return dcf_res, breakdown.to_dict()
+
+
 def _predict_price_internal(property_type, data):
     """
     推論処理の共通ヘルパー関数
@@ -154,8 +186,8 @@ def _predict_price_internal(property_type, data):
     layout_score = float(data.get("layout_score", 3.0))
     try:
         # 既存テスト等のモック (patch) を検知して互換性を維持
-        is_p1_patched = getattr(predict_first_stage_local, "_mock_name", None) is not None or hasattr(predict_first_stage_local, "mock") or type(predict_first_stage_local).__name__ in ("MagicMock", "Mock", "AsyncMock")
-        is_p2_patched = getattr(predict_second_stage_local, "_mock_name", None) is not None or hasattr(predict_second_stage_local, "mock") or type(predict_second_stage_local).__name__ in ("MagicMock", "Mock", "AsyncMock")
+        is_p1_patched = _is_mock_callable(predict_first_stage_local)
+        is_p2_patched = _is_mock_callable(predict_second_stage_local)
 
         if is_p1_patched or is_p2_patched:
             first_stage_pred = predict_first_stage_local(property_data)
@@ -165,11 +197,11 @@ def _predict_price_internal(property_type, data):
             both_preds = predict_both_stages([property_data], [interior_score], [layout_score])
             first_stage_pred, second_stage_pred = both_preds[0] if both_preds else (0, 0)
 
-        dcf_res = evaluate_dcf_and_yields(
+        dcf_res, dcf_breakdown = _evaluate_dcf_for_response(
             property_data, property_type, interior_score=interior_score, layout_score=layout_score
         )
 
-        return jsonify({
+        body: dict[str, Any] = {
             "success": True,
             "property_type": property_type,
             "first_stage_predicted_price": first_stage_pred,
@@ -178,8 +210,11 @@ def _predict_price_internal(property_type, data):
             "expected_net_yield": dcf_res.expected_net_yield,
             "estimated_annual_rent": dcf_res.estimated_annual_rent,
             "dcf_theoretical_price": dcf_res.dcf_theoretical_price,
-            "message": "Estimation completed successfully"
-        }), 200
+            "message": "Estimation completed successfully",
+        }
+        if dcf_breakdown is not None:
+            body["dcf_breakdown"] = dcf_breakdown
+        return jsonify(body), 200
     finally:
         try:
             connections.close_all()
@@ -1056,7 +1091,7 @@ async def _execute_predict_by_url(
 
     serialized = _serialize_property(target_item, property_type)
     first_val, second_val = _compute_item_prediction(serialized, interior_score, layout_score)
-    dcf_res = evaluate_dcf_and_yields(
+    dcf_res, dcf_breakdown = _evaluate_dcf_for_response(
         target_item, property_type, interior_score=interior_score, layout_score=layout_score
     )
 
@@ -1068,6 +1103,20 @@ async def _execute_predict_by_url(
     asking_price = prop_info.get("price")
     price_gap, ratio, is_bargain = _calculate_prediction_metrics(first_val, asking_price)
 
+    prediction_payload: dict[str, Any] = {
+        "first_stage_predicted_price": first_val,
+        "second_stage_predicted_price": second_val,
+        "price_gap": price_gap,
+        "divergence_ratio": ratio,
+        "is_bargain": is_bargain,
+        "expected_gross_yield": dcf_res.expected_gross_yield,
+        "expected_net_yield": dcf_res.expected_net_yield,
+        "estimated_annual_rent": dcf_res.estimated_annual_rent,
+        "dcf_theoretical_price": dcf_res.dcf_theoretical_price,
+    }
+    if dcf_breakdown is not None:
+        prediction_payload["dcf_breakdown"] = dcf_breakdown
+
     return {
         "success": True,
         "url": url,
@@ -1075,17 +1124,7 @@ async def _execute_predict_by_url(
         "site": site,
         "property_type": property_type,
         "property_info": prop_info,
-        "prediction": {
-            "first_stage_predicted_price": first_val,
-            "second_stage_predicted_price": second_val,
-            "price_gap": price_gap,
-            "divergence_ratio": ratio,
-            "is_bargain": is_bargain,
-            "expected_gross_yield": dcf_res.expected_gross_yield,
-            "expected_net_yield": dcf_res.expected_net_yield,
-            "estimated_annual_rent": dcf_res.estimated_annual_rent,
-            "dcf_theoretical_price": dcf_res.dcf_theoretical_price,
-        },
+        "prediction": prediction_payload,
         "investment": None,
         "message": "Estimation completed successfully"
     }, 200

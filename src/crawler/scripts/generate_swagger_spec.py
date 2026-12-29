@@ -413,7 +413,7 @@ def _get_viewer_api_paths():
             "get": {
                 "tags": ["Viewer"],
                 "summary": "DCF・ML計算モデル前提パラメータ取得",
-                "description": "10年保有DCF理論価格モデルおよび4モデルアンサンブルML査定（P10下限予測）の計算前提・採用定数を返却します。",
+                "description": "10年保有DCF理論価格モデル（構造別解体単価含む）および4モデルアンサンブルML査定（P10下限予測）の計算前提・採用定数を返却します。",
                 "security": viewer_security,
                 "responses": {
                     "200": {
@@ -434,6 +434,119 @@ def _get_viewer_api_paths():
                             }
                         },
                     },
+                    **error_responses,
+                },
+            }
+        },
+        "/api/viewer/reference-masters/{master_key}": {
+            "get": {
+                "tags": [TAG_VIEWER],
+                "summary": "保有参照マスタ詳細レコード一覧取得（検索・ページング対応）",
+                "description": (
+                    "周辺賃料相場マスタ・期待利回り・地価公示/標準地・ハザード・用途地域・駅乗降客数・"
+                    "自治体人口/所得・将来人口・マクロ経済・マンション建物マスタ（全11種）の保有レコード詳細を"
+                    "キーワード検索およびページネーション付きで取得します (Issue #2603)。"
+                ),
+                "security": viewer_security,
+                "parameters": [
+                    {
+                        "name": "master_key",
+                        "in": IN_PATH,
+                        "required": True,
+                        "schema": {"type": TYPE_STRING},
+                        "description": "参照マスタキー（例: rent_market_potential, land_price_point_potential）",
+                    },
+                    {
+                        "name": "q",
+                        "in": "query",
+                        "required": False,
+                        "schema": {"type": TYPE_STRING},
+                        "description": "検索キーワード（部分一致・最大100文字）",
+                    },
+                    {
+                        "name": "limit",
+                        "in": "query",
+                        "required": False,
+                        "schema": {"type": TYPE_INTEGER, "default": 50, "minimum": 1, "maximum": 200},
+                        "description": "取得件数上限（1〜200）",
+                    },
+                    {
+                        "name": "offset",
+                        "in": "query",
+                        "required": False,
+                        "schema": {"type": TYPE_INTEGER, "default": 0, "minimum": 0},
+                        "description": "取得開始オフセット",
+                    },
+                ],
+                "responses": {
+                    "200": {
+                        "description": "参照マスタ詳細レコード取得成功",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {
+                                    "type": TYPE_OBJECT,
+                                    "properties": {
+                                        "master": {"type": TYPE_OBJECT},
+                                        "columns": {"type": "array", "items": {"type": TYPE_OBJECT}},
+                                        "search_hint": {"type": TYPE_STRING},
+                                        "total_count": {"type": TYPE_INTEGER},
+                                        "filtered_count": {"type": TYPE_INTEGER},
+                                        "limit": {"type": TYPE_INTEGER},
+                                        "offset": {"type": TYPE_INTEGER},
+                                        "q": {"type": TYPE_STRING},
+                                        "rows": {"type": "array", "items": {"type": TYPE_OBJECT}},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    **error_responses,
+                },
+            }
+        },
+        "/api/viewer/properties/{evaluation_id}/dcf-breakdown": {
+            "get": {
+                "tags": [TAG_VIEWER],
+                "summary": "単一物件の10年DCF理論価格 完全計算内訳を取得",
+                "description": (
+                    "対象評価レコードの元物件データから決定論的・AI不使用で10年保有DCF理論価格を再算出し、"
+                    "10年純収益PV・10年後出口PV（収益復帰価格 vs 土地建物残存フロア・解体費）・初期改修/開発費・"
+                    "採用前提パラメータ・1〜10年次キャッシュフロー推移を返却します (Issue #2599)。"
+                ),
+                "security": viewer_security,
+                "parameters": [
+                    {
+                        "name": "evaluation_id",
+                        "in": IN_PATH,
+                        "required": True,
+                        "schema": {"type": TYPE_INTEGER},
+                        "description": "PropertyEvaluation レコード ID",
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "DCF完全計算内訳取得成功",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {
+                                    "type": TYPE_OBJECT,
+                                    "properties": {
+                                        "success": {"type": TYPE_BOOLEAN},
+                                        "evaluation_id": {"type": TYPE_INTEGER},
+                                        "company": {"type": TYPE_STRING},
+                                        "property_type": {"type": TYPE_STRING},
+                                        "property_name": {"type": TYPE_STRING},
+                                        "stored_dcf_theoretical_price_man": {
+                                            "type": TYPE_INTEGER,
+                                            "nullable": True,
+                                        },
+                                        "breakdown": {"type": TYPE_OBJECT},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "404": {"$ref": REF_ERROR_RESPONSE},
                     **error_responses,
                 },
             }
@@ -1111,6 +1224,10 @@ def get_openapi_spec_dict():
                                                         "type": "integer",
                                                         "description": "10年保有DCF法により逆算したDCF理論価格（万円） ※AI不使用",
                                                         "example": 4520
+                                                    },
+                                                    "dcf_breakdown": {
+                                                        "type": "object",
+                                                        "description": "10年保有DCF理論価格の完全計算内訳（10年純収益PV・10年後出口PV・解体費・年次CF推移）"
                                                     }
                                                 }
                                             }
@@ -1563,6 +1680,10 @@ def get_openapi_spec_dict():
                                         "type": "integer",
                                         "description": "10年保有DCF法により逆算したDCF理論価格（万円） ※AI不使用",
                                         "example": 4520
+                                    },
+                                    "dcf_breakdown": {
+                                        "type": "object",
+                                        "description": "10年保有DCF理論価格の完全計算内訳（10年純収益PV・10年後出口PV・解体費・年次CF推移）"
                                     },
                                     "message": {
                                         "type": "string",
