@@ -96,5 +96,22 @@
   - `KenbiyaParserBase._get_persistent_waf_browser` および `_fetch_chrome_waf_cookies` は、まず実 Chrome（`channel="chrome"`, `headless=False`）の起動を試行する。
   - Cloud Run コンテナ等の `/opt/google/chrome/chrome` 不在またはヘッドレス環境で起動が失敗した場合は、自動的に Playwright バンドル Chromium（`channel` なし、`headless=True`、`--no-sandbox`、`--disable-dev-shm-usage`）へフォールバックして WAF Cookie ウォームアップを継続する。
 
+## 仕様追記 (2026-12-29 #2631)
+- **健美家 Playwright プロセス管理・段階的動的 OOM 制御・`curl_cffi.AsyncSession` リーク防止**:
+  - **OS 物理空き＋Windows コミット残量のデュアル監視 (`package.utils.resource_limiter.detect_memory_headroom_mb` / `compute_dynamic_playwright_slots`)**:
+    - Windows 環境では `GlobalMemoryStatusEx` から物理空きメモリ（`ullAvailPhys`）とコミット残量（`ullAvailPageFile`）の最小値を取得し、Linux/Cloud Run では cgroup 残量と `MemAvailable` の最小値を取得して、`STATUS_COMMITMENT_LIMIT`（`0xc00001ad`）および物理 OOM（`0xe0000008`）を事前防止する。
+    - 保護枠（`PLAYWRIGHT_MIN_RESERVE_MB`、既定 `1024 MB`）未満では新規起動スロットを `0`（一時停止）とし、余裕に応じて `PLAYWRIGHT_MB_PER_BROWSER`（既定 `512 MB`）単位で起動可能数を動的算出する。
+  - **段階的起動（Slow-Start）・起動スタッガリング・プロセス横断予約 (`package.utils.playwright_utils.DynamicPlaywrightSlotGate` / `CrossProcessPlaywrightCoordinator`)**:
+    - 初回起動は必ず `1` スロットから開始し（`PLAYWRIGHT_SLOW_START=true`）、クールダウン（既定 `45秒`）経過後の実測メモリに余裕がある場合のみ `+1` ずつ増枠する。メモリ圧迫検知時は即時縮小し、危険域（`PLAYWRIGHT_HARD_FLOOR_MB`、既定 `512 MB`）継続時は `PlaywrightMemoryExhaustedError` により安全中断する。
+    - 連続起動間は `PLAYWRIGHT_LAUNCH_STAGGER_SEC`（既定 `3.0秒`）のスタッガ待機を入れ、さらにプロセス横断のファイルロック付き共有状態（`playwright_memory_gate_state.json`）で起動直後の予約メモリを OS 空きメモリから先行差し引きして同時起動スパイクを防ぐ。
+  - **厳格なブラウザプロセス回収 (`managed_playwright_browser`)**:
+    - `KenbiyaParserBase._fetch_with_playwright` および `_fetch_chrome_waf_cookies` を `managed_playwright_browser()` 経由へ統一し、タイムアウト付きクローズ（`asyncio.shield`）と起動前後の子プロセス PID 差分追跡による残存ブラウザ／ドライバ強制回収（`atexit` 保護付き）を適用する。
+    - `_warmup_waf_cookies` / `_warmup_detail_waf_cookies` にイベントループ単位の `asyncio.Lock`（Double-Checked Locking）を導入して複数ワーカーによる多重ブラウザ起動（Thundering Herd）を防止する。
+  - **`curl_cffi.AsyncSession` のイベントループ単位共有再利用**:
+    - 1 URL 毎にパーサーインスタンスが新規生成される TTL 再クロール等での大量セッションリークを防ぐため、`KenbiyaParserBase._shared_cffi_sessions` で一覧用・詳細用セッションをイベントループ単位に共有再利用し、WAF Cookie バージョン更新・プロキシ切替・ジョブ終了時に確実に `close()` する。
+  - **`run_kenbiya_ttl_recrawl.py` の起動時メモリクランプ**:
+    - 起動時に `--playwright-concurrency` を `compute_dynamic_playwright_slots` の結果へ自動クランプし、8 GB RAM 等の低メモリ環境での過並列を防止する。
+
+
 
 
