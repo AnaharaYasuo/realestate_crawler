@@ -209,3 +209,41 @@ def test_build_viewer_index_sync_cmd_switches_between_delta_and_sunday_full():
     cmd_sunday, label_sunday = _build_viewer_index_sync_cmd("/app/scripts", now_jst=sunday)
     assert "--mode" in cmd_sunday and "full" in cmd_sunday
     assert "Full" in label_sunday
+
+
+def test_increment_stale_days_on_market_chunks_large_updates():
+    """Issue #2635: チャンク単位 UPDATE でも全対象レコードが漏れなく +1 され、2回目は冪等に 0 件となること。"""
+    now = datetime.datetime(2026, 12, 30, 3, 0, tzinfo=datetime.UTC)
+    yesterday = now - datetime.timedelta(days=1)
+
+    evals = []
+    for seq in range(50, 55):
+        prop = _make_prop(seq)
+        ev = _make_eval(prop)
+        sync_viewer_index_for_evaluation(ev, prop)
+        ViewerPropertyIndex.objects.filter(evaluation=ev).update(days_on_market=5, synced_at=yesterday)
+        evals.append(ev)
+
+    first = increment_stale_days_on_market(now_utc=now, batch_size=2)
+    assert first == 5
+    for ev in evals:
+        assert ViewerPropertyIndex.objects.get(evaluation=ev).days_on_market == 6
+
+    second = increment_stale_days_on_market(now_utc=now + datetime.timedelta(minutes=10), batch_size=2)
+    assert second == 0
+
+
+def test_reconcile_delisted_chunks_large_updates():
+    """Issue #2635: チャンク単位 UPDATE でも掲載終了レコードが全件 is_published=False になること。"""
+    evals = []
+    for seq in range(60, 65):
+        prop = _make_prop(seq)
+        ev = _make_eval(prop, is_published=True)
+        sync_viewer_index_for_evaluation(ev, prop)
+        PropertyEvaluation.objects.filter(pk=ev.pk).update(is_published=False)
+        evals.append(ev)
+
+    updated = reconcile_delisted_viewer_index(batch_size=2)
+    assert updated == 5
+    for ev in evals:
+        assert ViewerPropertyIndex.objects.get(evaluation=ev).is_published is False

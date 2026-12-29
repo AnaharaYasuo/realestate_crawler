@@ -120,21 +120,34 @@ def backfill_viewer_index(
     )
 
 
-def reconcile_delisted_viewer_index(*, now_utc=None) -> int:
-    """掲載終了または名寄せ重複統合された PropertyEvaluation を ViewerPropertyIndex へ一括反映する (Issue #2615)。"""
+def reconcile_delisted_viewer_index(*, now_utc=None, batch_size: int = 2000) -> int:
+    """掲載終了または名寄せ重複統合された PropertyEvaluation を ViewerPropertyIndex へチャンク単位で反映する (Issue #2615, #2635)。"""
     import datetime
 
     from django.db.models import Q
     from package.models.viewer import ViewerPropertyIndex
 
     ts = now_utc or datetime.datetime.now(datetime.UTC)
-    updated = (
+    chunk_limit = max(1, int(batch_size))
+    total_updated = 0
+    last_pk = 0
+    base_qs = (
         ViewerPropertyIndex.objects.filter(is_published=True)
         .filter(Q(evaluation__is_published=False) | Q(evaluation__duplicate_of__isnull=False))
-        .update(is_published=False, delisted_at=ts, synced_at=ts)
+        .order_by("pk")
     )
-    logger.info("Reconciled delisted/duplicated ViewerPropertyIndex rows: %d", updated)
-    return int(updated)
+    while True:
+        chunk_pks = list(base_qs.filter(pk__gt=last_pk).values_list("pk", flat=True)[:chunk_limit])
+        if not chunk_pks:
+            break
+        last_pk = chunk_pks[-1]
+        updated = ViewerPropertyIndex.objects.filter(pk__in=chunk_pks).update(
+            is_published=False, delisted_at=ts, synced_at=ts
+        )
+        total_updated += int(updated)
+        close_old_connections()
+    logger.info("Reconciled delisted/duplicated ViewerPropertyIndex rows: %d", total_updated)
+    return total_updated
 
 
 def sync_missing_or_revived_viewer_index(
@@ -202,8 +215,8 @@ def sync_delta_viewer_index(
     return _sync_queryset_in_chunks(qs, batch_size=batch_size, progress_state=progress_state)
 
 
-def increment_stale_days_on_market(*, now_utc=None) -> int:
-    """当日 JST 未同期の公開中 ViewerPropertyIndex に対し days_on_market を冪等に +1 加算する (Issue #2615)。"""
+def increment_stale_days_on_market(*, now_utc=None, batch_size: int = 2000) -> int:
+    """当日 JST 未同期の公開中 ViewerPropertyIndex に対し days_on_market をチャンク単位で冪等に +1 加算する (Issue #2615, #2635)。"""
     import datetime
 
     from django.db.models import F
@@ -215,13 +228,27 @@ def increment_stale_days_on_market(*, now_utc=None) -> int:
         hour=0, minute=0, second=0, microsecond=0
     ).astimezone(datetime.UTC)
 
-    updated = ViewerPropertyIndex.objects.filter(
+    chunk_limit = max(1, int(batch_size))
+    total_updated = 0
+    last_pk = 0
+    base_qs = ViewerPropertyIndex.objects.filter(
         is_published=True,
         days_on_market__isnull=False,
         synced_at__lt=start_of_today_utc,
-    ).update(days_on_market=F("days_on_market") + 1, synced_at=ts)
-    logger.info("Incremented days_on_market for %d stale rows", updated)
-    return int(updated)
+    ).order_by("pk")
+    while True:
+        chunk_pks = list(base_qs.filter(pk__gt=last_pk).values_list("pk", flat=True)[:chunk_limit])
+        if not chunk_pks:
+            break
+        last_pk = chunk_pks[-1]
+        updated = ViewerPropertyIndex.objects.filter(
+            pk__in=chunk_pks,
+            synced_at__lt=start_of_today_utc,
+        ).update(days_on_market=F("days_on_market") + 1, synced_at=ts)
+        total_updated += int(updated)
+        close_old_connections()
+    logger.info("Incremented days_on_market for %d stale rows", total_updated)
+    return total_updated
 
 
 def run_daily_delta_sync(
