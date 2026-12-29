@@ -2327,6 +2327,13 @@ async def crawl_ttl_expired_targets_async(
             if batch_buffer is not None:
                 await batch_buffer.flush_remaining()
     finally:
+        try:
+            from package.parser.kenbiyaParser import KenbiyaParserBase
+
+            await KenbiyaParserBase.close_shared_cffi_sessions()
+            await KenbiyaParserBase.close_persistent_waf_browsers()
+        except Exception as cleanup_exc:  # noqa: BLE001
+            logger.debug("[TTLRecrawl] Kenbiya session/browser cleanup warning: %s", cleanup_exc)
         await db_runner.aclose()
         await sync_to_async(close_old_connections, thread_sensitive=False)()
 

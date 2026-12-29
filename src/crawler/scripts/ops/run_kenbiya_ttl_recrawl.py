@@ -151,8 +151,37 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_memory_safe_playwright_concurrency(requested: int) -> int:
+    """Clamp requested Playwright concurrency to live OS memory headroom to avoid OOM/DWM crashes."""
+    from package.utils.resource_limiter import (
+        compute_dynamic_playwright_slots,
+        count_running_playwright_browsers,
+        detect_memory_headroom_mb,
+    )
+
+    req = max(1, int(requested))
+    headroom_mb = detect_memory_headroom_mb()
+    if headroom_mb is None:
+        return req
+    safe_slots = compute_dynamic_playwright_slots(
+        requested_max=req,
+        avail_mb=headroom_mb,
+        active_external_browsers=count_running_playwright_browsers(),
+    )
+    effective = max(1, safe_slots)
+    if effective < req:
+        logger.warning(
+            "[KenbiyaTTLRecrawl] Clamped --playwright-concurrency %d -> %d based on live memory headroom (%dMB).",
+            req,
+            effective,
+            headroom_mb,
+        )
+    return effective
+
+
 def build_recrawl_namespace(args: argparse.Namespace) -> argparse.Namespace:
     """Convert Kenbiya-specific CLI args into a run_ttl_expired_recrawl Namespace."""
+    safe_pw_concurrency = _resolve_memory_safe_playwright_concurrency(args.playwright_concurrency)
     return argparse.Namespace(
         ttl_days=args.ttl_days,
         company=KENBIYA_COMPANY,
@@ -166,7 +195,7 @@ def build_recrawl_namespace(args: argparse.Namespace) -> argparse.Namespace:
         concurrency=DEFAULT_KENBIYA_CONCURRENCY,
         domain_concurrency=DEFAULT_KENBIYA_CONCURRENCY,
         weak_domain_concurrency=DEFAULT_KENBIYA_CONCURRENCY,
-        playwright_concurrency=args.playwright_concurrency,
+        playwright_concurrency=safe_pw_concurrency,
         db_concurrency=args.db_concurrency,
         db_batch_size=args.db_batch_size,
         timeout_sec=args.timeout_sec,
