@@ -389,6 +389,31 @@ class KenbiyaParserBase(ParserBase):
         return False
 
     @classmethod
+    def _has_preferred_interface_switched(
+        cls, trigger_url: str, iface: str, explicit_interface: str | None
+    ) -> bool:
+        if explicit_interface is not None:
+            return False
+        current_iface = resolve_kenbiya_route_for_url(trigger_url).interface
+        if current_iface and current_iface != iface:
+            logging.info(
+                f"[Kenbiya503Recovery] Preferred interface switched ({iface} -> {current_iface}) "
+                f"for {trigger_url}; aborting {iface} rotation loop and resuming."
+            )
+            return True
+        return False
+
+    @classmethod
+    def _extend_rotation_lock(cls, lock_path: str, state_path: str, wait_sec: float) -> None:
+        with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
+            now_wall = time.time()
+            state = cls._read_shared_state(state_path)
+            state["rotating_until"] = now_wall + wait_sec + 15.0
+            state["last_request_time"] = state["rotating_until"]
+            state["request_timestamps"] = []
+            cls._write_shared_state(state_path, state)
+
+    @classmethod
     async def _rotate_pppoe_ip(
         cls,
         trigger_url: str,
@@ -421,21 +446,9 @@ class KenbiyaParserBase(ParserBase):
             old_ip = _get_wan_pppoe_ip(interface=iface)
             for attempt in range(1, max_attempts + 1):
                 if attempt > 1:
-                    if interface is None:
-                        current_iface = resolve_kenbiya_route_for_url(trigger_url).interface
-                        if current_iface and current_iface != iface:
-                            logging.info(
-                                f"[Kenbiya503Recovery] Preferred interface switched ({iface} -> {current_iface}) "
-                                f"for {trigger_url}; aborting {iface} rotation loop and resuming."
-                            )
-                            break
-                    with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
-                        now_wall = time.time()
-                        state = cls._read_shared_state(state_path)
-                        state["rotating_until"] = now_wall + wait_sec + 15.0
-                        state["last_request_time"] = state["rotating_until"]
-                        state["request_timestamps"] = []
-                        cls._write_shared_state(state_path, state)
+                    if cls._has_preferred_interface_switched(trigger_url, iface, interface):
+                        break
+                    cls._extend_rotation_lock(lock_path, state_path, wait_sec)
 
                 logging.warning(
                     f"[Kenbiya503Recovery] HTTP 503 detected ({trigger_url}); "
