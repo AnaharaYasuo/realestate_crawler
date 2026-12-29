@@ -317,6 +317,14 @@ class AthomeParser(ParserBase):
     @classmethod
     def _athome_get_available_memory_mb(cls) -> float | None:
         try:
+            from package.utils.resource_limiter import detect_memory_headroom_mb  # noqa: PLC0415
+
+            headroom = detect_memory_headroom_mb()
+            if headroom is not None:
+                return float(headroom)
+        except Exception:
+            pass
+        try:
             import psutil  # noqa: PLC0415
 
             return float(psutil.virtual_memory().available) / (1024.0 * 1024.0)

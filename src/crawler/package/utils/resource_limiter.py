@@ -74,8 +74,8 @@ def _read_sysconf_mb() -> int | None:
     return None
 
 
-def _read_windows_mem_mb() -> int | None:
-    """Read available physical memory in MB on Windows via GlobalMemoryStatusEx."""
+def _read_windows_memory_details_mb() -> tuple[int, int] | None:
+    """Read (available physical MB, available commit/pagefile MB) on Windows via GlobalMemoryStatusEx."""
     if os.name != "nt":
         return None
     try:
@@ -97,10 +97,20 @@ def _read_windows_mem_mb() -> int | None:
         status = _MemoryStatusEx()
         status.dwLength = ctypes.sizeof(_MemoryStatusEx)
         if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-            return int(status.ullAvailPhys / (1024 * 1024))
+            avail_phys_mb = int(status.ullAvailPhys / (1024 * 1024))
+            avail_commit_mb = int(status.ullAvailPageFile / (1024 * 1024))
+            return avail_phys_mb, avail_commit_mb
     except Exception as e:  # noqa: BLE001
         logger.debug(f"Failed reading Windows memory status: {e}")
     return None
+
+
+def _read_windows_mem_mb() -> int | None:
+    """Read available physical memory in MB on Windows via GlobalMemoryStatusEx."""
+    details = _read_windows_memory_details_mb()
+    if details is None:
+        return None
+    return details[0]
 
 
 def detect_available_memory_mb() -> int | None:
@@ -128,6 +138,162 @@ def detect_available_memory_mb() -> int | None:
             candidates.append(sysconf_mb)
 
     return min(candidates) if candidates else None
+
+
+def detect_memory_headroom_mb() -> int | None:
+    """Detect effective memory headroom in MB to prevent both physical OOM and Windows commit-limit crashes.
+
+    On Windows, returns ``min(avail_phys_mb, avail_commit_mb)`` so impending commit exhaustion
+    (``STATUS_COMMITMENT_LIMIT`` / ``0xc00001ad``) throttles Playwright launches before DWM or
+    desktop renderers crash. On Linux/containers, returns the minimum of cgroup remaining
+    memory and ``MemAvailable``.
+    """
+    candidates: list[int] = []
+    cgroup_mb = _read_cgroup_limit_mb()
+    if cgroup_mb is not None:
+        candidates.append(cgroup_mb)
+
+    proc_mb = _read_proc_meminfo_mb()
+    if proc_mb is not None:
+        candidates.append(proc_mb)
+
+    if not candidates:
+        win_details = _read_windows_memory_details_mb()
+        if win_details is not None:
+            candidates.append(min(win_details[0], win_details[1]))
+        else:
+            win_mb = _read_windows_mem_mb()
+            if win_mb is not None:
+                candidates.append(win_mb)
+
+    if not candidates:
+        sysconf_mb = _read_sysconf_mb()
+        if sysconf_mb is not None:
+            candidates.append(sysconf_mb)
+
+    return min(candidates) if candidates else None
+
+
+DEFAULT_PLAYWRIGHT_MIN_RESERVE_MB = 1024.0
+DEFAULT_PLAYWRIGHT_MB_PER_BROWSER = 512.0
+DEFAULT_PLAYWRIGHT_HARD_FLOOR_MB = 512.0
+_PLAYWRIGHT_BROWSER_PROC_TOKENS = (
+    "chrome-headless-shell",
+    "headless_shell",
+    "ms-playwright",
+)
+
+
+def _is_playwright_browser_proc_info(name: str, cmdline_joined: str) -> bool:
+    name_l = name.lower()
+    cmd_l = cmdline_joined.lower()
+    if "chrome-headless-shell" in name_l or "headless_shell" in name_l:
+        return True
+    return bool(
+        ("chrome" in name_l or "chromium" in name_l)
+        and any(
+            tok in cmd_l
+            for tok in ("ms-playwright", "--remote-debugging-pipe", "playwright_chromiumdev_profile")
+        )
+    )
+
+
+def count_running_playwright_browsers() -> int:
+    """Count top-level Playwright browser processes currently running on this host.
+
+    Counts only browser root processes (excluding GPU/renderer/utility child processes
+    whose parent is also a Playwright browser process). Returns 0 if psutil is unavailable.
+    """
+    try:
+        import psutil
+    except ImportError:
+        return 0
+
+    matched_pids: set[int] = set()
+    parent_by_pid: dict[int, int] = {}
+    try:
+        for proc in psutil.process_iter(["pid", "ppid", "name", "cmdline"]):
+            try:
+                info = proc.info
+                pid = int(info.get("pid") or 0)
+                if pid <= 0:
+                    continue
+                name = str(info.get("name") or "")
+                cmdline = info.get("cmdline") or []
+                cmd_joined = " ".join(str(x) for x in cmdline) if isinstance(cmdline, (list, tuple)) else str(cmdline)
+                if _is_playwright_browser_proc_info(name, cmd_joined):
+                    matched_pids.add(pid)
+                    parent_by_pid[pid] = int(info.get("ppid") or 0)
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                continue
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("count_running_playwright_browsers failed: %s", exc)
+        return 0
+
+    return sum(1 for pid in matched_pids if parent_by_pid.get(pid, 0) not in matched_pids)
+
+
+def _env_positive_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        val = float(raw.strip())
+        return val if val > 0 else default
+    except ValueError:
+        return default
+
+
+def compute_dynamic_playwright_slots(
+    requested_max: int,
+    *,
+    avail_mb: float | None = None,
+    reserve_mb: float | None = None,
+    mb_per_browser: float | None = None,
+    global_max_slots: int | None = None,
+    active_external_browsers: int | None = None,
+) -> int:
+    """Compute how many Playwright browser instances may safely run concurrently right now.
+
+    Formula:
+      - If effective memory headroom < ``reserve_mb`` (default 1024MB): return ``0`` (pause).
+      - Otherwise: ``mem_slots = max(1, int((headroom - reserve_mb) // mb_per_browser))``
+        bounded by ``requested_max`` and optional ``PLAYWRIGHT_MAX_GLOBAL_SLOTS`` minus any
+        already-running external Playwright browsers.
+    """
+    requested = max(1, int(requested_max))
+    effective_reserve = (
+        float(reserve_mb)
+        if reserve_mb is not None
+        else _env_positive_float("PLAYWRIGHT_MIN_RESERVE_MB", DEFAULT_PLAYWRIGHT_MIN_RESERVE_MB)
+    )
+    effective_per_browser = (
+        float(mb_per_browser)
+        if mb_per_browser is not None
+        else _env_positive_float("PLAYWRIGHT_MB_PER_BROWSER", DEFAULT_PLAYWRIGHT_MB_PER_BROWSER)
+    )
+    effective_global_max = global_max_slots
+    if effective_global_max is None:
+        raw_global = os.getenv("PLAYWRIGHT_MAX_GLOBAL_SLOTS")
+        if raw_global and raw_global.strip().isdigit() and int(raw_global.strip()) > 0:
+            effective_global_max = int(raw_global.strip())
+
+    headroom = detect_memory_headroom_mb() if avail_mb is None else avail_mb
+    if headroom is None:
+        allowed = requested
+    elif headroom < effective_reserve:
+        return 0
+    else:
+        headroom_above_reserve = max(0.0, float(headroom) - effective_reserve)
+        mem_slots = max(1, int(headroom_above_reserve // max(64.0, effective_per_browser)))
+        allowed = min(requested, mem_slots)
+
+    if effective_global_max is not None and effective_global_max > 0:
+        external = max(0, int(active_external_browsers or 0))
+        remaining_global = max(0, int(effective_global_max) - external)
+        allowed = min(allowed, remaining_global)
+
+    return max(0, allowed)
 
 
 LOW_MEMORY_WORKER_CAP_THRESHOLD_MB = 8192

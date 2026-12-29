@@ -750,32 +750,85 @@ class KenbiyaParserBase(ParserBase):
             timeout=DEFAULT_PLAYWRIGHT_GOTO_TIMEOUT_MS,
         )
 
+    @staticmethod
+    async def _safe_close_async(obj: Any, label: str, timeout_sec: float = 5.0) -> None:
+        """Close a Playwright/session object with bounded timeout, tolerating sync mocks."""
+        import contextlib
+        import inspect
+
+        if obj is None:
+            return
+        close_fn = getattr(obj, "close", None)
+        if not callable(close_fn):
+            return
+        try:
+            res = close_fn()
+            if inspect.isawaitable(res):
+                await asyncio.wait_for(asyncio.shield(res), timeout=timeout_sec)
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):
+                res2 = close_fn()
+                if inspect.isawaitable(res2):
+                    await asyncio.wait_for(res2, timeout=timeout_sec)
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logging.debug(f"[KenbiyaCleanup] {label} close warning: {exc}")
+
+    @classmethod
+    def _get_playwright_max_slots(cls) -> int:
+        raw = (
+            os.getenv("KENBIYA_PLAYWRIGHT_MAX_CONCURRENCY")
+            or os.getenv("PLAYWRIGHT_MAX_CONCURRENT_BROWSERS")
+            or ""
+        ).strip()
+        if raw.isdigit() and int(raw) > 0:
+            return int(raw)
+        return 1
+
     async def _fetch_with_playwright(self, url: str) -> bytes:
-        from playwright.async_api import async_playwright
+        from package.utils.playwright_utils import (
+            LOW_MEMORY_CHROMIUM_ARGS,
+            PlaywrightMemoryExhaustedError,
+            managed_playwright_browser,
+            merge_chromium_args,
+        )
 
         logging.info(f"Kenbiya Playwright fallback fetching: {url}")
         pw_proxy = self._build_playwright_proxy_config()
         launch_kwargs: dict[str, Any] = {
             "headless": True,
-            "args": [
-                _DISABLE_AUTOMATION_ARG,
-                "--no-sandbox",
-                "--disable-setuid-sandbox",
-                "--disable-dev-shm-usage",
-            ],
+            "args": merge_chromium_args([_DISABLE_AUTOMATION_ARG], LOW_MEMORY_CHROMIUM_ARGS),
         }
         if pw_proxy:
             launch_kwargs["proxy"] = pw_proxy
             logging.info("Kenbiya Playwright launched with residential proxy")
 
-        from package.utils.playwright_utils import build_chromium_launch_kwargs
+        # ギガ浪費防止・メモリ削減: 画像、フォント、メディア、スタイルシート等の不要アセットを全URL対象で遮断 (Issue #1484, #1486)
+        STATIC_ASSET_PATTERN = re.compile(
+            r"\.(png|jpg|jpeg|gif|webp|svg|ico|css|woff2?|ttf|eot)(\?.*)?$",
+            re.IGNORECASE,
+        )
+        ALL_URL_PATTERN = re.compile(r".*")
 
-        async with async_playwright() as p:
-            browser = await p.chromium.launch(**build_chromium_launch_kwargs(p.chromium, **launch_kwargs))
-            try:
+        async def _block_unnecessary_resources(route: Any) -> None:
+            req = route.request
+            res_type = getattr(req, "resource_type", "")
+            req_url = getattr(req, "url", "")
+            if res_type in {"image", "media", "font", "stylesheet", "other"} or (
+                isinstance(req_url, str) and STATIC_ASSET_PATTERN.search(req_url)
+            ):
+                await route.abort()
+            else:
+                await route.continue_()
+
+        try:
+            async with managed_playwright_browser(
+                launch_kwargs=launch_kwargs,
+                max_slots=self._get_playwright_max_slots(),
+            ) as browser:
                 context = await browser.new_context(
                     user_agent=self._get_next_user_agent(),
-                    viewport={"width": 1920, "height": 1080},
+                    viewport={"width": 1280, "height": 720},
                     locale="ja-JP",
                     timezone_id="Asia/Tokyo",
                 )
@@ -784,24 +837,8 @@ class KenbiyaParserBase(ParserBase):
                         "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
                     )
                     page = await context.new_page()
-
-                    # ギガ浪費防止・高速化: 画像、フォント、メディア、スタイルシート等の不要アセットをルート遮断 (Issue #1484, #1486)
-                    STATIC_ASSET_PATTERN = re.compile(
-                        r"\.(png|jpg|jpeg|gif|webp|svg|ico|css|woff2?|ttf|eot)(\?.*)?$",
-                        re.IGNORECASE,
-                    )
-
-                    async def _block_unnecessary_resources(route):
-                        req = route.request
-                        res_type = getattr(req, "resource_type", "")
-                        req_url = getattr(req, "url", "")
-                        if res_type in {"image", "media", "font", "stylesheet", "other"} or isinstance(req_url, str) and STATIC_ASSET_PATTERN.search(req_url):
-                            await route.abort()
-                        else:
-                            await route.continue_()
-
                     await page.route(
-                        STATIC_ASSET_PATTERN,
+                        ALL_URL_PATTERN,
                         _block_unnecessary_resources,
                     )
                     try:
@@ -815,11 +852,13 @@ class KenbiyaParserBase(ParserBase):
                         content_str = await page.content()
                         return content_str.encode("utf-8")
                     finally:
-                        await page.close()
+                        await self._safe_close_async(page, "kenbiya_pw_page")
                 finally:
-                    await context.close()
-            finally:
-                await browser.close()
+                    await self._safe_close_async(context, "kenbiya_pw_context")
+        except PlaywrightMemoryExhaustedError as mem_err:
+            raise ServerBusyException(
+                f"Kenbiya Playwright skipped due to low memory headroom: {mem_err}"
+            ) from mem_err
 
     async def _try_playwright_on_403(
         self, session: aiohttp.ClientSession, status: int, url: str
@@ -896,6 +935,49 @@ class KenbiyaParserBase(ParserBase):
     _waf_pw: Any = None
     _waf_pw_by_loop: dict[int, tuple[Any, Any]] = {}
     _waf_browsers: dict[Any, Any] = {}
+    _waf_warmup_locks: dict[tuple[int, str], asyncio.Lock] = {}
+
+    @classmethod
+    def _get_waf_warmup_lock(cls, kind: str) -> asyncio.Lock:
+        """Return a per-(event_loop, kind) asyncio.Lock to prevent thundering-herd Chrome launches."""
+        loop = asyncio.get_running_loop()
+        loop_id = id(loop)
+        # Prune locks belonging to closed event loops
+        stale_keys = [k for k in cls._waf_warmup_locks if k[0] != loop_id and len(cls._waf_warmup_locks) > 16]
+        for k in stale_keys:
+            cls._waf_warmup_locks.pop(k, None)
+        key = (loop_id, kind)
+        lock = cls._waf_warmup_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            cls._waf_warmup_locks[key] = lock
+        return lock
+
+    @classmethod
+    async def close_persistent_waf_browsers(cls) -> None:
+        """Close any persistent WAF browsers/Playwright drivers tracked on the current event loop."""
+        import contextlib
+
+        try:
+            current_loop = asyncio.get_running_loop()
+            loop_id = id(current_loop)
+        except RuntimeError:
+            return
+
+        for key in list(cls._waf_browsers.keys()):
+            if isinstance(key, tuple) and key and key[0] == loop_id:
+                browser = cls._waf_browsers.pop(key, None)
+                await cls._safe_close_async(browser, "persistent_waf_browser")
+
+        pw_entry = cls._waf_pw_by_loop.pop(loop_id, None)
+        if pw_entry is not None:
+            pw = pw_entry[1]
+            stop_fn = getattr(pw, "stop", None)
+            if callable(stop_fn):
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(asyncio.shield(stop_fn()), timeout=5.0)
+            if cls._waf_pw is pw:
+                cls._waf_pw = None
 
     @classmethod
     async def _get_persistent_waf_browser(cls, proxy_url: str | None = None) -> Any:
@@ -933,46 +1015,66 @@ class KenbiyaParserBase(ParserBase):
     @classmethod
     async def _launch_waf_browser(cls, pw: Any, proxy_url: str | None = None) -> Any:
         """WAF Cookie 取得用ブラウザを起動する。実 Chrome 不在時（Cloud Run 等）は Playwright バンドル Chromium (headless=True) へ自動フォールバックする。"""
-        launch_kwargs: dict[str, Any] = {
-            "channel": "chrome",
-            "headless": False,
-            "args": [_DISABLE_AUTOMATION_ARG],
-        }
-        if proxy_url:
-            launch_kwargs["proxy"] = {"server": proxy_url}
-        try:
-            return await pw.chromium.launch(**launch_kwargs)
-        except Exception as e:
-            logging.info(
-                "Kenbiya WAF browser falling back to headless bundled Chromium (system chrome unavailable): %s",
-                e,
-            )
-            fallback_kwargs: dict[str, Any] = {
-                "headless": True,
-                "args": [
-                    _DISABLE_AUTOMATION_ARG,
-                    "--no-sandbox",
-                    "--disable-dev-shm-usage",
-                ],
+        from package.utils.playwright_utils import (
+            LOW_MEMORY_CHROME_CHANNEL_ARGS,
+            LOW_MEMORY_CHROMIUM_ARGS,
+            build_chromium_launch_kwargs,
+            merge_chromium_args,
+        )
+
+        use_headless_first = env_bool("KENBIYA_WAF_HEADLESS", False)
+        if not use_headless_first:
+            launch_kwargs: dict[str, Any] = {
+                "channel": "chrome",
+                "headless": False,
+                "args": merge_chromium_args([_DISABLE_AUTOMATION_ARG], LOW_MEMORY_CHROME_CHANNEL_ARGS),
             }
             if proxy_url:
-                fallback_kwargs["proxy"] = {"server": proxy_url}
-            return await pw.chromium.launch(**fallback_kwargs)
+                launch_kwargs["proxy"] = {"server": proxy_url}
+            try:
+                return await pw.chromium.launch(**launch_kwargs)
+            except Exception as e:
+                logging.info(
+                    "Kenbiya WAF browser falling back to headless bundled Chromium (system chrome unavailable): %s",
+                    e,
+                )
+
+        fallback_kwargs: dict[str, Any] = {
+            "headless": True,
+            "args": merge_chromium_args([_DISABLE_AUTOMATION_ARG], LOW_MEMORY_CHROMIUM_ARGS),
+        }
+        if proxy_url:
+            fallback_kwargs["proxy"] = {"server": proxy_url}
+        return await pw.chromium.launch(**build_chromium_launch_kwargs(pw.chromium, **fallback_kwargs))
 
     @classmethod
     async def _fetch_chrome_waf_cookies(
         cls, proxy_url: str | None = None
     ) -> tuple[dict[str, str], str | None]:
-        """一時起動した Chrome（不在時は headless Chromium）で WAF Cookie と User-Agent を取得し、完了・例外時ともに確実にブラウザとドライバを終了する。"""
-        import contextlib
-        from playwright.async_api import async_playwright
+        """一時起動した Chrome（不在時は headless Chromium）で WAF Cookie と User-Agent を取得し、
+        動的メモリ制御ゲート＋PID追跡＋タイムアウト付きクローズで確実にブラウザとドライバを終了する。"""
+        import inspect
+        from package.utils.playwright_utils import managed_playwright_browser
 
-        async with async_playwright() as pw:
-            browser = await cls._launch_waf_browser(pw, proxy_url=proxy_url)
+        async def _abort_heavy_waf_assets(route: Any) -> None:
+            res_type = getattr(getattr(route, "request", None), "resource_type", "")
+            if res_type in {"image", "media", "font"}:
+                await route.abort()
+            else:
+                await route.continue_()
+
+        async with managed_playwright_browser(
+            launch_fn=lambda pw: cls._launch_waf_browser(pw, proxy_url=proxy_url),
+            max_slots=cls._get_playwright_max_slots(),
+        ) as browser:
             context = None
+            page = None
             try:
                 context = await browser.new_context()
                 page = await context.new_page()
+                route_fn = getattr(page, "route", None)
+                if inspect.iscoroutinefunction(route_fn):
+                    await route_fn("**/*", _abort_heavy_waf_assets)
                 await page.add_init_script(
                     "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
                 )
@@ -985,65 +1087,84 @@ class KenbiyaParserBase(ParserBase):
                 cookies = {c["name"]: c["value"] for c in await context.cookies()}
                 return cookies, ua
             finally:
-                if context is not None:
-                    with contextlib.suppress(Exception):
-                        await context.close()
-                with contextlib.suppress(Exception):
-                    await browser.close()
+                await cls._safe_close_async(page, "waf_page")
+                await cls._safe_close_async(context, "waf_context")
 
     @classmethod
     async def _warmup_detail_waf_cookies(
         cls, proxy_url: str | None = None, force: bool = False
     ) -> None:
-        """実 Chrome (headless=False) を詳細ルート用プロキシ経由で起動し、詳細専用 WAF Cookie と User-Agent を取得する。"""
+        """詳細ルート用プロキシ経由で詳細専用 WAF Cookie と User-Agent を排他ロック付きで取得する。"""
         if env_bool("KENBIYA_WAF_WARMUP_DISABLED", False):
             return
-        proxy_changed = bool(cls._detail_waf_proxy_url and proxy_url and cls._detail_waf_proxy_url != proxy_url)
-        is_expired = (
-            cls._detail_waf_cookies_fetched_at > 0.0
-            and (time.monotonic() - cls._detail_waf_cookies_fetched_at) >= cls.WAF_COOKIE_TTL_SEC
-        )
-        if cls._detail_waf_cookies and not force and not is_expired and not proxy_changed:
+
+        def _needs_refresh() -> tuple[bool, bool, bool]:
+            p_changed = bool(cls._detail_waf_proxy_url and proxy_url and cls._detail_waf_proxy_url != proxy_url)
+            expired = (
+                cls._detail_waf_cookies_fetched_at > 0.0
+                and (time.monotonic() - cls._detail_waf_cookies_fetched_at) >= cls.WAF_COOKIE_TTL_SEC
+            )
+            needed = force or not cls._detail_waf_cookies or expired or p_changed
+            return needed, expired, p_changed
+
+        needed, _, _ = _needs_refresh()
+        if not needed:
             return
-        if is_expired or proxy_changed:
-            cls._detail_waf_cookies = {}
-            cls._detail_waf_cookies_fetched_at = 0.0
-            cls._detail_waf_proxy_url = None
-        try:
-            cookies, ua = await cls._fetch_chrome_waf_cookies(proxy_url=proxy_url)
-            if cookies:
-                cls._detail_waf_cookies = cookies
-                cls._detail_waf_cookies_fetched_at = time.monotonic()
-                cls._detail_waf_proxy_url = proxy_url
-                cls._waf_cookie_version += 1
-            if ua:
-                cls._detail_waf_user_agent = ua
-        except Exception as e:
-            logging.warning(f"Kenbiya detail WAF cookie warmup skipped: {e}")
+
+        async with cls._get_waf_warmup_lock("detail"):
+            needed, is_expired, proxy_changed = _needs_refresh()
+            if not needed:
+                return
+            if is_expired or proxy_changed:
+                cls._detail_waf_cookies = {}
+                cls._detail_waf_cookies_fetched_at = 0.0
+                cls._detail_waf_proxy_url = None
+            try:
+                cookies, ua = await cls._fetch_chrome_waf_cookies(proxy_url=proxy_url)
+                if cookies:
+                    cls._detail_waf_cookies = cookies
+                    cls._detail_waf_cookies_fetched_at = time.monotonic()
+                    cls._detail_waf_proxy_url = proxy_url
+                    cls._waf_cookie_version += 1
+                if ua:
+                    cls._detail_waf_user_agent = ua
+            except Exception as e:
+                logging.warning(f"Kenbiya detail WAF cookie warmup skipped: {e}")
 
     @classmethod
     async def _warmup_waf_cookies(cls, force: bool = False) -> None:
-        """実 Chrome で WAF 通過済み Cookie と User-Agent を取得・キャッシュする。"""
+        """WAF 通過済み Cookie と User-Agent を排他ロック付きで取得・キャッシュする。"""
         if env_bool("KENBIYA_WAF_WARMUP_DISABLED", False):
             return
-        is_expired = (
-            cls._waf_cookies_fetched_at > 0.0
-            and (time.monotonic() - cls._waf_cookies_fetched_at) >= cls.WAF_COOKIE_TTL_SEC
-        )
-        if cls._waf_cookies and not force and not is_expired:
+
+        def _needs_refresh() -> tuple[bool, bool]:
+            expired = (
+                cls._waf_cookies_fetched_at > 0.0
+                and (time.monotonic() - cls._waf_cookies_fetched_at) >= cls.WAF_COOKIE_TTL_SEC
+            )
+            needed = force or not cls._waf_cookies or expired
+            return needed, expired
+
+        needed, _ = _needs_refresh()
+        if not needed:
             return
-        if is_expired:
-            cls._invalidate_waf_cookies()
-        try:
-            cookies, ua = await cls._fetch_chrome_waf_cookies()
-            if cookies:
-                cls._waf_cookies = cookies
-                cls._waf_cookies_fetched_at = time.monotonic()
-                cls._waf_cookie_version += 1
-            if ua:
-                cls._waf_user_agent = ua
-        except Exception as e:
-            logging.warning(f"Kenbiya WAF cookie warmup skipped: {e}")
+
+        async with cls._get_waf_warmup_lock("list"):
+            needed, is_expired = _needs_refresh()
+            if not needed:
+                return
+            if is_expired:
+                cls._invalidate_waf_cookies()
+            try:
+                cookies, ua = await cls._fetch_chrome_waf_cookies()
+                if cookies:
+                    cls._waf_cookies = cookies
+                    cls._waf_cookies_fetched_at = time.monotonic()
+                    cls._waf_cookie_version += 1
+                if ua:
+                    cls._waf_user_agent = ua
+            except Exception as e:
+                logging.warning(f"Kenbiya WAF cookie warmup skipped: {e}")
 
     @staticmethod
     def _is_stale_tokyo_fallback(url: str, raw_bytes: bytes) -> bool:
@@ -1112,28 +1233,64 @@ class KenbiyaParserBase(ParserBase):
                 return parent
         return random.choice(cls._REFERERS)
 
+    _shared_cffi_sessions: dict[tuple[int, str], dict[str, Any]] = {}
+
+    @classmethod
+    def _prune_closed_loop_cffi_sessions(cls) -> None:
+        for key in list(cls._shared_cffi_sessions.keys()):
+            entry = cls._shared_cffi_sessions.get(key)
+            loop = entry.get("loop") if entry else None
+            if loop is not None and loop.is_closed():
+                cls._shared_cffi_sessions.pop(key, None)
+
+    @classmethod
+    async def close_shared_cffi_sessions(cls) -> None:
+        """Close all shared curl_cffi AsyncSession instances bound to the current event loop."""
+        try:
+            current_loop = asyncio.get_running_loop()
+            loop_id = id(current_loop)
+        except RuntimeError:
+            return
+        cls._prune_closed_loop_cffi_sessions()
+        for key in list(cls._shared_cffi_sessions.keys()):
+            if key[0] == loop_id:
+                entry = cls._shared_cffi_sessions.pop(key, None)
+                if entry and entry.get("session") is not None:
+                    await cls._safe_close_async(entry["session"], f"shared_cffi_{key[1]}")
+
     async def _get_or_create_cffi_session(self, impersonate: str) -> Any:
-        """curl_cffi.requests.AsyncSession をインスタンス単位で再利用し、Set-Cookie と TLS セッションを維持する。"""
+        """curl_cffi.requests.AsyncSession をイベントループ単位で共有再利用し、
+        パーサー使い捨て生成による大量の libcurl セッションメモリリークを防ぐ。"""
         from curl_cffi.requests import AsyncSession
 
         current_loop = asyncio.get_running_loop()
-        existing = getattr(self, "_cffi_session", None)
-        existing_loop = getattr(self, "_cffi_session_loop", None)
-        existing_ver = getattr(self, "_cffi_session_version", -1)
+        self._prune_closed_loop_cffi_sessions()
+        key = (id(current_loop), "list")
+        entry = KenbiyaParserBase._shared_cffi_sessions.get(key)
         if (
-            existing is not None
-            and existing_loop is current_loop
-            and existing_ver == self._waf_cookie_version
+            entry is not None
+            and entry.get("loop") is current_loop
+            and entry.get("version") == self._waf_cookie_version
+            and entry.get("impersonate") == impersonate
+            and entry.get("session_cls") is AsyncSession
         ):
-            return existing
-        if existing is not None:
-            try:
-                await existing.close()
-            except Exception as close_exc:
-                logging.debug(f"Failed to close previous curl_cffi session: {close_exc}")
+            session = entry["session"]
+            self._cffi_session = session
+            self._cffi_session_loop = current_loop
+            self._cffi_session_version = self._waf_cookie_version
+            return session
+        if entry is not None and entry.get("session") is not None:
+            await self._safe_close_async(entry["session"], "previous_cffi_session")
         session = AsyncSession(impersonate=impersonate)
         if self._waf_cookies:
             session.cookies.update(dict(self._waf_cookies))
+        KenbiyaParserBase._shared_cffi_sessions[key] = {
+            "session": session,
+            "loop": current_loop,
+            "version": self._waf_cookie_version,
+            "impersonate": impersonate,
+            "session_cls": AsyncSession,
+        }
         self._cffi_session = session
         self._cffi_session_loop = current_loop
         self._cffi_session_version = self._waf_cookie_version
@@ -1156,33 +1313,44 @@ class KenbiyaParserBase(ParserBase):
     async def _get_or_create_detail_cffi_session(
         self, impersonate: str, proxy_url: str | None = None
     ) -> Any:
-        """詳細ページ専用の独立 curl_cffi セッション（一覧用 Cookie と完全分離）を返す。
+        """詳細ページ専用の独立 curl_cffi セッション（イベントループ単位で共有再利用、一覧用 Cookie と完全分離）を返す。
 
-        新規作成・IPローテーション後・プロキシ切替後の再作成時には、実 Chrome で取得した
-        詳細専用 WAF Cookie（`_detail_waf_cookies`）をセッションへ反映する。
+        新規作成・IPローテーション後・プロキシ切替後の再作成時には、旧セッションを確実に close し、
+        詳細専用 WAF Cookie（`_detail_waf_cookies`）を新セッションへ反映する。
         """
         from curl_cffi.requests import AsyncSession
 
         current_loop = asyncio.get_running_loop()
-        existing = getattr(self, "_detail_cffi_session", None)
-        existing_loop = getattr(self, "_detail_cffi_session_loop", None)
-        existing_ver = getattr(self, "_detail_cffi_session_version", -1)
-        existing_proxy = getattr(self, "_detail_cffi_session_proxy", None)
+        self._prune_closed_loop_cffi_sessions()
+        key = (id(current_loop), "detail")
+        entry = KenbiyaParserBase._shared_cffi_sessions.get(key)
         if (
-            existing is not None
-            and existing_loop is current_loop
-            and existing_ver == self._waf_cookie_version
-            and existing_proxy == proxy_url
+            entry is not None
+            and entry.get("loop") is current_loop
+            and entry.get("version") == self._waf_cookie_version
+            and entry.get("proxy") == proxy_url
+            and entry.get("impersonate") == impersonate
+            and entry.get("session_cls") is AsyncSession
         ):
-            return existing
-        if existing is not None:
-            try:
-                await existing.close()
-            except Exception as close_exc:
-                logging.debug(f"Failed to close previous detail curl_cffi session: {close_exc}")
+            session = entry["session"]
+            self._detail_cffi_session = session
+            self._detail_cffi_session_loop = current_loop
+            self._detail_cffi_session_version = self._waf_cookie_version
+            self._detail_cffi_session_proxy = proxy_url
+            return session
+        if entry is not None and entry.get("session") is not None:
+            await self._safe_close_async(entry["session"], "previous_detail_cffi_session")
         session = AsyncSession(impersonate=impersonate)
         if self._detail_waf_cookies:
             session.cookies.update(dict(self._detail_waf_cookies))
+        KenbiyaParserBase._shared_cffi_sessions[key] = {
+            "session": session,
+            "loop": current_loop,
+            "version": self._waf_cookie_version,
+            "proxy": proxy_url,
+            "impersonate": impersonate,
+            "session_cls": AsyncSession,
+        }
         self._detail_cffi_session = session
         self._detail_cffi_session_loop = current_loop
         self._detail_cffi_session_version = self._waf_cookie_version

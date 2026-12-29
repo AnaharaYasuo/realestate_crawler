@@ -1,13 +1,33 @@
-"""Playwright browser launch helpers with Chromium executable_path fallback (Issue #2274)."""
+"""Playwright browser launch helpers, dynamic OOM-safe slot gating, and strict process cleanup."""
 
 from __future__ import annotations
 
+import asyncio
+import atexit
+import contextlib
+import gc
+import json
 import logging
 import os
 import re
 import shutil
+import tempfile
+import threading
+import time
+import uuid
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import Any
+from types import TracebackType
+from typing import Any, Self
+
+from package.utils.resource_limiter import (
+    DEFAULT_PLAYWRIGHT_HARD_FLOOR_MB,
+    DEFAULT_PLAYWRIGHT_MB_PER_BROWSER,
+    DEFAULT_PLAYWRIGHT_MIN_RESERVE_MB,
+    compute_dynamic_playwright_slots,
+    count_running_playwright_browsers,
+    detect_memory_headroom_mb,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -186,3 +206,752 @@ def normalize_playwright_html_charset(content_str: str) -> bytes:
     """
     normalized = _NON_UTF8_META_CHARSET_RE.sub(r"\1utf-8\2", content_str)
     return normalized.encode("utf-8")
+
+
+# ---------------------------------------------------------------------------
+# OOM-safe dynamic Playwright slot control & strict browser process lifecycle
+# ---------------------------------------------------------------------------
+
+LOW_MEMORY_CHROMIUM_ARGS: tuple[str, ...] = (
+    "--no-sandbox",
+    "--disable-setuid-sandbox",
+    "--disable-dev-shm-usage",
+    "--disable-gpu",
+    "--disable-extensions",
+    "--disable-background-networking",
+    "--disable-sync",
+    "--disable-default-apps",
+    "--mute-audio",
+    "--no-first-run",
+    "--renderer-process-limit=1",
+)
+
+LOW_MEMORY_CHROME_CHANNEL_ARGS: tuple[str, ...] = (
+    "--disable-extensions",
+    "--disable-background-networking",
+    "--disable-sync",
+    "--disable-default-apps",
+    "--mute-audio",
+    "--no-first-run",
+    "--renderer-process-limit=1",
+)
+
+DEFAULT_PLAYWRIGHT_CLOSE_TIMEOUT_SEC = 8.0
+DEFAULT_PLAYWRIGHT_POLL_INTERVAL_SEC = 2.0
+DEFAULT_PLAYWRIGHT_PAUSE_MAX_WAIT_SEC = 60.0
+DEFAULT_PLAYWRIGHT_RELAX_COOLDOWN_SEC = 45.0
+DEFAULT_PLAYWRIGHT_LAUNCH_STAGGER_SEC = 3.0
+DEFAULT_PLAYWRIGHT_INFLIGHT_TTL_SEC = 15.0
+
+
+def _is_pid_running_lightweight(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        import psutil
+
+        return bool(psutil.pid_exists(pid))
+    except ImportError:
+        pass
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+            if not handle:
+                return False
+            try:
+                exit_code = ctypes.c_ulong()
+                if not ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return False
+                return exit_code.value == 259  # STILL_ACTIVE
+            finally:
+                ctypes.windll.kernel32.CloseHandle(handle)
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+class CrossProcessPlaywrightCoordinator:
+    """File-locked cross-process coordinator for launch staggering and in-flight memory accounting.
+
+    When multiple crawler Python processes run concurrently, two processes could otherwise inspect
+    the same free-RAM reading simultaneously and launch Chromium in parallel before either browser's
+    memory appears in OS counters. This coordinator tracks short-lived in-flight launch reservations
+    (with PID liveness & TTL pruning) and the last global launch timestamp.
+    """
+
+    def __init__(
+        self,
+        state_path: str | None = None,
+        *,
+        inflight_ttl_sec: float = DEFAULT_PLAYWRIGHT_INFLIGHT_TTL_SEC,
+        enabled: bool | None = None,
+    ) -> None:
+        self._state_path = state_path or os.getenv(
+            "PLAYWRIGHT_GATE_STATE_FILE",
+            os.path.join(tempfile.gettempdir(), "playwright_memory_gate_state.json"),
+        )
+        self._inflight_ttl_sec = max(1.0, float(inflight_ttl_sec))
+        if enabled is not None:
+            self._enabled = enabled
+        else:
+            raw_dis = os.getenv("PLAYWRIGHT_CROSS_PROCESS_COORD_DISABLED", "false").strip().lower()
+            in_pytest = bool(os.getenv("PYTEST_CURRENT_TEST")) and not os.getenv("PLAYWRIGHT_GATE_STATE_FILE")
+            self._enabled = raw_dis not in ("true", "1", "yes") and not in_pytest
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    @staticmethod
+    def _try_lock_file(fh: Any) -> bool:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
+
+    @staticmethod
+    def _unlock_file(fh: Any) -> None:
+        with contextlib.suppress(OSError):
+            if os.name == "nt":
+                import msvcrt
+
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+    @contextlib.contextmanager
+    def _file_lock(self, timeout_sec: float = 3.0):
+        lock_path = f"{self._state_path}.lock"
+        os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
+        with open(lock_path, "a+b") as fh:
+            locked = False
+            deadline = time.monotonic() + timeout_sec
+            try:
+                while not locked:
+                    locked = self._try_lock_file(fh)
+                    if locked or time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.02)
+                yield
+            finally:
+                if locked:
+                    self._unlock_file(fh)
+
+    def _read_state_unlocked(self, now_wall: float) -> dict[str, Any]:
+        default_state: dict[str, Any] = {"last_launch_wall": 0.0, "inflight": {}}
+        if not os.path.exists(self._state_path):
+            return default_state
+        try:
+            with open(self._state_path, encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                return default_state
+            raw_inflight = data.get("inflight", {})
+            pruned: dict[str, dict[str, Any]] = {}
+            if isinstance(raw_inflight, dict):
+                for token, meta in raw_inflight.items():
+                    if not isinstance(meta, dict):
+                        continue
+                    ts = float(meta.get("ts", 0.0))
+                    pid = int(meta.get("pid", 0))
+                    if (now_wall - ts) > self._inflight_ttl_sec:
+                        continue
+                    if pid > 0 and not _is_pid_running_lightweight(pid):
+                        continue
+                    pruned[str(token)] = {"pid": pid, "ts": ts, "mb": float(meta.get("mb", 0.0))}
+            return {
+                "last_launch_wall": float(data.get("last_launch_wall", 0.0)),
+                "inflight": pruned,
+            }
+        except (OSError, ValueError, TypeError):
+            return default_state
+
+    def _write_state_unlocked(self, state: dict[str, Any]) -> None:
+        try:
+            dir_name = os.path.dirname(self._state_path) or "."
+            os.makedirs(dir_name, exist_ok=True)
+            with tempfile.NamedTemporaryFile("w", dir=dir_name, delete=False, encoding="utf-8") as tf:
+                json.dump(state, tf)
+                tmp_path = tf.name
+            os.replace(tmp_path, self._state_path)
+        except OSError as exc:
+            logger.debug("Failed writing Playwright gate state: %s", exc)
+
+    def inspect_and_reserve(
+        self,
+        *,
+        stagger_sec: float,
+        reserve_mb_for_browser: float,
+        raw_avail_mb: float | None,
+        min_reserve_mb: float,
+    ) -> tuple[bool, float, str | None, float | None]:
+        """Atomically check global stagger + in-flight reserved MB across processes and reserve 1 launch.
+
+        Returns ``(granted, wait_sec, token, adjusted_avail_mb)``.
+        """
+        if not self._enabled:
+            return True, 0.0, None, raw_avail_mb
+
+        now_wall = time.time()
+        with self._file_lock():
+            state = self._read_state_unlocked(now_wall)
+            inflight: dict[str, dict[str, Any]] = state["inflight"]
+            reserved_mb = sum(float(v.get("mb", 0.0)) for v in inflight.values())
+            adjusted_avail = (
+                max(0.0, float(raw_avail_mb) - reserved_mb)
+                if raw_avail_mb is not None
+                else None
+            )
+
+            # Enforce global launch stagger across all processes
+            last_launch = float(state.get("last_launch_wall", 0.0))
+            if stagger_sec > 0 and last_launch > 0:
+                elapsed = now_wall - last_launch
+                if 0 <= elapsed < stagger_sec:
+                    self._write_state_unlocked(state)
+                    return False, max(0.05, stagger_sec - elapsed), None, adjusted_avail
+
+            # Reject reservation if adjusted headroom after other in-flight launches falls below reserve
+            if adjusted_avail is not None and adjusted_avail < min_reserve_mb:
+                self._write_state_unlocked(state)
+                return False, 0.0, None, adjusted_avail
+
+            token = uuid.uuid4().hex
+            inflight[token] = {
+                "pid": os.getpid(),
+                "ts": now_wall,
+                "mb": max(0.0, float(reserve_mb_for_browser)),
+            }
+            state["last_launch_wall"] = now_wall
+            self._write_state_unlocked(state)
+            return True, 0.0, token, adjusted_avail
+
+    def release_reservation(self, token: str | None) -> None:
+        """Release an in-flight launch reservation once browser memory is settled or launch finishes."""
+        if not self._enabled or not token:
+            return
+        now_wall = time.time()
+        with self._file_lock():
+            state = self._read_state_unlocked(now_wall)
+            if token in state["inflight"]:
+                state["inflight"].pop(token, None)
+                self._write_state_unlocked(state)
+
+
+class PlaywrightMemoryExhaustedError(RuntimeError):
+    """Raised when system memory stays below the OOM safety floor and launching a browser would risk crashing the host."""
+
+
+def merge_chromium_args(*arg_lists: list[str] | tuple[str, ...] | None) -> list[str]:
+    """Merge Chromium CLI args while preserving order and removing exact duplicates."""
+    merged: list[str] = []
+    seen: set[str] = set()
+    for args in arg_lists:
+        if not args:
+            continue
+        for item in args:
+            if item not in seen:
+                seen.add(item)
+                merged.append(item)
+    return merged
+
+
+_MANAGED_BROWSER_PIDS_LOCK = threading.Lock()
+_MANAGED_BROWSER_PIDS: set[int] = set()
+_PLAYWRIGHT_CHILD_NAME_TOKENS = (
+    "chrome",
+    "chromium",
+    "headless_shell",
+    "playwright",
+)
+
+
+def _is_playwright_child_process(name: str, cmdline_joined: str) -> bool:
+    name_l = name.lower()
+    cmd_l = cmdline_joined.lower()
+    if any(tok in name_l for tok in _PLAYWRIGHT_CHILD_NAME_TOKENS):
+        return True
+    return bool("node" in name_l and "playwright" in cmd_l)
+
+
+def snapshot_child_playwright_pids(parent_pid: int | None = None) -> set[int]:
+    """Return PIDs of Playwright browser / driver descendant processes under ``parent_pid``."""
+    try:
+        import psutil
+    except ImportError:
+        return set()
+
+    root_pid = parent_pid if parent_pid is not None else os.getpid()
+    pids: set[int] = set()
+    try:
+        parent = psutil.Process(root_pid)
+        for child in parent.children(recursive=True):
+            try:
+                name = child.name() or ""
+                cmdline = child.cmdline() or []
+                cmd_joined = " ".join(str(x) for x in cmdline)
+                if _is_playwright_child_process(name, cmd_joined):
+                    pids.add(child.pid)
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                continue
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("snapshot_child_playwright_pids failed: %s", exc)
+    return pids
+
+
+def terminate_playwright_pids(pids: set[int], *, wait_timeout_sec: float = 3.0) -> int:
+    """Terminate and force-kill any surviving Playwright browser / driver PIDs (including descendants)."""
+    if not pids:
+        return 0
+    try:
+        import psutil
+    except ImportError:
+        return 0
+
+    targets: dict[int, Any] = {}
+    for pid in pids:
+        try:
+            proc = psutil.Process(pid)
+            if not proc.is_running():
+                continue
+            targets[proc.pid] = proc
+            for desc in proc.children(recursive=True):
+                if desc.is_running():
+                    targets[desc.pid] = desc
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+
+    if not targets:
+        return 0
+
+    procs = list(targets.values())
+    for proc in procs:
+        with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            proc.terminate()
+
+    _, alive = psutil.wait_procs(procs, timeout=max(0.2, float(wait_timeout_sec)))
+    for proc in alive:
+        with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            proc.kill()
+    if alive:
+        psutil.wait_procs(alive, timeout=1.5)
+
+    logger.warning(
+        "[PlaywrightCleanup] Force-reaped %d leftover Playwright browser/driver process(es): %s",
+        len(procs),
+        sorted(targets.keys()),
+    )
+    return len(procs)
+
+
+def _register_managed_pids(pids: set[int]) -> None:
+    if not pids:
+        return
+    with _MANAGED_BROWSER_PIDS_LOCK:
+        _MANAGED_BROWSER_PIDS.update(pids)
+
+
+def _unregister_managed_pids(pids: set[int]) -> None:
+    if not pids:
+        return
+    with _MANAGED_BROWSER_PIDS_LOCK:
+        _MANAGED_BROWSER_PIDS.difference_update(pids)
+
+
+def _cleanup_registered_managed_pids() -> None:
+    with _MANAGED_BROWSER_PIDS_LOCK:
+        leftover = set(_MANAGED_BROWSER_PIDS)
+        _MANAGED_BROWSER_PIDS.clear()
+    if leftover:
+        terminate_playwright_pids(leftover, wait_timeout_sec=2.0)
+
+
+atexit.register(_cleanup_registered_managed_pids)
+
+
+async def _await_with_timeout_shielded(coro: Any, timeout_sec: float, label: str) -> None:
+    """Run an async cleanup coroutine under a bounded timeout even during task cancellation."""
+    if coro is None:
+        return
+    try:
+        await asyncio.wait_for(asyncio.shield(coro), timeout=max(0.5, float(timeout_sec)))
+    except asyncio.CancelledError:
+        # Ensure cleanup completes (up to timeout) before propagating cancellation
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(coro, timeout=max(0.5, float(timeout_sec)))
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[PlaywrightCleanup] %s warning: %s", label, exc)
+
+
+def _env_float_positive(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        val = float(raw.strip())
+        return val if val > 0 else default
+    except ValueError:
+        return default
+
+
+class DynamicPlaywrightSlotGate:
+    """Async gate that dynamically bounds concurrent Playwright browsers from live OS memory headroom.
+
+    - Shrinks immediately when physical RAM or Windows commit charge drops.
+    - Relaxes gradually (+1 slot per cooldown) to prevent simultaneous browser launch spikes.
+    - Refuses to launch (raises ``PlaywrightMemoryExhaustedError``) if memory remains below
+      ``hard_floor_mb`` after ``pause_max_wait_sec`` so the OS/DWM/desktop cannot be OOM-killed.
+    """
+
+    def __init__(
+        self,
+        max_slots: int = 2,
+        *,
+        reserve_mb: float | None = None,
+        mb_per_browser: float | None = None,
+        hard_floor_mb: float | None = None,
+        poll_interval_sec: float | None = None,
+        pause_max_wait_sec: float | None = None,
+        relax_cooldown_sec: float | None = None,
+        launch_stagger_sec: float | None = None,
+        slow_start: bool | None = None,
+        global_max_slots: int | None = None,
+        memory_reader: Callable[[], float | None] | None = None,
+        external_browser_counter: Callable[[], int] | None = None,
+        coordinator: CrossProcessPlaywrightCoordinator | None = None,
+        clock: Callable[[], float] | None = None,
+        label: str = "PlaywrightMemoryGate",
+    ) -> None:
+        self.max_slots = max(1, int(max_slots))
+        self.reserve_mb = (
+            float(reserve_mb)
+            if reserve_mb is not None
+            else _env_float_positive("PLAYWRIGHT_MIN_RESERVE_MB", DEFAULT_PLAYWRIGHT_MIN_RESERVE_MB)
+        )
+        self.mb_per_browser = (
+            float(mb_per_browser)
+            if mb_per_browser is not None
+            else _env_float_positive("PLAYWRIGHT_MB_PER_BROWSER", DEFAULT_PLAYWRIGHT_MB_PER_BROWSER)
+        )
+        self.hard_floor_mb = (
+            float(hard_floor_mb)
+            if hard_floor_mb is not None
+            else _env_float_positive("PLAYWRIGHT_HARD_FLOOR_MB", DEFAULT_PLAYWRIGHT_HARD_FLOOR_MB)
+        )
+        self.poll_interval_sec = (
+            float(poll_interval_sec)
+            if poll_interval_sec is not None
+            else _env_float_positive("PLAYWRIGHT_MEM_POLL_INTERVAL_SEC", DEFAULT_PLAYWRIGHT_POLL_INTERVAL_SEC)
+        )
+        self.pause_max_wait_sec = (
+            float(pause_max_wait_sec)
+            if pause_max_wait_sec is not None
+            else _env_float_positive("PLAYWRIGHT_MEM_PAUSE_MAX_WAIT_SEC", DEFAULT_PLAYWRIGHT_PAUSE_MAX_WAIT_SEC)
+        )
+        self.relax_cooldown_sec = (
+            float(relax_cooldown_sec)
+            if relax_cooldown_sec is not None
+            else _env_float_positive("PLAYWRIGHT_MEM_RELAX_COOLDOWN_SEC", DEFAULT_PLAYWRIGHT_RELAX_COOLDOWN_SEC)
+        )
+        if launch_stagger_sec is not None:
+            self.launch_stagger_sec = max(0.0, float(launch_stagger_sec))
+        else:
+            raw_stag = os.getenv("PLAYWRIGHT_LAUNCH_STAGGER_SEC")
+            if raw_stag is not None and raw_stag.strip():
+                try:
+                    self.launch_stagger_sec = max(0.0, float(raw_stag.strip()))
+                except ValueError:
+                    self.launch_stagger_sec = DEFAULT_PLAYWRIGHT_LAUNCH_STAGGER_SEC
+            else:
+                self.launch_stagger_sec = (
+                    0.0 if os.getenv("PYTEST_CURRENT_TEST") else DEFAULT_PLAYWRIGHT_LAUNCH_STAGGER_SEC
+                )
+        if slow_start is not None:
+            self.slow_start = bool(slow_start)
+        else:
+            raw_ss = os.getenv("PLAYWRIGHT_SLOW_START", "true").strip().lower()
+            self.slow_start = raw_ss not in ("false", "0", "no")
+        self.global_max_slots = global_max_slots
+        self._memory_reader = memory_reader or detect_memory_headroom_mb
+        self._external_browser_counter = external_browser_counter or count_running_playwright_browsers
+        self._coordinator = coordinator or CrossProcessPlaywrightCoordinator()
+        self._clock = clock or time.monotonic
+        self._label = label
+
+        self._cond = asyncio.Condition()
+        self._active = 0
+        self._current_limit: int | None = None
+        self._last_relax_ts: float = 0.0
+        self._last_launch_ts: float = -1e9
+        self._active_tokens: list[str | None] = []
+
+    @property
+    def active_slots(self) -> int:
+        return self._active
+
+    @property
+    def current_limit(self) -> int | None:
+        return self._current_limit
+
+    def update_max_slots(self, new_max: int) -> None:
+        self.max_slots = max(1, int(new_max))
+
+    def _compute_target_slots(self, avail_mb: float | None) -> int:
+        external_total = 0
+        if self.global_max_slots is not None and self.global_max_slots > 0:
+            try:
+                external_total = max(0, int(self._external_browser_counter()) - self._active)
+            except Exception:  # noqa: BLE001
+                external_total = 0
+        return compute_dynamic_playwright_slots(
+            requested_max=self.max_slots,
+            avail_mb=avail_mb,
+            reserve_mb=self.reserve_mb,
+            mb_per_browser=self.mb_per_browser,
+            global_max_slots=self.global_max_slots,
+            active_external_browsers=external_total,
+        )
+
+    def evaluate_limit(self, avail_mb: float | None, now: float | None = None) -> int:
+        """Compute current permitted slot count with slow-start (1 -> 2 -> ...), instant shrink, and gradual +1 relaxation."""
+        ts = self._clock() if now is None else now
+        target = self._compute_target_slots(avail_mb)
+        if self._current_limit is None:
+            # Cold-start slow-start: begin at most 1 browser so memory settles before ramping up
+            self._current_limit = min(target, 1) if self.slow_start else target
+            self._last_relax_ts = ts
+            if self.slow_start and target > 1:
+                logger.info(
+                    "[%s] Slow-start enabled: starting at %d slot (target=%d, cap=%d, headroom=%sMB); "
+                    "will ramp up +1 every %.0fs if memory remains healthy.",
+                    self._label,
+                    self._current_limit,
+                    target,
+                    self.max_slots,
+                    f"{avail_mb:.0f}" if avail_mb is not None else "unknown",
+                    self.relax_cooldown_sec,
+                )
+            return self._current_limit
+
+        if target < self._current_limit:
+            prev = self._current_limit
+            self._current_limit = target
+            self._last_relax_ts = ts
+            logger.warning(
+                "[%s] Playwright slots throttled: %d -> %d (cap=%d, headroom=%sMB)",
+                self._label,
+                prev,
+                self._current_limit,
+                self.max_slots,
+                f"{avail_mb:.0f}" if avail_mb is not None else "unknown",
+            )
+        elif target > self._current_limit and (ts - self._last_relax_ts) >= self.relax_cooldown_sec:
+            prev = self._current_limit
+            self._current_limit = min(target, self._current_limit + 1)
+            self._last_relax_ts = ts
+            logger.info(
+                "[%s] Playwright slots relaxed (+1): %d -> %d (target=%d, cap=%d, headroom=%sMB)",
+                self._label,
+                prev,
+                self._current_limit,
+                target,
+                self.max_slots,
+                f"{avail_mb:.0f}" if avail_mb is not None else "unknown",
+            )
+        return self._current_limit
+
+    async def _wait_for_recheck(self, timeout_sec: float | None = None) -> None:
+        wait_t = self.poll_interval_sec if timeout_sec is None else max(0.01, min(self.poll_interval_sec, timeout_sec))
+        try:
+            await asyncio.wait_for(self._cond.wait(), timeout=wait_t)
+        except TimeoutError:
+            pass
+
+    def _check_inprocess_stagger_wait(self, now: float) -> float:
+        if self.launch_stagger_sec <= 0:
+            return 0.0
+        since_last = now - self._last_launch_ts
+        if 0 <= since_last < self.launch_stagger_sec:
+            return self.launch_stagger_sec - since_last
+        return 0.0
+
+    def _can_bypass_memory_pause(
+        self,
+        wait_started: float,
+        now: float,
+        avail_mb: float | None,
+    ) -> bool:
+        if (now - wait_started) < self.pause_max_wait_sec:
+            return False
+        if avail_mb is not None and avail_mb < self.hard_floor_mb:
+            raise PlaywrightMemoryExhaustedError(
+                f"[{self._label}] Aborting Playwright launch to prevent OOM: "
+                f"headroom={avail_mb:.0f}MB < hard_floor={self.hard_floor_mb:.0f}MB "
+                f"after waiting {self.pause_max_wait_sec:.1f}s"
+            )
+        if self._active != 0:
+            return False
+        logger.warning(
+            "[%s] Memory pause exceeded %.1fs (headroom=%sMB >= hard_floor=%.0fMB); "
+            "allowing 1 guarded slot.",
+            self._label,
+            self.pause_max_wait_sec,
+            f"{avail_mb:.0f}" if avail_mb is not None else "unknown",
+            self.hard_floor_mb,
+        )
+        return True
+
+    async def __aenter__(self) -> Self:
+        wait_started: float | None = None
+        gc_ran = False
+        async with self._cond:
+            while True:
+                now = self._clock()
+                avail_mb = self._memory_reader()
+                limit = self.evaluate_limit(avail_mb, now=now)
+
+                if limit > 0 and self._active < limit:
+                    stagger_wait = self._check_inprocess_stagger_wait(now)
+                    if stagger_wait > 0:
+                        await self._wait_for_recheck(stagger_wait)
+                        continue
+                    granted, wait_sec, token, adj_avail = self._coordinator.inspect_and_reserve(
+                        stagger_sec=self.launch_stagger_sec,
+                        reserve_mb_for_browser=self.mb_per_browser,
+                        raw_avail_mb=avail_mb,
+                        min_reserve_mb=self.reserve_mb,
+                    )
+                    if granted:
+                        self._active += 1
+                        self._last_launch_ts = now
+                        self._active_tokens.append(token)
+                        return self
+                    if wait_sec > 0:
+                        await self._wait_for_recheck(wait_sec)
+                        continue
+                    limit = self.evaluate_limit(adj_avail, now=now)
+
+                if limit == 0:
+                    if not gc_ran:
+                        gc.collect()
+                        gc_ran = True
+                    if wait_started is None:
+                        wait_started = now
+                    elif self._can_bypass_memory_pause(wait_started, now, avail_mb):
+                        self._active += 1
+                        self._last_launch_ts = now
+                        self._active_tokens.append(None)
+                        return self
+                else:
+                    wait_started = None
+
+                await self._wait_for_recheck()
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> bool:
+        token: str | None = None
+        async with self._cond:
+            self._active = max(0, self._active - 1)
+            if self._active_tokens:
+                token = self._active_tokens.pop()
+            self._cond.notify(1)
+        if token is not None:
+            self._coordinator.release_reservation(token)
+        return False
+
+
+_SHARED_SLOT_GATES: dict[int, DynamicPlaywrightSlotGate] = {}
+
+
+def get_shared_playwright_slot_gate(max_slots: int | None = None) -> DynamicPlaywrightSlotGate:
+    """Return the per-event-loop shared ``DynamicPlaywrightSlotGate``."""
+    loop = asyncio.get_running_loop()
+    loop_id = id(loop)
+    raw_default = os.getenv("PLAYWRIGHT_MAX_CONCURRENT_BROWSERS", "").strip()
+    default_slots = int(raw_default) if (raw_default.isdigit() and int(raw_default) > 0) else 2
+    effective_max = max(1, int(max_slots)) if max_slots is not None else default_slots
+
+    gate = _SHARED_SLOT_GATES.get(loop_id)
+    if gate is None:
+        gate = DynamicPlaywrightSlotGate(max_slots=effective_max)
+        _SHARED_SLOT_GATES[loop_id] = gate
+    elif max_slots is not None:
+        gate.update_max_slots(effective_max)
+    return gate
+
+
+@contextlib.asynccontextmanager
+async def managed_playwright_browser(
+    *,
+    launch_fn: Callable[[Any], Any] | None = None,
+    launch_kwargs: dict[str, Any] | None = None,
+    gate: DynamicPlaywrightSlotGate | None = None,
+    max_slots: int | None = None,
+    close_timeout_sec: float = DEFAULT_PLAYWRIGHT_CLOSE_TIMEOUT_SEC,
+) -> AsyncIterator[Any]:
+    """Launch a Playwright Chromium browser under dynamic OOM slot gating with strict PID-tree cleanup.
+
+    Guarantees:
+      1. Dynamic memory slot acquisition before launching (prevents OOM / Windows commit-limit crashes).
+      2. Bounded-timeout ``browser.close()`` and Playwright driver shutdown even on ``CancelledError``.
+      3. Forced termination of any newly spawned child browser/driver PIDs left alive after shutdown.
+    """
+    from playwright.async_api import async_playwright
+
+    effective_gate = gate if gate is not None else get_shared_playwright_slot_gate(max_slots=max_slots)
+    async with effective_gate:
+        pids_before = snapshot_child_playwright_pids()
+        spawned_pids: set[int] = set()
+        browser = None
+        pw_cm = async_playwright()
+        pw = await pw_cm.__aenter__()
+        try:
+            if launch_fn is not None:
+                browser = await launch_fn(pw)
+            else:
+                base_kwargs = dict(launch_kwargs or {})
+                merged_args = merge_chromium_args(LOW_MEMORY_CHROMIUM_ARGS, base_kwargs.get("args"))
+                base_kwargs["args"] = merged_args
+                browser = await pw.chromium.launch(**build_chromium_launch_kwargs(pw.chromium, **base_kwargs))
+            spawned_pids = snapshot_child_playwright_pids() - pids_before
+            _register_managed_pids(spawned_pids)
+            yield browser
+        finally:
+            spawned_pids |= snapshot_child_playwright_pids() - pids_before
+            _register_managed_pids(spawned_pids)
+            if browser is not None:
+                with contextlib.suppress(Exception):
+                    await _await_with_timeout_shielded(
+                        browser.close(), close_timeout_sec, "browser.close"
+                    )
+            with contextlib.suppress(Exception):
+                await _await_with_timeout_shielded(
+                    pw_cm.__aexit__(None, None, None), close_timeout_sec, "async_playwright.__aexit__"
+                )
+            still_alive = snapshot_child_playwright_pids() & spawned_pids
+            if still_alive:
+                terminate_playwright_pids(still_alive)
+            _unregister_managed_pids(spawned_pids)
