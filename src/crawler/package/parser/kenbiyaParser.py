@@ -414,6 +414,25 @@ class KenbiyaParserBase(ParserBase):
             cls._write_shared_state(state_path, state)
 
     @classmethod
+    def _prepare_retry_attempt(
+        cls,
+        attempt: int,
+        trigger_url: str,
+        iface: str,
+        explicit_interface: str | None,
+        lock_path: str,
+        state_path: str,
+        wait_sec: float,
+    ) -> bool:
+        """Prepare retry attempt (>1). Returns True if rotation should abort due to interface switch."""
+        if attempt <= 1:
+            return False
+        if cls._has_preferred_interface_switched(trigger_url, iface, explicit_interface):
+            return True
+        cls._extend_rotation_lock(lock_path, state_path, wait_sec)
+        return False
+
+    @classmethod
     async def _rotate_pppoe_ip(
         cls,
         trigger_url: str,
@@ -445,10 +464,10 @@ class KenbiyaParserBase(ParserBase):
             iface = interface or cls._resolve_pppoe_interface_for_url(trigger_url)
             old_ip = _get_wan_pppoe_ip(interface=iface)
             for attempt in range(1, max_attempts + 1):
-                if attempt > 1 and cls._has_preferred_interface_switched(trigger_url, iface, interface):
+                if cls._prepare_retry_attempt(
+                    attempt, trigger_url, iface, interface, lock_path, state_path, wait_sec
+                ):
                     break
-                if attempt > 1:
-                    cls._extend_rotation_lock(lock_path, state_path, wait_sec)
 
                 logging.warning(
                     f"[Kenbiya503Recovery] HTTP 503 detected ({trigger_url}); "
