@@ -9,7 +9,7 @@
 
 import datetime
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from package.ml.features.appraisal import calculate_tochi_appraisal_factors
@@ -1026,8 +1026,6 @@ def calculate_dcf_breakdown(
     exit_spread_pct: float = 0.65,
     expected_gross_yield: float = 0.0,
     property_assumptions: dict[str, Any] | None = None,
-    land_basis: DCFLandResidualBasis | None = None,
-    building_basis: DCFBuildingResidualBasis | None = None,
 ) -> DCFBreakdown:
     """10年保有DCF法の完全計算内訳を単一ソース（SSOT）で算出する (Issue #2599)。"""
     g0_man = max(0.0, float(estimated_annual_rent) / 10000.0)
@@ -1055,8 +1053,6 @@ def calculate_dcf_breakdown(
             physical_floor_tv_net_man=0.0,
             physical_floor_haircut_ratio=_PHYSICAL_FLOOR_HAIRCUT,
             physical_floor_haircut_tv_man=0.0,
-            land_basis=land_basis,
-            building_basis=building_basis,
         )
         return DCFBreakdown(
             dcf_theoretical_price_man=0,
@@ -1155,8 +1151,6 @@ def calculate_dcf_breakdown(
         physical_floor_tv_net_man=round(physical_floor_tv, 1),
         physical_floor_haircut_ratio=_PHYSICAL_FLOOR_HAIRCUT,
         physical_floor_haircut_tv_man=round(physical_floor_haircut_tv, 1),
-        land_basis=land_basis,
-        building_basis=building_basis,
     )
 
     return DCFBreakdown(
@@ -1286,8 +1280,14 @@ def evaluate_dcf_with_breakdown(
         exit_spread_pct=exit_spread,
         expected_gross_yield=gross_yield,
         property_assumptions=prop_assumptions,
-        land_basis=land_basis,
-        building_basis=bldg_basis,
+    )
+    breakdown = replace(
+        breakdown,
+        terminal_value=replace(
+            breakdown.terminal_value,
+            land_basis=land_basis,
+            building_basis=bldg_basis,
+        ),
     )
     dcf_price = breakdown.dcf_theoretical_price_man
     if ctx.norm_type == PTYPE_TOCHI and (
