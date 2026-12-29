@@ -1179,3 +1179,17 @@ AI定性評価（`report_generator.py`）ではプロンプトに上記除外ル
 - **日次ピックアップ評価 (`send_recommendations.py`)**:
   - `_check_category_filter_exclusion` が上記 12 項目を評価し、しきい値外物件を除外理由ログ付きでフィルタリングする。
 
+---
+
+## 追記: DCF 10年後土地・建物売却価格（残存価値・解体費）算出根拠の SSOT 構造化仕様 (Issue #2625)
+
+- **構造化データクラス (`src/crawler/package/ml/dcf_valuation.py`)**:
+  - `DCFTerminalValueBreakdown` に `land_basis: DCFLandResidualBasis | None` および `building_basis: DCFBuildingResidualBasis | None` を追加し、`GET /api/viewer/properties/{evaluation_id}/dcf-breakdown` および `/api/evaluation/predict/*` の `dcf_breakdown.terminal_value` 配下に構造化返却する。
+  - **土地売却価格根拠 (`DCFLandResidualBasis`)**:
+    - `valuation_mode`（`mansion_land_share` / `direct_land_appraisal`）、基準面積 `area_m2`（未取得時デフォルト推定フラグ `area_is_estimated`）、区分敷地権持分係数 `mansion_land_share_ratio`（区分 0.20 / その他 1.0）、実効土地面積 `effective_land_area_m2`、採用基準地価単価 `avg_land_price_yen_m2`（`land_unit_price_man_per_m2`）、規模減価 `scale_discount`、接道・間口補正 `road_frontage_mult`、権利形態 `rights_label` / `rights_ratio`、再建築不可減価 `unbuildable_discount`、市街化調整区域・地目等補正 `effective_land_price_multiplier`、算出結果 `land_residual_man` を保持する。
+  - **10年後建物売却価格／解体費根拠 (`DCFBuildingResidualBasis`)**:
+    - `valuation_mode`（`depreciated_replacement` / `demolition_cost` / `mansion_zero_residual` / `tochi_dev_new_build`）、構造 `structure`、法定耐用年数 `lifespan_years`、現在築年数 `current_age_years`、10年後築年数 `age_at_year10_years`、10年後残存耐用年数 `remaining_life_y10_years`、10年後残存率 `remaining_ratio_y10`、対象建物面積 `area_m2`（`area_is_estimated`）、再調達単価 `replacement_unit_cost_man_per_m2`、解体単価 `demolition_unit_cost_man_per_m2`、解体費下限 `min_demolition_cost_man`（80.0万円）・下限適用フラグ `min_demolition_floor_applied`、算出結果 `bldg_residual_y10_man` / `demolition_cost_man` を保持する。
+- **OpenAPI 3.0 同期 (`docs/api/openapi.yaml`)**:
+  - `src/crawler/scripts/generate_swagger_spec.py` の `/api/viewer/properties/{evaluation_id}/dcf-breakdown` および `dcf_breakdown` 説明を更新し、`docs/api/openapi.yaml` を再生成・同期する。
+
+
