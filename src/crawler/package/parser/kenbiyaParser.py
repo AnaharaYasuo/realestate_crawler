@@ -361,6 +361,78 @@ class KenbiyaParserBase(ParserBase):
         return get_list_pppoe_interface()
 
     @classmethod
+    async def _sleep_with_interface_switch_check(
+        cls,
+        trigger_url: str,
+        iface: str,
+        wait_sec: float,
+        allow_switch: bool,
+    ) -> bool:
+        """Sleep for wait_sec, returning True if the preferred route switches away from iface."""
+        if wait_sec <= 0:
+            return False
+        if not allow_switch or wait_sec <= 30.0:
+            await asyncio.sleep(wait_sec)
+            return False
+        remaining_wait = float(wait_sec)
+        while remaining_wait > 0:
+            chunk = min(15.0, remaining_wait)
+            await asyncio.sleep(chunk)
+            remaining_wait -= chunk
+            current_iface = resolve_kenbiya_route_for_url(trigger_url).interface
+            if current_iface and current_iface != iface:
+                logging.info(
+                    f"[Kenbiya503Recovery] Preferred interface switched ({iface} -> {current_iface}) "
+                    f"during {wait_sec:.0f}s wait for {trigger_url}; aborting {iface} wait and resuming."
+                )
+                return True
+        return False
+
+    @classmethod
+    def _has_preferred_interface_switched(
+        cls, trigger_url: str, iface: str, explicit_interface: str | None
+    ) -> bool:
+        if explicit_interface is not None:
+            return False
+        current_iface = resolve_kenbiya_route_for_url(trigger_url).interface
+        if current_iface and current_iface != iface:
+            logging.info(
+                f"[Kenbiya503Recovery] Preferred interface switched ({iface} -> {current_iface}) "
+                f"for {trigger_url}; aborting {iface} rotation loop and resuming."
+            )
+            return True
+        return False
+
+    @classmethod
+    def _extend_rotation_lock(cls, lock_path: str, state_path: str, wait_sec: float) -> None:
+        with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
+            now_wall = time.time()
+            state = cls._read_shared_state(state_path)
+            state["rotating_until"] = now_wall + wait_sec + 15.0
+            state["last_request_time"] = state["rotating_until"]
+            state["request_timestamps"] = []
+            cls._write_shared_state(state_path, state)
+
+    @classmethod
+    def _prepare_retry_attempt(
+        cls,
+        attempt: int,
+        trigger_url: str,
+        iface: str,
+        explicit_interface: str | None,
+        lock_path: str,
+        state_path: str,
+        wait_sec: float,
+    ) -> bool:
+        """Prepare retry attempt (>1). Returns True if rotation should abort due to interface switch."""
+        if attempt <= 1:
+            return False
+        if cls._has_preferred_interface_switched(trigger_url, iface, explicit_interface):
+            return True
+        cls._extend_rotation_lock(lock_path, state_path, wait_sec)
+        return False
+
+    @classmethod
     async def _rotate_pppoe_ip(
         cls,
         trigger_url: str,
@@ -392,14 +464,10 @@ class KenbiyaParserBase(ParserBase):
             iface = interface or cls._resolve_pppoe_interface_for_url(trigger_url)
             old_ip = _get_wan_pppoe_ip(interface=iface)
             for attempt in range(1, max_attempts + 1):
-                if attempt > 1:
-                    with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
-                        now_wall = time.time()
-                        state = cls._read_shared_state(state_path)
-                        state["rotating_until"] = now_wall + wait_sec + 15.0
-                        state["last_request_time"] = state["rotating_until"]
-                        state["request_timestamps"] = []
-                        cls._write_shared_state(state_path, state)
+                if cls._prepare_retry_attempt(
+                    attempt, trigger_url, iface, interface, lock_path, state_path, wait_sec
+                ):
+                    break
 
                 logging.warning(
                     f"[Kenbiya503Recovery] HTTP 503 detected ({trigger_url}); "
@@ -407,8 +475,10 @@ class KenbiyaParserBase(ParserBase):
                     f"disconnecting {iface} and sleeping {wait_sec:.0f}s..."
                 )
                 disconnect_wan_pppoe(interface=iface)
-                if wait_sec > 0:
-                    await asyncio.sleep(wait_sec)
+                if await cls._sleep_with_interface_switch_check(
+                    trigger_url, iface, wait_sec, allow_switch=(interface is None)
+                ):
+                    break
                 logging.info(
                     f"[Kenbiya503Recovery] Reconnecting {iface} and reloading routing "
                     f"(attempt {attempt}/{max_attempts})..."
