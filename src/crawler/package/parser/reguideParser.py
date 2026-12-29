@@ -61,20 +61,9 @@ class ReguideInvestmentParser(InvestmentParser):
 
     @staticmethod
     def _normalize_playwright_html_charset(content_str: str) -> bytes:
-        """Rewrite non-UTF-8 <meta charset> declarations before encoding Playwright DOM to UTF-8 bytes.
+        from package.utils.playwright_utils import normalize_playwright_html_charset
 
-        Playwright's ``page.content()`` always returns a decoded Python ``str``, so encoding it as
-        UTF-8 while leaving ``<meta charset="EUC-JP">`` intact causes ``BeautifulSoup(..., "lxml")``
-        to mis-decode UTF-8 bytes as EUC-JP and silently truncate the document at the first Japanese
-        character in ``<title>``.
-        """
-        normalized = re.sub(
-            r'(<meta\b[^>]*\bcharset\s*=\s*["\']?)(?:euc-jp|euc_jp|shift_jis|shift-jis|sjis|cp932)(["\']?[^>]*>)',
-            r"\1utf-8\2",
-            content_str,
-            flags=re.IGNORECASE,
-        )
-        return normalized.encode("utf-8")
+        return normalize_playwright_html_charset(content_str)
 
     @staticmethod
     async def _reguide_fetch_with_playwright(url: str) -> bytes:

@@ -169,3 +169,20 @@ def build_chromium_launch_kwargs(
         launch_kwargs["executable_path"] = resolved
         logger.info("[PlaywrightFallback] Using resolved Chromium executable: %s", resolved)
     return launch_kwargs
+
+
+_NON_UTF8_META_CHARSET_RE = re.compile(
+    r'(<meta\b[^>]*\bcharset\s*=\s*["\']?)(?:euc-jp|euc_jp|shift_jis|shift-jis|sjis|cp932)(["\']?[^>]*>)',
+    flags=re.IGNORECASE,
+)
+
+
+def normalize_playwright_html_charset(content_str: str) -> bytes:
+    """Rewrite non-UTF-8 <meta charset> declarations before encoding Playwright DOM to UTF-8 bytes.
+
+    Playwright's ``page.content()`` always returns a decoded Python ``str``. Encoding it as UTF-8
+    while leaving ``<meta charset="EUC-JP">`` or ``Shift_JIS`` intact causes ``BeautifulSoup(..., "lxml")``
+    to mis-decode UTF-8 bytes and silently truncate the document at the first Japanese character.
+    """
+    normalized = _NON_UTF8_META_CHARSET_RE.sub(r"\1utf-8\2", content_str)
+    return normalized.encode("utf-8")
