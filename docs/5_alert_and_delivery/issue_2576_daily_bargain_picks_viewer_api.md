@@ -39,6 +39,9 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
 - `scripts/maintenance/backfill_viewer_property_index.py`:
   - `--batch-size`（デフォルト 500）、レジューム用 `--start-id`、日次割安ピックアップ先行同期用 `--recommended-only` をサポートする。
   - 長時間バッチ規約（Issue #2530）に従い `PeriodicProgressReporter` で 30 分間隔の進捗報告を行う。
+- `package.ml.viewer_service.query_viewer_properties_indexed`（Issue #2612）:
+  - フロントエンド側で取得ページから再集計している `price_dropped_count` / `unreviewed_count` について、約 28 万件全件を走査する `COUNT(*)` クエリを廃止し、取得済み `matched` から算出する。
+  - インデックスで高速集計できる `quarantined_count` と日次ピックアップ件数のみを 300 秒 TTL キャッシュ付きで取得する。
 
 ## 6. クエリ負荷軽減 ＆ サマリー集計 TTL キャッシュ仕様（Issue #2607）
 

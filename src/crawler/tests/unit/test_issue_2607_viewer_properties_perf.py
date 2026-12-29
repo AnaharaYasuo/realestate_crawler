@@ -103,21 +103,37 @@ def test_compute_daily_picks_summary_ignores_null_notified_at():
 def test_global_viewer_summary_ttl_cache_reuses_and_clears(monkeypatch):
     """TTL 有効時はサマリー集計がキャッシュされ、clear_viewer_summary_cache で再集計されること。"""
     monkeypatch.setenv("VIEWER_SUMMARY_CACHE_TTL_SECONDS", "60")
-    _create_index_row(1, price_drop_count=1)
+    _create_index_row(1, is_slack_notified=True)
 
     base_qs = ViewerPropertyIndex.objects.filter(is_published=True)
     first = _get_global_viewer_summary(base_qs)
-    assert first["price_dropped_count"] == 1
-    assert first["healthy_total"] == 1
+    assert first["daily_picks_count"] == 1
+    assert first["quarantined_count"] == 0
 
     # Add a second row while cache is warm -> cached value should be returned
-    _create_index_row(2, price_drop_count=2)
+    _create_index_row(2, is_slack_notified=True)
     cached = _get_global_viewer_summary(base_qs)
-    assert cached["price_dropped_count"] == 1
-    assert cached["healthy_total"] == 1
+    assert cached["daily_picks_count"] == 1
 
     # After clearing cache, fresh counts are returned
     clear_viewer_summary_cache()
     refreshed = _get_global_viewer_summary(base_qs)
-    assert refreshed["price_dropped_count"] == 2
-    assert refreshed["healthy_total"] == 2
+    assert refreshed["daily_picks_count"] == 2
+
+
+def test_query_viewer_properties_indexed_avoids_full_table_counts():
+    """Issue #2612: query_viewer_properties_indexed が全件 price_drop_count>0 の COUNT(*) を発行しないこと。"""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from package.ml.viewer_service import query_viewer_properties_indexed
+
+    _create_index_row(10, price_drop_count=2, is_slack_notified=True)
+    _create_index_row(11, price_drop_count=0, is_slack_notified=False)
+
+    with CaptureQueriesContext(connection) as ctx:
+        res = query_viewer_properties_indexed(user_email="", limit=10)
+
+    sqls = [q["sql"] for q in ctx.captured_queries]
+    assert not any("price_drop_count" in s and "COUNT(" in s.upper() for s in sqls)
+    assert res["summary"]["priceDroppedCount"] == 1
+    assert res["summary"]["unreviewedCount"] == 2

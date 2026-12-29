@@ -493,7 +493,7 @@ def _load_profile_dict(user_email: str, profile_id: int | None) -> dict[str, Any
 _SUMMARY_CACHE_LOCK = threading.Lock()
 _SUMMARY_CACHE_DATA: dict[str, Any] | None = None
 _SUMMARY_CACHE_TS: float = 0.0
-_DEFAULT_SUMMARY_CACHE_TTL_SECONDS = 30.0
+_DEFAULT_SUMMARY_CACHE_TTL_SECONDS = 300.0
 
 
 def _get_summary_cache_ttl_seconds() -> float:
@@ -553,7 +553,12 @@ def _compute_daily_picks_summary(
 def _get_global_viewer_summary(
     base_published: QuerySet[ViewerPropertyIndex],
 ) -> dict[str, Any]:
-    """公開中 ViewerPropertyIndex の全体サマリー件数を取得する（本番では30秒 TTL キャッシュ）。"""
+    """
+    公開中 ViewerPropertyIndex の軽量サマリー（インデックス集計のみ）を取得する（本番では300秒 TTL キャッシュ）。
+
+    Issue #2612: 約28万件全件を走査する price_drop_count__gt=0 / is_anomaly=False の COUNT(*) は
+    フロントエンド側で取得済みページから再集計しているため廃止し、タイムアウトを根絶する。
+    """
     global _SUMMARY_CACHE_DATA, _SUMMARY_CACHE_TS
     ttl = _get_summary_cache_ttl_seconds()
     now = time.monotonic()
@@ -563,19 +568,15 @@ def _get_global_viewer_summary(
                 return dict(_SUMMARY_CACHE_DATA)
 
     quarantined_count = base_published.filter(is_anomaly=True).count()
-    price_dropped_count = base_published.filter(is_anomaly=False, price_drop_count__gt=0).count()
     daily_picks_count, today_daily_picks_count, latest_notified_at = _compute_daily_picks_summary(
         base_published
     )
-    healthy_total = base_published.filter(is_anomaly=False).count()
 
     computed = {
         "quarantined_count": quarantined_count,
-        "price_dropped_count": price_dropped_count,
         "daily_picks_count": daily_picks_count,
         "today_daily_picks_count": today_daily_picks_count,
         "latest_notified_at": latest_notified_at,
-        "healthy_total": healthy_total,
     }
     if ttl > 0.0:
         with _SUMMARY_CACHE_LOCK:
@@ -601,20 +602,14 @@ def query_viewer_properties_indexed(
     base_published = ViewerPropertyIndex.objects.filter(is_published=True)
     global_summary = _get_global_viewer_summary(base_published)
     quarantined_count = global_summary["quarantined_count"]
-    price_dropped_count = global_summary["price_dropped_count"]
     daily_picks_count = global_summary["daily_picks_count"]
     today_daily_picks_count = global_summary["today_daily_picks_count"]
     latest_notified_at = global_summary["latest_notified_at"]
-    healthy_total = global_summary["healthy_total"]
 
     user_triages = {
         row.evaluation_id: row
         for row in ViewerPropertyTriage.objects.filter(user_email=user_email)
     }
-    reviewed_ids = {
-        eid for eid, tr in user_triages.items() if tr.status != STATUS_UNREVIEWED
-    }
-    unreviewed_count = max(0, healthy_total - len(reviewed_ids))
 
     is_daily_picks_mode = recommended_only or tab == "daily_picks"
     qs = _apply_basic_filters(
@@ -643,6 +638,8 @@ def query_viewer_properties_indexed(
     has_more = False
     last_idx: ViewerPropertyIndex | None = None
     near_pass_count = 0
+    unreviewed_count = 0
+    price_dropped_count = 0
 
     for idx in ordered[:fetch_window]:
         triage = user_triages.get(idx.evaluation_id)
@@ -659,6 +656,11 @@ def query_viewer_properties_indexed(
         if len(matched) < clamped_limit:
             matched.append(item)
             last_idx = idx
+            if not idx.is_anomaly:
+                if (triage.status if triage else STATUS_UNREVIEWED) == STATUS_UNREVIEWED:
+                    unreviewed_count += 1
+                if (idx.price_drop_count or 0) > 0:
+                    price_dropped_count += 1
         else:
             has_more = True
             break
