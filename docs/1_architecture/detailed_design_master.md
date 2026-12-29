@@ -1186,3 +1186,9 @@ stateDiagram-v2
 ### RE-Guide Playwright フォールバック文字コード正規化 (#2463)
 - `ReguideInvestmentParser._reguide_fetch_with_playwright` は `page.content()`（Python `str`）を UTF-8 バイト列へエンコードする前に、HTML 内の `<meta charset="EUC-JP">` 等の非 UTF-8 宣言を `utf-8` へ正規化する（`_normalize_playwright_html_charset`）。
 - これにより、後段の `BeautifulSoup(..., "lxml")` が UTF-8 バイト列を EUC-JP として誤解釈し最初の日本語文字で HTML パースを打ち切る（192 バイト化・0 件失敗）不具合を防止する。
+
+
+### クローラー・インフラ技術的再発防止策 (#2623)
+- **Kenbiya 503 リカバリの `wan_pp2` 早期切替**: `KenbiyaParserBase._rotate_pppoe_ip` は `wait_sec > 30s`（`wan_pp1` 600秒待機）を15秒チャンクに分割して `resolve_kenbiya_route_for_url(trigger_url).interface` を再評価し、一覧巡回完了により `wan_pp2` が利用可能になった時点で `wan_pp1` 待機ループを即座に打ち切る。
+- **Playwright 文字コード正規化の共通化**: `package.utils.playwright_utils.normalize_playwright_html_charset` として共通化し、`ReguideInvestmentParser` 等の非 UTF-8 サイトで `lxml` 途中打ち切りを防止する。
+- **安全なルーター PPPoE 確認・切替ツール**: `src/crawler/scripts/ops/router_pppoe_tool.py` を用意し、`.env` 自動読込・読み取り専用 `--status` 確認・`uci.apply(0)`＋再読み取り検証付き `--swap` を提供する。
