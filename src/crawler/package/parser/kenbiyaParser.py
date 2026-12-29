@@ -803,12 +803,11 @@ class KenbiyaParserBase(ParserBase):
             launch_kwargs["proxy"] = pw_proxy
             logging.info("Kenbiya Playwright launched with residential proxy")
 
-        # ギガ浪費防止・メモリ削減: 画像、フォント、メディア、スタイルシート等の不要アセットを全URL対象で遮断 (Issue #1484, #1486)
+        # ギガ浪費防止・メモリ削減: 画像、フォント、メディア、スタイルシート等の不要アセットをルート遮断 (Issue #1484, #1486)
         STATIC_ASSET_PATTERN = re.compile(
             r"\.(png|jpg|jpeg|gif|webp|svg|ico|css|woff2?|ttf|eot)(\?.*)?$",
             re.IGNORECASE,
         )
-        ALL_URL_PATTERN = re.compile(r".*")
 
         async def _block_unnecessary_resources(route: Any) -> None:
             req = route.request
@@ -838,7 +837,7 @@ class KenbiyaParserBase(ParserBase):
                     )
                     page = await context.new_page()
                     await page.route(
-                        ALL_URL_PATTERN,
+                        STATIC_ASSET_PATTERN,
                         _block_unnecessary_resources,
                     )
                     try:
