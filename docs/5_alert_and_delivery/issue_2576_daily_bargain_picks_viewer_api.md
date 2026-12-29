@@ -52,3 +52,16 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
 - **全体サマリー集計のプロセス内 TTL キャッシュ (`_get_global_viewer_summary`)**:
   - 毎リクエスト実行される公開中件数・隔離件数・値下げ件数・日次ピックアップ件数の `COUNT(*)` 集計にデフォルト 30 秒のプロセス内 TTL キャッシュ（環境変数 `VIEWER_SUMMARY_CACHE_TTL_SECONDS` で調整可能、`pytest` 実行時は 0 秒で自動バイパス）を導入し、並列リクエスト時の Cloud SQL ディスク I/O 負荷を軽減する。
 
+## 7. 日次 3 段自動差分同期 ＆ 週次フルリコンサイル仕様（Issue #2615）
+
+`ViewerPropertyIndex`（マテリアライズドビュー相当）と元テーブル群の鮮度・整合性を漏れゼロで維持するため、`run_ml_pipeline.py` の独立ステップ（`Step 4.5/5`: 前段の成否に関わらず毎日実行）として以下を組み込む：
+
+1. **状態・存在の完全突合（月〜土・日曜共通）**:
+   - `reconcile_delisted_viewer_index`: `PropertyEvaluation` で `is_published=False` または `duplicate_of IS NOT NULL` となった行を SQL 1 本で `ViewerPropertyIndex.is_published=False` へ一括反映。
+   - `sync_missing_or_revived_viewer_index`: `PropertyEvaluation` で公開中かつ非重複なのに `ViewerPropertyIndex` に未登録または `is_published=False` の行（新着・オンデマンド評価・名寄せ昇格・前日失敗分）を `LEFT JOIN` で全件回収。
+2. **4 条件の複合差分 Upsert（月〜土 `--mode delta --lookback-hours 36`）**:
+   - `analyzed_at` / `last_recrawled_at` / `slack_notified_at` / `PropertyPriceHistory.recorded_at` のいずれかが直近 36 時間以内に更新された公開中レコードを一括 `bulk_create(update_conflicts=True)`。
+3. **時間経過・外部マスタ吸収**:
+   - `increment_stale_days_on_market`: 当日 JST 未同期（`synced_at < start_of_today_jst`）の公開中レコードに対して冪等に `days_on_market` を +1 加算。
+   - 日曜 JST は自動で `--mode full --batch-size 1000`（週次フルリコンサイル）を実行し、`StationPotential` マスタ更新・年またぎ `age_years`・手動メンテナンス変更を最終的に吸収する。
+

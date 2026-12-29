@@ -496,6 +496,35 @@ def _build_potentials_sync_cmd(scripts_dir: str) -> list[str]:
     return cmd
 
 
+def _build_viewer_index_sync_cmd(
+    scripts_dir: str,
+    *,
+    now_jst: datetime.datetime | None = None,
+    force_full: bool = False,
+) -> tuple[list[str], str]:
+    """ViewerPropertyIndex 同期コマンドを返す（月〜土: 3段日次差分同期、日曜 JST: 週次フルリコンサイル, Issue #2615）。"""
+    ref_jst = now_jst or datetime.datetime.now(JST)
+    script_path = os.path.join(scripts_dir, "maintenance", "backfill_viewer_property_index.py")
+    if force_full or ref_jst.weekday() == 6:
+        return (
+            [sys.executable, script_path, "--mode", "full", "--batch-size", "1000"],
+            "Weekly Full Reconcile",
+        )
+    return (
+        [
+            sys.executable,
+            script_path,
+            "--mode",
+            "delta",
+            "--lookback-hours",
+            "36",
+            "--batch-size",
+            "500",
+        ],
+        "Daily 3-Tier Delta Sync",
+    )
+
+
 def _run_self_healing_recrawl_and_validation(
     maintenance_dir: str,
     debug_tools_dir: str,
@@ -667,6 +696,12 @@ def main(argv=None):
         type=int,
         default=int(os.getenv("BULK_EVAL_CONCURRENCY", "1")),
         help="Concurrency for bulk ML evaluation in Step 4 (default: BULK_EVAL_CONCURRENCY or 1, Issue #1683)",
+    )
+    parser.add_argument(
+        "--skip-viewer-index-sync",
+        action="store_true",
+        default=False,
+        help="Skip ViewerPropertyIndex daily delta / weekly full sync step (Issue #2615)",
     )
     args = parser.parse_args(argv)
     init_new_relic()
@@ -843,6 +878,20 @@ def main(argv=None):
             pipeline_failed_steps,
             recommendation_delivered=False,
         )
+
+        # Step 4.5/5: ViewerPropertyIndex 日次3段差分同期 / 日曜週次フルリコンサイル (Issue #2615)
+        if not args.skip_viewer_index_sync:
+            vpi_cmd, vpi_mode_label = _build_viewer_index_sync_cmd(scripts_dir)
+            _run_resilient_step(
+                vpi_cmd,
+                f"Step 4.5/5: ViewerPropertyIndex Sync ({vpi_mode_label})",
+                pipeline_failed_steps,
+                recommendation_delivered=recommendation_succeeded,
+            )
+        else:
+            logger.info(
+                "⏩ [SKIP] Step 4.5/5: ViewerPropertyIndex sync skipped (--skip-viewer-index-sync)."
+            )
 
         # 割安物件通知直後の材料探索・指示書更新・重複抑止付きIssue同期 (Issue #1498, #1849)
         try:
