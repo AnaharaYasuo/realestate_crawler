@@ -393,6 +393,14 @@ class KenbiyaParserBase(ParserBase):
             old_ip = _get_wan_pppoe_ip(interface=iface)
             for attempt in range(1, max_attempts + 1):
                 if attempt > 1:
+                    if interface is None:
+                        current_iface = resolve_kenbiya_route_for_url(trigger_url).interface
+                        if current_iface and current_iface != iface:
+                            logging.info(
+                                f"[Kenbiya503Recovery] Preferred interface switched ({iface} -> {current_iface}) "
+                                f"for {trigger_url}; aborting {iface} rotation loop and resuming."
+                            )
+                            break
                     with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
                         now_wall = time.time()
                         state = cls._read_shared_state(state_path)
@@ -407,8 +415,26 @@ class KenbiyaParserBase(ParserBase):
                     f"disconnecting {iface} and sleeping {wait_sec:.0f}s..."
                 )
                 disconnect_wan_pppoe(interface=iface)
+                switched_during_wait = False
                 if wait_sec > 0:
-                    await asyncio.sleep(wait_sec)
+                    if interface is None and wait_sec > 30.0:
+                        remaining_wait = float(wait_sec)
+                        while remaining_wait > 0:
+                            chunk = min(15.0, remaining_wait)
+                            await asyncio.sleep(chunk)
+                            remaining_wait -= chunk
+                            current_iface = resolve_kenbiya_route_for_url(trigger_url).interface
+                            if current_iface and current_iface != iface:
+                                logging.info(
+                                    f"[Kenbiya503Recovery] Preferred interface switched ({iface} -> {current_iface}) "
+                                    f"during {wait_sec:.0f}s wait for {trigger_url}; aborting {iface} wait and resuming."
+                                )
+                                switched_during_wait = True
+                                break
+                    else:
+                        await asyncio.sleep(wait_sec)
+                if switched_during_wait:
+                    break
                 logging.info(
                     f"[Kenbiya503Recovery] Reconnecting {iface} and reloading routing "
                     f"(attempt {attempt}/{max_attempts})..."
