@@ -1164,6 +1164,9 @@ AI定性評価（`report_generator.py`）ではプロンプトに上記除外ル
   - **実テーブル名整合 ＆ 同期日時解決 (Issue #2595)**:
     - 全 11 マスタの集計対象テーブル名は実 Django モデルの `db_table`（将来推計人口は `municipal_future_potential`）と完全一致させ、静的 SQL リテラルのみで件数を取得する。
     - `last_synced_at` は `ExternalDataSyncAudit.dataset_key`（`rent_cap_rates`, `land_prices`, `hazard_map`, `urban_zones`, `stations`, `estat`, `future_pop`, `macro`, `building_master`）からマッピング解決し、監査レコード未登録かつ `updated_at` カラムを持つマスタテーブルは静的 SQL の `SELECT MAX(updated_at)` へフォールバックする。
+  - **保有参照マスタ詳細レコード閲覧エンドポイント (`GET /api/viewer/reference-masters/<master_key>`, Issue #2603)**:
+    - `routes/reference_master_viewer.py` の静的ホワイトリスト（全 11 マスタの Django モデル・表示カラム・検索対象カラム・デフォルトソート順）に基づき、キーワード部分一致検索 (`q`, 最大 100 文字) とページネーション (`limit` 1〜200 / `offset` >= 0) に対応したレコード一覧を返却する。
+    - 未登録の `master_key` には `404` を返し、すべてのクエリを Django ORM で安全にパラメータバインドする。
   - OpenAPI 3.0 定義（`docs/api/openapi.yaml`）を `generate_swagger_spec.py` により同期維持する。
 
 ---

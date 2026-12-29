@@ -1292,6 +1292,67 @@ def get_viewer_valuation_model_config():
         close_old_connections()
 
 
+def _build_reference_master_meta_map() -> dict[str, dict[str, Any]]:
+    audit_map: dict[str, str] = {}
+    try:
+        from package.models.external_data_sync_audit import ExternalDataSyncAudit
+
+        for rec in ExternalDataSyncAudit.objects.all().values("dataset_key", "last_synced_at"):
+            dt = rec.get("last_synced_at")
+            if rec.get("dataset_key") and dt is not None:
+                audit_map[str(rec["dataset_key"])] = dt.isoformat()
+    except Exception:  # noqa: BLE001
+        audit_map = {}
+
+    return {
+        key: {
+            "key": key,
+            "label": label,
+            "category": category,
+            "table": table,
+            "schedule": schedule,
+            "usage": usage,
+            "last_synced_at": _resolve_master_last_synced_at(key, table, audit_map),
+        }
+        for key, label, category, table, schedule, usage in _REFERENCE_MASTER_SPECS
+    }
+
+
+@viewer_api_bp.route(
+    "/api/viewer/reference-masters/<string:master_key>",
+    methods=["GET", "OPTIONS"],
+)
+def get_viewer_reference_master_detail(master_key: str):
+    """Return paginated and searchable records for a whitelisted external reference master (Issue #2603)."""
+    close_old_connections()
+    try:
+        from routes.reference_master_viewer import (
+            build_reference_master_detail_payload,
+            parse_detail_pagination,
+        )
+
+        limit, offset = parse_detail_pagination(
+            request.args.get("limit"),
+            request.args.get("offset"),
+        )
+        q = str(request.args.get("q") or "")
+        payload = build_reference_master_detail_payload(
+            master_key,
+            _build_reference_master_meta_map(),
+            q=q,
+            limit=limit,
+            offset=offset,
+        )
+        if payload is None:
+            return _error_response("Unknown reference master key.", 404)
+        return jsonify(payload), 200
+    except Exception:
+        logger.exception("Failed to query reference master detail for %s", master_key)
+        return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+    finally:
+        close_old_connections()
+
+
 @viewer_api_bp.route(
     "/api/viewer/properties/<int:evaluation_id>/dcf-breakdown",
     methods=["GET", "OPTIONS"],
