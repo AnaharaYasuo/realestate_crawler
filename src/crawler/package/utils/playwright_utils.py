@@ -843,6 +843,40 @@ class DynamicPlaywrightSlotGate:
             min_reserve_mb=self.reserve_mb,
         )
 
+    def _evaluate_slot_attempt(
+        self,
+        now: float,
+        avail_mb: float | None,
+        wait_started: float | None,
+        gc_ran: bool,
+    ) -> tuple[bool, float | None, float | None, bool]:
+        """Evaluate a single acquisition pass under ``self._cond``.
+
+        Returns ``(acquired, custom_wait_sec, next_wait_started, next_gc_ran)``.
+        """
+        limit = self.evaluate_limit(avail_mb, now=now)
+        if limit > 0 and self._active < limit:
+            granted, wait_sec, token, adj_avail = self._try_reserve_slot(now, avail_mb)
+            if granted:
+                self._grant_slot(now, token)
+                return True, None, wait_started, gc_ran
+            if wait_sec > 0:
+                return False, wait_sec, wait_started, gc_ran
+            limit = self.evaluate_limit(adj_avail, now=now)
+
+        if limit != 0:
+            return False, None, None, gc_ran
+
+        if not gc_ran:
+            gc.collect()
+            gc_ran = True
+        if wait_started is None:
+            return False, None, now, gc_ran
+        if self._can_bypass_memory_pause(wait_started, now, avail_mb):
+            self._grant_slot(now, None)
+            return True, None, wait_started, gc_ran
+        return False, None, wait_started, gc_ran
+
     async def __aenter__(self) -> Self:
         wait_started: float | None = None
         gc_ran = False
@@ -850,31 +884,12 @@ class DynamicPlaywrightSlotGate:
             while True:
                 now = self._clock()
                 avail_mb = self._memory_reader()
-                limit = self.evaluate_limit(avail_mb, now=now)
-
-                if limit > 0 and self._active < limit:
-                    granted, wait_sec, token, adj_avail = self._try_reserve_slot(now, avail_mb)
-                    if granted:
-                        return self._grant_slot(now, token)
-                    if wait_sec > 0:
-                        await self._wait_for_recheck(wait_sec)
-                        continue
-                    limit = self.evaluate_limit(adj_avail, now=now)
-
-                if limit != 0:
-                    wait_started = None
-                    await self._wait_for_recheck()
-                    continue
-
-                if not gc_ran:
-                    gc.collect()
-                    gc_ran = True
-                if wait_started is None:
-                    wait_started = now
-                elif self._can_bypass_memory_pause(wait_started, now, avail_mb):
-                    return self._grant_slot(now, None)
-
-                await self._wait_for_recheck()
+                acquired, custom_wait, wait_started, gc_ran = self._evaluate_slot_attempt(
+                    now, avail_mb, wait_started, gc_ran
+                )
+                if acquired:
+                    return self
+                await self._wait_for_recheck(custom_wait)
 
     async def __aexit__(
         self,
