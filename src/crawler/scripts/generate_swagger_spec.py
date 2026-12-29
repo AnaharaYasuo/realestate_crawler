@@ -510,8 +510,9 @@ def _get_viewer_api_paths():
                 "summary": "単一物件の10年DCF理論価格 完全計算内訳を取得",
                 "description": (
                     "対象評価レコードの元物件データから決定論的・AI不使用で10年保有DCF理論価格を再算出し、"
-                    "10年純収益PV・10年後出口PV（収益復帰価格 vs 土地建物残存フロア・解体費）・初期改修/開発費・"
-                    "採用前提パラメータ・1〜10年次キャッシュフロー推移を返却します (Issue #2599)。"
+                    "10年純収益PV・10年後出口PV（収益復帰価格 vs 土地建物残存フロア・解体費、"
+                    "および10年後土地・建物売却価格の算出根拠 land_basis / building_basis）・初期改修/開発費・"
+                    "採用前提パラメータ・1〜10年次キャッシュフロー推移を返却します (Issue #2599, #2625)。"
                 ),
                 "security": viewer_security,
                 "parameters": [
@@ -1227,7 +1228,7 @@ def get_openapi_spec_dict():
                                                     },
                                                     "dcf_breakdown": {
                                                         "type": "object",
-                                                        "description": "10年保有DCF理論価格の完全計算内訳（10年純収益PV・10年後出口PV・解体費・年次CF推移）"
+                                                        "description": "10年保有DCF理論価格の完全計算内訳（10年純収益PV・10年後出口PV・10年後土地/建物売却根拠 land_basis/building_basis・解体費・年次CF推移）"
                                                     }
                                                 }
                                             }
@@ -1683,7 +1684,7 @@ def get_openapi_spec_dict():
                                     },
                                     "dcf_breakdown": {
                                         "type": "object",
-                                        "description": "10年保有DCF理論価格の完全計算内訳（10年純収益PV・10年後出口PV・解体費・年次CF推移）"
+                                        "description": "10年保有DCF理論価格の完全計算内訳（10年純収益PV・10年後出口PV・10年後土地/建物売却根拠 land_basis/building_basis・解体費・年次CF推移）"
                                     },
                                     "message": {
                                         "type": "string",

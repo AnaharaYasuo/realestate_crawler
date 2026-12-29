@@ -117,6 +117,84 @@ class DCFYearlyCashFlow:
 
 
 @dataclass(slots=True, frozen=True)
+class DCFLandResidualBasis:
+    """10年後土地売却価格（残存価値）の算出根拠 (万円, Issue #2625)"""
+
+    valuation_mode: str  # "mansion_land_share" | "direct_land_appraisal"
+    area_m2: float
+    area_is_estimated: bool
+    mansion_land_share_ratio: float
+    effective_land_area_m2: float
+    avg_land_price_yen_m2: int
+    land_unit_price_man_per_m2: float
+    scale_discount: float
+    road_frontage_mult: float
+    rights_label: str
+    rights_ratio: float
+    unbuildable_discount: float
+    effective_land_price_multiplier: float
+    land_residual_man: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "valuation_mode": self.valuation_mode,
+            "area_m2": self.area_m2,
+            "area_is_estimated": self.area_is_estimated,
+            "mansion_land_share_ratio": self.mansion_land_share_ratio,
+            "effective_land_area_m2": self.effective_land_area_m2,
+            "avg_land_price_yen_m2": self.avg_land_price_yen_m2,
+            "land_unit_price_man_per_m2": self.land_unit_price_man_per_m2,
+            "scale_discount": self.scale_discount,
+            "road_frontage_mult": self.road_frontage_mult,
+            "rights_label": self.rights_label,
+            "rights_ratio": self.rights_ratio,
+            "unbuildable_discount": self.unbuildable_discount,
+            "effective_land_price_multiplier": self.effective_land_price_multiplier,
+            "land_residual_man": self.land_residual_man,
+        }
+
+
+@dataclass(slots=True, frozen=True)
+class DCFBuildingResidualBasis:
+    """10年後建物売却価格（残存価値または解体費）の算出根拠 (万円, Issue #2625)"""
+
+    valuation_mode: str  # "depreciated_replacement" | "demolition_cost" | "mansion_zero_residual" | "tochi_dev_new_build"
+    structure: str
+    lifespan_years: int
+    current_age_years: float
+    age_at_year10_years: float
+    remaining_life_y10_years: float
+    remaining_ratio_y10: float
+    area_m2: float
+    area_is_estimated: bool
+    replacement_unit_cost_man_per_m2: float
+    demolition_unit_cost_man_per_m2: float
+    min_demolition_cost_man: float
+    min_demolition_floor_applied: bool
+    bldg_residual_y10_man: float
+    demolition_cost_man: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "valuation_mode": self.valuation_mode,
+            "structure": self.structure,
+            "lifespan_years": self.lifespan_years,
+            "current_age_years": self.current_age_years,
+            "age_at_year10_years": self.age_at_year10_years,
+            "remaining_life_y10_years": self.remaining_life_y10_years,
+            "remaining_ratio_y10": self.remaining_ratio_y10,
+            "area_m2": self.area_m2,
+            "area_is_estimated": self.area_is_estimated,
+            "replacement_unit_cost_man_per_m2": self.replacement_unit_cost_man_per_m2,
+            "demolition_unit_cost_man_per_m2": self.demolition_unit_cost_man_per_m2,
+            "min_demolition_cost_man": self.min_demolition_cost_man,
+            "min_demolition_floor_applied": self.min_demolition_floor_applied,
+            "bldg_residual_y10_man": self.bldg_residual_y10_man,
+            "demolition_cost_man": self.demolition_cost_man,
+        }
+
+
+@dataclass(slots=True, frozen=True)
 class DCFTerminalValueBreakdown:
     """10年後出口価値（ターミナルバリュー）算出内訳 (万円, Issue #2599)"""
 
@@ -138,6 +216,8 @@ class DCFTerminalValueBreakdown:
     physical_floor_tv_net_man: float
     physical_floor_haircut_ratio: float
     physical_floor_haircut_tv_man: float
+    land_basis: DCFLandResidualBasis | None = None
+    building_basis: DCFBuildingResidualBasis | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -159,6 +239,8 @@ class DCFTerminalValueBreakdown:
             "physical_floor_tv_net_man": self.physical_floor_tv_net_man,
             "physical_floor_haircut_ratio": self.physical_floor_haircut_ratio,
             "physical_floor_haircut_tv_man": self.physical_floor_haircut_tv_man,
+            "land_basis": self.land_basis.to_dict() if self.land_basis is not None else None,
+            "building_basis": self.building_basis.to_dict() if self.building_basis is not None else None,
         }
 
 
@@ -716,34 +798,82 @@ def calculate_expected_yields(
     return round(gross_yield, 2), round(net_yield, 2), vacancy_rate, dcf_opex_ratio
 
 
-def _resolve_rights_ratio(combined_text: str, chikunen: float) -> float:
+def _resolve_rights_info(combined_text: str, chikunen: float) -> tuple[str, float]:
     if "底地" in combined_text or "貸地" in combined_text:
-        return 0.20
+        return "底地・貸地", 0.20
     if "定期" in combined_text or "定借" in combined_text:
         rem = max(0.20, (50.0 - chikunen) / 50.0) if chikunen > 0 else 0.50
-        return 0.70 * rem
+        return "定期借地", 0.70 * rem
     if any(k in combined_text for k in ("借地", "地上権", "賃借")):
-        return 0.65
-    return 1.0
+        return "普通借地", 0.65
+    return "所有権", 1.0
 
 
-def _calc_land_residual_man(ctx: _PropertyContext) -> float:
-    rights_ratio = _resolve_rights_ratio(ctx.combined_text, ctx.chikunen)
+def _resolve_rights_ratio(combined_text: str, chikunen: float) -> float:
+    return _resolve_rights_info(combined_text, chikunen)[1]
+
+
+def _calc_land_residual_with_basis(ctx: _PropertyContext) -> tuple[float, DCFLandResidualBasis]:
+    rights_label, rights_ratio = _resolve_rights_info(ctx.combined_text, ctx.chikunen)
     unbuildable_discount = 0.55 if TERM_UNBUILDABLE in ctx.combined_text else 1.0
+    unit_price_man = ctx.avg_land_price / 10000.0
     if ctx.norm_type == PTYPE_MANSION:
-        eff_area = ctx.senyu_area if ctx.senyu_area > 0.0 else 55.0
-        return (eff_area * 0.20) * (ctx.avg_land_price / 10000.0) * rights_ratio * unbuildable_discount
-    eff_land = ctx.tochi_area if ctx.tochi_area > 0.0 else 100.0
+        area_is_estimated = ctx.senyu_area <= 0.0
+        eff_area = ctx.senyu_area if not area_is_estimated else 55.0
+        share_ratio = 0.20
+        eff_land_area = eff_area * share_ratio
+        land_man = eff_land_area * unit_price_man * rights_ratio * unbuildable_discount
+        basis = DCFLandResidualBasis(
+            valuation_mode="mansion_land_share",
+            area_m2=round(eff_area, 1),
+            area_is_estimated=area_is_estimated,
+            mansion_land_share_ratio=share_ratio,
+            effective_land_area_m2=round(eff_land_area, 2),
+            avg_land_price_yen_m2=round(ctx.avg_land_price),
+            land_unit_price_man_per_m2=round(unit_price_man, 2),
+            scale_discount=1.0,
+            road_frontage_mult=1.0,
+            rights_label=rights_label,
+            rights_ratio=round(rights_ratio, 4),
+            unbuildable_discount=round(unbuildable_discount, 4),
+            effective_land_price_multiplier=1.0,
+            land_residual_man=round(land_man, 1),
+        )
+        return land_man, basis
+
+    area_is_estimated = ctx.tochi_area <= 0.0
+    eff_land = ctx.tochi_area if not area_is_estimated else 100.0
     shigaika_discount = float(ctx.effective_land_price_multiplier)
-    return (
+    land_man = (
         eff_land
-        * (ctx.avg_land_price / 10000.0)
+        * unit_price_man
         * ctx.scale_discount
         * ctx.road_frontage_mult
         * rights_ratio
         * unbuildable_discount
         * shigaika_discount
     )
+    basis = DCFLandResidualBasis(
+        valuation_mode="direct_land_appraisal",
+        area_m2=round(eff_land, 1),
+        area_is_estimated=area_is_estimated,
+        mansion_land_share_ratio=1.0,
+        effective_land_area_m2=round(eff_land, 1),
+        avg_land_price_yen_m2=round(ctx.avg_land_price),
+        land_unit_price_man_per_m2=round(unit_price_man, 2),
+        scale_discount=round(ctx.scale_discount, 4),
+        road_frontage_mult=round(ctx.road_frontage_mult, 4),
+        rights_label=rights_label,
+        rights_ratio=round(rights_ratio, 4),
+        unbuildable_discount=round(unbuildable_discount, 4),
+        effective_land_price_multiplier=round(shigaika_discount, 4),
+        land_residual_man=round(land_man, 1),
+    )
+    return land_man, basis
+
+
+def _calc_land_residual_man(ctx: _PropertyContext) -> float:
+    return _calc_land_residual_with_basis(ctx)[0]
 
 
 def _estimate_tochi_dev_residual_and_capex(
@@ -751,7 +881,7 @@ def _estimate_tochi_dev_residual_and_capex(
     ctx: _PropertyContext,
     lifespan: float,
     unit_cost: float,
-) -> tuple[float, float]:
+) -> tuple[float, float, float, float]:
     rentable_area, _ = _resolve_rent_areas(property_obj, ctx)
     gross_build_area = rentable_area / _RENTABLE_RATIO_DEV
     dev_cost_man = gross_build_area * max(22.0, unit_cost * 1.08)
@@ -759,7 +889,116 @@ def _estimate_tochi_dev_residual_and_capex(
         dev_cost_man += 180.0
     rem_y10 = max(0.15, (lifespan - 10.0) / max(1.0, lifespan))
     bldg_y10 = gross_build_area * unit_cost * rem_y10
-    return bldg_y10, dev_cost_man
+    return bldg_y10, dev_cost_man, gross_build_area, rem_y10
+
+
+def _estimate_y10_residuals_and_initial_capex_with_basis(
+    property_obj: Any,
+    ctx: _PropertyContext,
+) -> tuple[float, float, float, DCFLandResidualBasis, DCFBuildingResidualBasis]:
+    """(10年後土地残存価値[万], 10年後建物残存価値[万], 初期CapEx・開発建築費[万], 土地根拠, 建物根拠)"""
+    land_man, land_basis = _calc_land_residual_with_basis(ctx)
+    lifespan = float(LIFESPAN.get(ctx.kouzou_cat, 30))
+    unit_cost = float(REPLACEMENT_COSTS.get(ctx.kouzou_cat, 20.0))
+    demo_unit_cost = float(
+        _DEMOLITION_UNIT_COST_MAN.get(ctx.kouzou_cat, _DEMOLITION_UNIT_COST_MAN[STRUCT_DEFAULT])
+    )
+
+    if ctx.norm_type == PTYPE_TOCHI:
+        bldg_y10, dev_cost_man, gross_build_area, rem_y10 = _estimate_tochi_dev_residual_and_capex(
+            property_obj, ctx, lifespan, unit_cost
+        )
+        bldg_basis = DCFBuildingResidualBasis(
+            valuation_mode="tochi_dev_new_build",
+            structure=ctx.kouzou_cat,
+            lifespan_years=int(lifespan),
+            current_age_years=0.0,
+            age_at_year10_years=float(_HOLDING_YEARS),
+            remaining_life_y10_years=round(max(0.0, lifespan - float(_HOLDING_YEARS)), 1),
+            remaining_ratio_y10=round(rem_y10, 4),
+            area_m2=round(gross_build_area, 1),
+            area_is_estimated=ctx.tochi_area <= 0.0,
+            replacement_unit_cost_man_per_m2=round(unit_cost, 2),
+            demolition_unit_cost_man_per_m2=round(demo_unit_cost, 2),
+            min_demolition_cost_man=float(_MIN_DEMOLITION_COST_MAN),
+            min_demolition_floor_applied=False,
+            bldg_residual_y10_man=round(bldg_y10, 1),
+            demolition_cost_man=0.0,
+        )
+        return land_man, bldg_y10, dev_cost_man, land_basis, bldg_basis
+
+    raw_bldg = ctx.senyu_area if ctx.norm_type == PTYPE_MANSION else ctx.tatemono_area
+    bldg_area_estimated = raw_bldg <= 0.0
+    bldg_area = raw_bldg if not bldg_area_estimated else 60.0
+    age_y10 = ctx.chikunen + float(_HOLDING_YEARS)
+    if age_y10 >= lifespan:
+        if ctx.norm_type == PTYPE_MANSION:
+            bldg_y10 = 0.0
+            bldg_basis = DCFBuildingResidualBasis(
+                valuation_mode="mansion_zero_residual",
+                structure=ctx.kouzou_cat,
+                lifespan_years=int(lifespan),
+                current_age_years=round(ctx.chikunen, 1),
+                age_at_year10_years=round(age_y10, 1),
+                remaining_life_y10_years=0.0,
+                remaining_ratio_y10=0.0,
+                area_m2=round(bldg_area, 1),
+                area_is_estimated=bldg_area_estimated,
+                replacement_unit_cost_man_per_m2=round(unit_cost, 2),
+                demolition_unit_cost_man_per_m2=round(demo_unit_cost, 2),
+                min_demolition_cost_man=float(_MIN_DEMOLITION_COST_MAN),
+                min_demolition_floor_applied=False,
+                bldg_residual_y10_man=0.0,
+                demolition_cost_man=0.0,
+            )
+        else:
+            raw_demo = bldg_area * demo_unit_cost
+            demo_cost = max(_MIN_DEMOLITION_COST_MAN, raw_demo)
+            bldg_y10 = -demo_cost
+            bldg_basis = DCFBuildingResidualBasis(
+                valuation_mode="demolition_cost",
+                structure=ctx.kouzou_cat,
+                lifespan_years=int(lifespan),
+                current_age_years=round(ctx.chikunen, 1),
+                age_at_year10_years=round(age_y10, 1),
+                remaining_life_y10_years=0.0,
+                remaining_ratio_y10=0.0,
+                area_m2=round(bldg_area, 1),
+                area_is_estimated=bldg_area_estimated,
+                replacement_unit_cost_man_per_m2=round(unit_cost, 2),
+                demolition_unit_cost_man_per_m2=round(demo_unit_cost, 2),
+                min_demolition_cost_man=float(_MIN_DEMOLITION_COST_MAN),
+                min_demolition_floor_applied=raw_demo < _MIN_DEMOLITION_COST_MAN,
+                bldg_residual_y10_man=round(bldg_y10, 1),
+                demolition_cost_man=round(demo_cost, 1),
+            )
+    else:
+        rem_life = lifespan - age_y10
+        rem_ratio = rem_life / lifespan
+        bldg_y10 = bldg_area * unit_cost * rem_ratio
+        bldg_basis = DCFBuildingResidualBasis(
+            valuation_mode="depreciated_replacement",
+            structure=ctx.kouzou_cat,
+            lifespan_years=int(lifespan),
+            current_age_years=round(ctx.chikunen, 1),
+            age_at_year10_years=round(age_y10, 1),
+            remaining_life_y10_years=round(rem_life, 1),
+            remaining_ratio_y10=round(rem_ratio, 4),
+            area_m2=round(bldg_area, 1),
+            area_is_estimated=bldg_area_estimated,
+            replacement_unit_cost_man_per_m2=round(unit_cost, 2),
+            demolition_unit_cost_man_per_m2=round(demo_unit_cost, 2),
+            min_demolition_cost_man=float(_MIN_DEMOLITION_COST_MAN),
+            min_demolition_floor_applied=False,
+            bldg_residual_y10_man=round(bldg_y10, 1),
+            demolition_cost_man=0.0,
+        )
+
+    reno_tier = str(_get_val(property_obj, "renovation_budget_tier", "") or "")
+    init_capex = _RENO_CAPEX_MAN.get(reno_tier, 0.0)
+    if init_capex <= 0.0 and ctx.chikunen >= 32.0:
+        init_capex = min(350.0, bldg_area * 1.8)
+    return land_man, bldg_y10, init_capex, land_basis, bldg_basis
 
 
 def _estimate_y10_residuals_and_initial_capex(
@@ -767,29 +1006,9 @@ def _estimate_y10_residuals_and_initial_capex(
     ctx: _PropertyContext,
 ) -> tuple[float, float, float]:
     """(10年後土地残存価値[万], 10年後建物残存価値[万], 初期CapEx・開発建築費[万])"""
-    land_man = _calc_land_residual_man(ctx)
-    lifespan = float(LIFESPAN.get(ctx.kouzou_cat, 30))
-    unit_cost = float(REPLACEMENT_COSTS.get(ctx.kouzou_cat, 20.0))
-
-    if ctx.norm_type == PTYPE_TOCHI:
-        bldg_y10, dev_cost_man = _estimate_tochi_dev_residual_and_capex(property_obj, ctx, lifespan, unit_cost)
-        return land_man, bldg_y10, dev_cost_man
-
-    raw_bldg = ctx.senyu_area if ctx.norm_type == PTYPE_MANSION else ctx.tatemono_area
-    bldg_area = raw_bldg if raw_bldg > 0.0 else 60.0
-    age_y10 = ctx.chikunen + float(_HOLDING_YEARS)
-    if age_y10 >= lifespan:
-        demo_unit_cost = float(
-            _DEMOLITION_UNIT_COST_MAN.get(ctx.kouzou_cat, _DEMOLITION_UNIT_COST_MAN[STRUCT_DEFAULT])
-        )
-        bldg_y10 = 0.0 if ctx.norm_type == PTYPE_MANSION else -max(_MIN_DEMOLITION_COST_MAN, bldg_area * demo_unit_cost)
-    else:
-        bldg_y10 = bldg_area * unit_cost * ((lifespan - age_y10) / lifespan)
-
-    reno_tier = str(_get_val(property_obj, "renovation_budget_tier", "") or "")
-    init_capex = _RENO_CAPEX_MAN.get(reno_tier, 0.0)
-    if init_capex <= 0.0 and ctx.chikunen >= 32.0:
-        init_capex = min(350.0, bldg_area * 1.8)
+    land_man, bldg_y10, init_capex, _, _ = _estimate_y10_residuals_and_initial_capex_with_basis(
+        property_obj, ctx
+    )
     return land_man, bldg_y10, init_capex
 
 
@@ -807,6 +1026,8 @@ def calculate_dcf_breakdown(
     exit_spread_pct: float = 0.65,
     expected_gross_yield: float = 0.0,
     property_assumptions: dict[str, Any] | None = None,
+    land_basis: DCFLandResidualBasis | None = None,
+    building_basis: DCFBuildingResidualBasis | None = None,
 ) -> DCFBreakdown:
     """10年保有DCF法の完全計算内訳を単一ソース（SSOT）で算出する (Issue #2599)。"""
     g0_man = max(0.0, float(estimated_annual_rent) / 10000.0)
@@ -834,6 +1055,8 @@ def calculate_dcf_breakdown(
             physical_floor_tv_net_man=0.0,
             physical_floor_haircut_ratio=_PHYSICAL_FLOOR_HAIRCUT,
             physical_floor_haircut_tv_man=0.0,
+            land_basis=land_basis,
+            building_basis=building_basis,
         )
         return DCFBreakdown(
             dcf_theoretical_price_man=0,
@@ -932,6 +1155,8 @@ def calculate_dcf_breakdown(
         physical_floor_tv_net_man=round(physical_floor_tv, 1),
         physical_floor_haircut_ratio=_PHYSICAL_FLOOR_HAIRCUT,
         physical_floor_haircut_tv_man=round(physical_floor_haircut_tv, 1),
+        land_basis=land_basis,
+        building_basis=building_basis,
     )
 
     return DCFBreakdown(
@@ -1025,7 +1250,9 @@ def evaluate_dcf_with_breakdown(
         property_obj, property_type, estimated_annual_rent=annual_rent, interior_score=interior_score, _ctx=ctx
     )
     land_rent_yen = _extract_annual_land_rent_yen(property_obj)
-    land_res_man, bldg_y10_man, init_capex_man = _estimate_y10_residuals_and_initial_capex(property_obj, ctx)
+    land_res_man, bldg_y10_man, init_capex_man, land_basis, bldg_basis = (
+        _estimate_y10_residuals_and_initial_capex_with_basis(property_obj, ctx)
+    )
     rent_decay, capex_ratio = _resolve_rent_decay_and_capex_ratio(ctx)
     exit_spread = 0.50 if ctx.kouzou_cat in (STRUCT_RC, STRUCT_SRC) else 0.75
     lifespan = float(LIFESPAN.get(ctx.kouzou_cat, 30))
@@ -1059,6 +1286,8 @@ def evaluate_dcf_with_breakdown(
         exit_spread_pct=exit_spread,
         expected_gross_yield=gross_yield,
         property_assumptions=prop_assumptions,
+        land_basis=land_basis,
+        building_basis=bldg_basis,
     )
     dcf_price = breakdown.dcf_theoretical_price_man
     if ctx.norm_type == PTYPE_TOCHI and (
