@@ -964,10 +964,12 @@ class KenbiyaParserBase(ParserBase):
         except RuntimeError:
             return
 
-        for key in list(cls._waf_browsers.keys()):
-            if isinstance(key, tuple) and key and key[0] == loop_id:
-                browser = cls._waf_browsers.pop(key, None)
-                await cls._safe_close_async(browser, "persistent_waf_browser")
+        loop_browser_keys = [
+            key for key in cls._waf_browsers if isinstance(key, tuple) and key and key[0] == loop_id
+        ]
+        for key in loop_browser_keys:
+            browser = cls._waf_browsers.pop(key, None)
+            await cls._safe_close_async(browser, "persistent_waf_browser")
 
         pw_entry = cls._waf_pw_by_loop.pop(loop_id, None)
         if pw_entry is not None:
@@ -1237,11 +1239,13 @@ class KenbiyaParserBase(ParserBase):
 
     @classmethod
     def _prune_closed_loop_cffi_sessions(cls) -> None:
-        for key in list(cls._shared_cffi_sessions.keys()):
-            entry = cls._shared_cffi_sessions.get(key)
-            loop = entry.get("loop") if entry else None
-            if loop is not None and loop.is_closed():
-                cls._shared_cffi_sessions.pop(key, None)
+        closed_keys = [
+            key
+            for key, entry in cls._shared_cffi_sessions.items()
+            if entry and entry.get("loop") is not None and entry["loop"].is_closed()
+        ]
+        for key in closed_keys:
+            cls._shared_cffi_sessions.pop(key, None)
 
     @classmethod
     async def close_shared_cffi_sessions(cls) -> None:
@@ -1252,11 +1256,11 @@ class KenbiyaParserBase(ParserBase):
         except RuntimeError:
             return
         cls._prune_closed_loop_cffi_sessions()
-        for key in list(cls._shared_cffi_sessions.keys()):
-            if key[0] == loop_id:
-                entry = cls._shared_cffi_sessions.pop(key, None)
-                if entry and entry.get("session") is not None:
-                    await cls._safe_close_async(entry["session"], f"shared_cffi_{key[1]}")
+        loop_keys = [key for key in cls._shared_cffi_sessions if key[0] == loop_id]
+        for key in loop_keys:
+            entry = cls._shared_cffi_sessions.pop(key, None)
+            if entry and entry.get("session") is not None:
+                await cls._safe_close_async(entry["session"], f"shared_cffi_{key[1]}")
 
     async def _get_or_create_cffi_session(self, impersonate: str) -> Any:
         """curl_cffi.requests.AsyncSession をイベントループ単位で共有再利用し、

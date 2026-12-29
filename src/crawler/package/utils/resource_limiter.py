@@ -224,7 +224,7 @@ def count_running_playwright_browsers() -> int:
                 if _is_playwright_browser_proc_info(name, cmd_joined):
                     matched_pids.add(pid)
                     parent_by_pid[pid] = int(info.get("ppid") or 0)
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
     except Exception as exc:  # noqa: BLE001
         logger.debug("count_running_playwright_browsers failed: %s", exc)

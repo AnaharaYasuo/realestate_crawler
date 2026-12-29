@@ -355,6 +355,22 @@ class CrossProcessPlaywrightCoordinator:
                 if locked:
                     self._unlock_file(fh)
 
+    def _prune_inflight_entries(self, raw_inflight: Any, now_wall: float) -> dict[str, dict[str, Any]]:
+        if not isinstance(raw_inflight, dict):
+            return {}
+        pruned: dict[str, dict[str, Any]] = {}
+        for token, meta in raw_inflight.items():
+            if not isinstance(meta, dict):
+                continue
+            ts = float(meta.get("ts", 0.0))
+            pid = int(meta.get("pid", 0))
+            if (now_wall - ts) > self._inflight_ttl_sec:
+                continue
+            if pid > 0 and not _is_pid_running_lightweight(pid):
+                continue
+            pruned[str(token)] = {"pid": pid, "ts": ts, "mb": float(meta.get("mb", 0.0))}
+        return pruned
+
     def _read_state_unlocked(self, now_wall: float) -> dict[str, Any]:
         default_state: dict[str, Any] = {"last_launch_wall": 0.0, "inflight": {}}
         if not os.path.exists(self._state_path):
@@ -364,22 +380,9 @@ class CrossProcessPlaywrightCoordinator:
                 data = json.load(f)
             if not isinstance(data, dict):
                 return default_state
-            raw_inflight = data.get("inflight", {})
-            pruned: dict[str, dict[str, Any]] = {}
-            if isinstance(raw_inflight, dict):
-                for token, meta in raw_inflight.items():
-                    if not isinstance(meta, dict):
-                        continue
-                    ts = float(meta.get("ts", 0.0))
-                    pid = int(meta.get("pid", 0))
-                    if (now_wall - ts) > self._inflight_ttl_sec:
-                        continue
-                    if pid > 0 and not _is_pid_running_lightweight(pid):
-                        continue
-                    pruned[str(token)] = {"pid": pid, "ts": ts, "mb": float(meta.get("mb", 0.0))}
             return {
                 "last_launch_wall": float(data.get("last_launch_wall", 0.0)),
-                "inflight": pruned,
+                "inflight": self._prune_inflight_entries(data.get("inflight", {}), now_wall),
             }
         except (OSError, ValueError, TypeError):
             return default_state
@@ -510,11 +513,27 @@ def snapshot_child_playwright_pids(parent_pid: int | None = None) -> set[int]:
                 cmd_joined = " ".join(str(x) for x in cmdline)
                 if _is_playwright_child_process(name, cmd_joined):
                     pids.add(child.pid)
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
     except Exception as exc:  # noqa: BLE001
         logger.debug("snapshot_child_playwright_pids failed: %s", exc)
     return pids
+
+
+def _collect_surviving_proc_tree(psutil_mod: Any, pids: set[int]) -> dict[int, Any]:
+    targets: dict[int, Any] = {}
+    for pid in pids:
+        try:
+            proc = psutil_mod.Process(pid)
+            if not proc.is_running():
+                continue
+            targets[proc.pid] = proc
+            for desc in proc.children(recursive=True):
+                if desc.is_running():
+                    targets[desc.pid] = desc
+        except (psutil_mod.NoSuchProcess, psutil_mod.AccessDenied):
+            continue
+    return targets
 
 
 def terminate_playwright_pids(pids: set[int], *, wait_timeout_sec: float = 3.0) -> int:
@@ -526,30 +545,18 @@ def terminate_playwright_pids(pids: set[int], *, wait_timeout_sec: float = 3.0) 
     except ImportError:
         return 0
 
-    targets: dict[int, Any] = {}
-    for pid in pids:
-        try:
-            proc = psutil.Process(pid)
-            if not proc.is_running():
-                continue
-            targets[proc.pid] = proc
-            for desc in proc.children(recursive=True):
-                if desc.is_running():
-                    targets[desc.pid] = desc
-        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-            continue
-
+    targets = _collect_surviving_proc_tree(psutil, pids)
     if not targets:
         return 0
 
     procs = list(targets.values())
     for proc in procs:
-        with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+        with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
             proc.terminate()
 
     _, alive = psutil.wait_procs(procs, timeout=max(0.2, float(wait_timeout_sec)))
     for proc in alive:
-        with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+        with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
             proc.kill()
     if alive:
         psutil.wait_procs(alive, timeout=1.5)
@@ -613,6 +620,34 @@ def _env_float_positive(name: str, default: float) -> float:
         return default
 
 
+def _resolve_float_option(explicit: float | None, env_name: str, default: float) -> float:
+    if explicit is not None:
+        return float(explicit)
+    return _env_float_positive(env_name, default)
+
+
+def _resolve_launch_stagger_sec(explicit: float | None) -> float:
+    if explicit is not None:
+        return max(0.0, float(explicit))
+    raw_stag = os.getenv("PLAYWRIGHT_LAUNCH_STAGGER_SEC")
+    if raw_stag and raw_stag.strip():
+        try:
+            return max(0.0, float(raw_stag.strip()))
+        except ValueError:
+            return DEFAULT_PLAYWRIGHT_LAUNCH_STAGGER_SEC
+    return 0.0 if os.getenv("PYTEST_CURRENT_TEST") else DEFAULT_PLAYWRIGHT_LAUNCH_STAGGER_SEC
+
+
+def _resolve_slow_start(explicit: bool | None) -> bool:
+    if explicit is not None:
+        return bool(explicit)
+    return os.getenv("PLAYWRIGHT_SLOW_START", "true").strip().lower() not in ("false", "0", "no")
+
+
+def _fmt_mb(avail_mb: float | None) -> str:
+    return f"{avail_mb:.0f}" if avail_mb is not None else "unknown"
+
+
 class DynamicPlaywrightSlotGate:
     """Async gate that dynamically bounds concurrent Playwright browsers from live OS memory headroom.
 
@@ -636,66 +671,33 @@ class DynamicPlaywrightSlotGate:
         slow_start: bool | None = None,
         global_max_slots: int | None = None,
         memory_reader: Callable[[], float | None] | None = None,
-        external_browser_counter: Callable[[], int] | None = None,
-        coordinator: CrossProcessPlaywrightCoordinator | None = None,
-        clock: Callable[[], float] | None = None,
-        label: str = "PlaywrightMemoryGate",
+        **hooks: Any,
     ) -> None:
         self.max_slots = max(1, int(max_slots))
-        self.reserve_mb = (
-            float(reserve_mb)
-            if reserve_mb is not None
-            else _env_float_positive("PLAYWRIGHT_MIN_RESERVE_MB", DEFAULT_PLAYWRIGHT_MIN_RESERVE_MB)
+        self.reserve_mb = _resolve_float_option(reserve_mb, "PLAYWRIGHT_MIN_RESERVE_MB", DEFAULT_PLAYWRIGHT_MIN_RESERVE_MB)
+        self.mb_per_browser = _resolve_float_option(
+            mb_per_browser, "PLAYWRIGHT_MB_PER_BROWSER", DEFAULT_PLAYWRIGHT_MB_PER_BROWSER
         )
-        self.mb_per_browser = (
-            float(mb_per_browser)
-            if mb_per_browser is not None
-            else _env_float_positive("PLAYWRIGHT_MB_PER_BROWSER", DEFAULT_PLAYWRIGHT_MB_PER_BROWSER)
+        self.hard_floor_mb = _resolve_float_option(
+            hard_floor_mb, "PLAYWRIGHT_HARD_FLOOR_MB", DEFAULT_PLAYWRIGHT_HARD_FLOOR_MB
         )
-        self.hard_floor_mb = (
-            float(hard_floor_mb)
-            if hard_floor_mb is not None
-            else _env_float_positive("PLAYWRIGHT_HARD_FLOOR_MB", DEFAULT_PLAYWRIGHT_HARD_FLOOR_MB)
+        self.poll_interval_sec = _resolve_float_option(
+            poll_interval_sec, "PLAYWRIGHT_MEM_POLL_INTERVAL_SEC", DEFAULT_PLAYWRIGHT_POLL_INTERVAL_SEC
         )
-        self.poll_interval_sec = (
-            float(poll_interval_sec)
-            if poll_interval_sec is not None
-            else _env_float_positive("PLAYWRIGHT_MEM_POLL_INTERVAL_SEC", DEFAULT_PLAYWRIGHT_POLL_INTERVAL_SEC)
+        self.pause_max_wait_sec = _resolve_float_option(
+            pause_max_wait_sec, "PLAYWRIGHT_MEM_PAUSE_MAX_WAIT_SEC", DEFAULT_PLAYWRIGHT_PAUSE_MAX_WAIT_SEC
         )
-        self.pause_max_wait_sec = (
-            float(pause_max_wait_sec)
-            if pause_max_wait_sec is not None
-            else _env_float_positive("PLAYWRIGHT_MEM_PAUSE_MAX_WAIT_SEC", DEFAULT_PLAYWRIGHT_PAUSE_MAX_WAIT_SEC)
+        self.relax_cooldown_sec = _resolve_float_option(
+            relax_cooldown_sec, "PLAYWRIGHT_MEM_RELAX_COOLDOWN_SEC", DEFAULT_PLAYWRIGHT_RELAX_COOLDOWN_SEC
         )
-        self.relax_cooldown_sec = (
-            float(relax_cooldown_sec)
-            if relax_cooldown_sec is not None
-            else _env_float_positive("PLAYWRIGHT_MEM_RELAX_COOLDOWN_SEC", DEFAULT_PLAYWRIGHT_RELAX_COOLDOWN_SEC)
-        )
-        if launch_stagger_sec is not None:
-            self.launch_stagger_sec = max(0.0, float(launch_stagger_sec))
-        else:
-            raw_stag = os.getenv("PLAYWRIGHT_LAUNCH_STAGGER_SEC")
-            if raw_stag is not None and raw_stag.strip():
-                try:
-                    self.launch_stagger_sec = max(0.0, float(raw_stag.strip()))
-                except ValueError:
-                    self.launch_stagger_sec = DEFAULT_PLAYWRIGHT_LAUNCH_STAGGER_SEC
-            else:
-                self.launch_stagger_sec = (
-                    0.0 if os.getenv("PYTEST_CURRENT_TEST") else DEFAULT_PLAYWRIGHT_LAUNCH_STAGGER_SEC
-                )
-        if slow_start is not None:
-            self.slow_start = bool(slow_start)
-        else:
-            raw_ss = os.getenv("PLAYWRIGHT_SLOW_START", "true").strip().lower()
-            self.slow_start = raw_ss not in ("false", "0", "no")
+        self.launch_stagger_sec = _resolve_launch_stagger_sec(launch_stagger_sec)
+        self.slow_start = _resolve_slow_start(slow_start)
         self.global_max_slots = global_max_slots
         self._memory_reader = memory_reader or detect_memory_headroom_mb
-        self._external_browser_counter = external_browser_counter or count_running_playwright_browsers
-        self._coordinator = coordinator or CrossProcessPlaywrightCoordinator()
-        self._clock = clock or time.monotonic
-        self._label = label
+        self._external_browser_counter = hooks.get("external_browser_counter") or count_running_playwright_browsers
+        self._coordinator = hooks.get("coordinator") or CrossProcessPlaywrightCoordinator()
+        self._clock = hooks.get("clock") or time.monotonic
+        self._label = str(hooks.get("label") or "PlaywrightMemoryGate")
 
         self._cond = asyncio.Condition()
         self._active = 0
@@ -731,26 +733,28 @@ class DynamicPlaywrightSlotGate:
             active_external_browsers=external_total,
         )
 
+    def _initialize_limit(self, target: int, avail_mb: float | None, ts: float) -> int:
+        self._current_limit = min(target, 1) if self.slow_start else target
+        self._last_relax_ts = ts
+        if self.slow_start and target > 1:
+            logger.info(
+                "[%s] Slow-start enabled: starting at %d slot (target=%d, cap=%d, headroom=%sMB); "
+                "will ramp up +1 every %.0fs if memory remains healthy.",
+                self._label,
+                self._current_limit,
+                target,
+                self.max_slots,
+                _fmt_mb(avail_mb),
+                self.relax_cooldown_sec,
+            )
+        return self._current_limit
+
     def evaluate_limit(self, avail_mb: float | None, now: float | None = None) -> int:
         """Compute current permitted slot count with slow-start (1 -> 2 -> ...), instant shrink, and gradual +1 relaxation."""
         ts = self._clock() if now is None else now
         target = self._compute_target_slots(avail_mb)
         if self._current_limit is None:
-            # Cold-start slow-start: begin at most 1 browser so memory settles before ramping up
-            self._current_limit = min(target, 1) if self.slow_start else target
-            self._last_relax_ts = ts
-            if self.slow_start and target > 1:
-                logger.info(
-                    "[%s] Slow-start enabled: starting at %d slot (target=%d, cap=%d, headroom=%sMB); "
-                    "will ramp up +1 every %.0fs if memory remains healthy.",
-                    self._label,
-                    self._current_limit,
-                    target,
-                    self.max_slots,
-                    f"{avail_mb:.0f}" if avail_mb is not None else "unknown",
-                    self.relax_cooldown_sec,
-                )
-            return self._current_limit
+            return self._initialize_limit(target, avail_mb, ts)
 
         if target < self._current_limit:
             prev = self._current_limit
@@ -762,7 +766,7 @@ class DynamicPlaywrightSlotGate:
                 prev,
                 self._current_limit,
                 self.max_slots,
-                f"{avail_mb:.0f}" if avail_mb is not None else "unknown",
+                _fmt_mb(avail_mb),
             )
         elif target > self._current_limit and (ts - self._last_relax_ts) >= self.relax_cooldown_sec:
             prev = self._current_limit
@@ -775,7 +779,7 @@ class DynamicPlaywrightSlotGate:
                 self._current_limit,
                 target,
                 self.max_slots,
-                f"{avail_mb:.0f}" if avail_mb is not None else "unknown",
+                _fmt_mb(avail_mb),
             )
         return self._current_limit
 
@@ -815,10 +819,29 @@ class DynamicPlaywrightSlotGate:
             "allowing 1 guarded slot.",
             self._label,
             self.pause_max_wait_sec,
-            f"{avail_mb:.0f}" if avail_mb is not None else "unknown",
+            _fmt_mb(avail_mb),
             self.hard_floor_mb,
         )
         return True
+
+    def _grant_slot(self, now: float, token: str | None) -> Self:
+        self._active += 1
+        self._last_launch_ts = now
+        self._active_tokens.append(token)
+        return self
+
+    def _try_reserve_slot(
+        self, now: float, avail_mb: float | None
+    ) -> tuple[bool, float, str | None, float | None]:
+        stagger_wait = self._check_inprocess_stagger_wait(now)
+        if stagger_wait > 0:
+            return False, stagger_wait, None, avail_mb
+        return self._coordinator.inspect_and_reserve(
+            stagger_sec=self.launch_stagger_sec,
+            reserve_mb_for_browser=self.mb_per_browser,
+            raw_avail_mb=avail_mb,
+            min_reserve_mb=self.reserve_mb,
+        )
 
     async def __aenter__(self) -> Self:
         wait_started: float | None = None
@@ -830,39 +853,26 @@ class DynamicPlaywrightSlotGate:
                 limit = self.evaluate_limit(avail_mb, now=now)
 
                 if limit > 0 and self._active < limit:
-                    stagger_wait = self._check_inprocess_stagger_wait(now)
-                    if stagger_wait > 0:
-                        await self._wait_for_recheck(stagger_wait)
-                        continue
-                    granted, wait_sec, token, adj_avail = self._coordinator.inspect_and_reserve(
-                        stagger_sec=self.launch_stagger_sec,
-                        reserve_mb_for_browser=self.mb_per_browser,
-                        raw_avail_mb=avail_mb,
-                        min_reserve_mb=self.reserve_mb,
-                    )
+                    granted, wait_sec, token, adj_avail = self._try_reserve_slot(now, avail_mb)
                     if granted:
-                        self._active += 1
-                        self._last_launch_ts = now
-                        self._active_tokens.append(token)
-                        return self
+                        return self._grant_slot(now, token)
                     if wait_sec > 0:
                         await self._wait_for_recheck(wait_sec)
                         continue
                     limit = self.evaluate_limit(adj_avail, now=now)
 
-                if limit == 0:
-                    if not gc_ran:
-                        gc.collect()
-                        gc_ran = True
-                    if wait_started is None:
-                        wait_started = now
-                    elif self._can_bypass_memory_pause(wait_started, now, avail_mb):
-                        self._active += 1
-                        self._last_launch_ts = now
-                        self._active_tokens.append(None)
-                        return self
-                else:
+                if limit != 0:
                     wait_started = None
+                    await self._wait_for_recheck()
+                    continue
+
+                if not gc_ran:
+                    gc.collect()
+                    gc_ran = True
+                if wait_started is None:
+                    wait_started = now
+                elif self._can_bypass_memory_pause(wait_started, now, avail_mb):
+                    return self._grant_slot(now, None)
 
                 await self._wait_for_recheck()
 
