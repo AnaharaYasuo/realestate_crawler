@@ -2366,14 +2366,22 @@ class KenbiyaTochiParser(KenbiyaParserBase, TochiParserBase):
         specs = self._populate_common_fields(item, response)
         item.tochiMenseki = self._parseTochiMenseki(response, specs)
         item.tochiMensekiStr = specs.get("土地面積", "")
-        if (
-            getattr(item, "price", None) is not None
-            and 0 < float(item.price) < 1_000_000
-            and item.tochiMenseki is not None
-            and float(item.tochiMenseki) <= 5.0
-        ):
-            from package.parser.baseParser import SkipPropertyException
-            raise SkipPropertyException("KenbiyaTochi: Placeholder/consultation listing (price<100万 and area<=5㎡).")
+        if getattr(item, "price", None) is not None:
+            price_val = float(item.price)
+            if 0 <= price_val < 10_000:
+                from package.parser.baseParser import SkipPropertyException
+                raise SkipPropertyException(
+                    "KenbiyaTochi: Placeholder/invalid price listing (price < 10,000 JPY)."
+                )
+            if (
+                0 < price_val < 1_000_000
+                and item.tochiMenseki is not None
+                and float(item.tochiMenseki) <= 5.0
+            ):
+                from package.parser.baseParser import SkipPropertyException
+                raise SkipPropertyException(
+                    "KenbiyaTochi: Placeholder/consultation listing (price<100万 and area<=5㎡)."
+                )
 
         item.kenpei = self._parseKenpei(response, specs)
         item.youseki = self._parseYouseki(response, specs)
