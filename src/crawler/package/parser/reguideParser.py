@@ -60,6 +60,23 @@ class ReguideInvestmentParser(InvestmentParser):
         )
 
     @staticmethod
+    def _normalize_playwright_html_charset(content_str: str) -> bytes:
+        """Rewrite non-UTF-8 <meta charset> declarations before encoding Playwright DOM to UTF-8 bytes.
+
+        Playwright's ``page.content()`` always returns a decoded Python ``str``, so encoding it as
+        UTF-8 while leaving ``<meta charset="EUC-JP">`` intact causes ``BeautifulSoup(..., "lxml")``
+        to mis-decode UTF-8 bytes as EUC-JP and silently truncate the document at the first Japanese
+        character in ``<title>``.
+        """
+        normalized = re.sub(
+            r'(<meta\b[^>]*\bcharset\s*=\s*["\']?)(?:euc-jp|euc_jp|shift_jis|shift-jis|sjis|cp932)(["\']?[^>]*>)',
+            r"\1utf-8\2",
+            content_str,
+            flags=re.IGNORECASE,
+        )
+        return normalized.encode("utf-8")
+
+    @staticmethod
     async def _reguide_fetch_with_playwright(url: str) -> bytes:
         from playwright.async_api import async_playwright
         from package.utils.playwright_utils import build_chromium_launch_kwargs
@@ -87,12 +104,15 @@ class ReguideInvestmentParser(InvestmentParser):
                 await page.goto(url, wait_until="networkidle", timeout=35000)
                 content_str = await page.content()
                 if "awswaf" in content_str.lower() or "challenge-container" in content_str.lower():
-                    await page.wait_for_timeout(4000)
+                    try:
+                        await page.wait_for_selector("h1", timeout=10000)
+                    except Exception:
+                        await page.wait_for_timeout(4000)
                     content_str = await page.content()
                 ReguideInvestmentParser._store_waf_cookies(await context.cookies())
             finally:
                 await browser.close()
-        return content_str.encode("utf-8")
+        return ReguideInvestmentParser._normalize_playwright_html_charset(content_str)
 
     @classmethod
     async def _handle_response_data(cls, resp, url: str, attempt: int, max_attempts: int) -> bytes | None:
