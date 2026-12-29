@@ -60,25 +60,15 @@ def _fetch_props_for_batch(evaluations: list[PropertyEvaluation]) -> dict[int, A
     return resolved
 
 
-def backfill_viewer_index(
+def _sync_queryset_in_chunks(
+    qs,
     *,
     batch_size: int = 500,
     limit: int | None = None,
-    company: str | None = None,
     start_id: int = 0,
-    recommended_only: bool = False,
     progress_state: dict[str, int] | None = None,
 ) -> int:
-    """公開中の評価レコードを ViewerPropertyIndex へバックフィル同期する。"""
-    qs = PropertyEvaluation.objects.filter(
-        is_published=True,
-        duplicate_of__isnull=True,
-    ).order_by("id")
-    if company:
-        qs = qs.filter(company=company.strip().lower())
-    if recommended_only:
-        qs = qs.filter(is_slack_notified=True)
-
+    """PropertyEvaluation QuerySet を ID カーソルでチャンク読込し、bulk_sync_viewer_index で同期する。"""
     total_synced = 0
     last_id = max(0, int(start_id))
     while True:
@@ -102,20 +92,191 @@ def backfill_viewer_index(
     return total_synced
 
 
+def backfill_viewer_index(
+    *,
+    batch_size: int = 500,
+    limit: int | None = None,
+    company: str | None = None,
+    start_id: int = 0,
+    recommended_only: bool = False,
+    progress_state: dict[str, int] | None = None,
+) -> int:
+    """公開中の評価レコードを ViewerPropertyIndex へバックフィル同期する。"""
+    qs = PropertyEvaluation.objects.filter(
+        is_published=True,
+        duplicate_of__isnull=True,
+    ).order_by("id")
+    if company:
+        qs = qs.filter(company=company.strip().lower())
+    if recommended_only:
+        qs = qs.filter(is_slack_notified=True)
+
+    return _sync_queryset_in_chunks(
+        qs,
+        batch_size=batch_size,
+        limit=limit,
+        start_id=start_id,
+        progress_state=progress_state,
+    )
+
+
+def reconcile_delisted_viewer_index(*, now_utc=None) -> int:
+    """掲載終了または名寄せ重複統合された PropertyEvaluation を ViewerPropertyIndex へ一括反映する (Issue #2615)。"""
+    import datetime
+
+    from django.db.models import Q
+    from package.models.viewer import ViewerPropertyIndex
+
+    ts = now_utc or datetime.datetime.now(datetime.UTC)
+    updated = (
+        ViewerPropertyIndex.objects.filter(is_published=True)
+        .filter(Q(evaluation__is_published=False) | Q(evaluation__duplicate_of__isnull=False))
+        .update(is_published=False, delisted_at=ts, synced_at=ts)
+    )
+    logger.info("Reconciled delisted/duplicated ViewerPropertyIndex rows: %d", updated)
+    return int(updated)
+
+
+def sync_missing_or_revived_viewer_index(
+    *,
+    batch_size: int = 500,
+    company: str | None = None,
+    progress_state: dict[str, int] | None = None,
+) -> int:
+    """未登録・復活（名寄せ昇格・再掲載・オンデマンド評価）レコードを LEFT JOIN で漏れなく回収同期する (Issue #2615)。"""
+    from django.db.models import Q
+
+    qs = (
+        PropertyEvaluation.objects.filter(
+            is_published=True,
+            duplicate_of__isnull=True,
+        )
+        .filter(Q(viewer_index__isnull=True) | Q(viewer_index__is_published=False))
+        .order_by("id")
+    )
+    if company:
+        qs = qs.filter(company=company.strip().lower())
+    return _sync_queryset_in_chunks(qs, batch_size=batch_size, progress_state=progress_state)
+
+
+def sync_delta_viewer_index(
+    *,
+    lookback_hours: int = 36,
+    batch_size: int = 500,
+    company: str | None = None,
+    now_utc=None,
+    progress_state: dict[str, int] | None = None,
+) -> int:
+    """直近 N 時間に更新された評価・再クロール・Slack 配信・値下げ履歴の差分を一括 Upsert する (Issue #2615)。"""
+    import datetime
+
+    from django.db.models import Q
+    from package.models.evaluation import PropertyPriceHistory
+
+    ts = now_utc or datetime.datetime.now(datetime.UTC)
+    since = ts - datetime.timedelta(hours=max(1, int(lookback_hours)))
+
+    recent_price_urls = list(
+        PropertyPriceHistory.objects.filter(recorded_at__gte=since)
+        .values_list("property_url", flat=True)
+        .distinct()
+    )
+    delta_q = (
+        Q(analyzed_at__gte=since)
+        | Q(last_recrawled_at__gte=since)
+        | Q(slack_notified_at__gte=since)
+    )
+    if recent_price_urls:
+        delta_q |= Q(property_url__in=recent_price_urls)
+
+    qs = (
+        PropertyEvaluation.objects.filter(
+            is_published=True,
+            duplicate_of__isnull=True,
+        )
+        .filter(delta_q)
+        .order_by("id")
+    )
+    if company:
+        qs = qs.filter(company=company.strip().lower())
+    return _sync_queryset_in_chunks(qs, batch_size=batch_size, progress_state=progress_state)
+
+
+def increment_stale_days_on_market(*, now_utc=None) -> int:
+    """当日 JST 未同期の公開中 ViewerPropertyIndex に対し days_on_market を冪等に +1 加算する (Issue #2615)。"""
+    import datetime
+
+    from django.db.models import F
+    from package.models.viewer import ViewerPropertyIndex
+
+    ts = now_utc or datetime.datetime.now(datetime.UTC)
+    jst = datetime.timezone(datetime.timedelta(hours=9))
+    start_of_today_utc = ts.astimezone(jst).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    ).astimezone(datetime.UTC)
+
+    updated = ViewerPropertyIndex.objects.filter(
+        is_published=True,
+        days_on_market__isnull=False,
+        synced_at__lt=start_of_today_utc,
+    ).update(days_on_market=F("days_on_market") + 1, synced_at=ts)
+    logger.info("Incremented days_on_market for %d stale rows", updated)
+    return int(updated)
+
+
+def run_daily_delta_sync(
+    *,
+    lookback_hours: int = 36,
+    batch_size: int = 500,
+    company: str | None = None,
+    now_utc=None,
+    progress_state: dict[str, int] | None = None,
+) -> dict[str, int]:
+    """漏れゼロ3段構成の日次差分同期（掲載終了反映 → 未登録/復活回収 → 4条件差分Upsert → 掲載日数加算）を実行する。"""
+    delisted = reconcile_delisted_viewer_index(now_utc=now_utc)
+    missing_or_revived = sync_missing_or_revived_viewer_index(
+        batch_size=batch_size,
+        company=company,
+        progress_state=progress_state,
+    )
+    delta_synced = sync_delta_viewer_index(
+        lookback_hours=lookback_hours,
+        batch_size=batch_size,
+        company=company,
+        now_utc=now_utc,
+        progress_state=progress_state,
+    )
+    days_incremented = increment_stale_days_on_market(now_utc=now_utc)
+    return {
+        "delisted": delisted,
+        "missing_or_revived": missing_or_revived,
+        "delta_synced": delta_synced,
+        "days_incremented": days_incremented,
+    }
+
+
 def main() -> int:
     logging.basicConfig(
         level=os.getenv("LOG_LEVEL", "INFO"),
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
-    parser = argparse.ArgumentParser(description="Backfill ViewerPropertyIndex from PropertyEvaluation")
+    parser = argparse.ArgumentParser(description="Backfill or delta-sync ViewerPropertyIndex from PropertyEvaluation")
+    parser.add_argument(
+        "--mode",
+        type=str,
+        choices=["full", "delta"],
+        default="full",
+        help="Sync mode: 'full' (full backfill/reconcile) or 'delta' (3-tier daily incremental sync)",
+    )
+    parser.add_argument("--lookback-hours", type=int, default=36, help="Delta sync lookback window in hours")
     parser.add_argument("--batch-size", type=int, default=500, help="Chunk size per DB roundtrip")
-    parser.add_argument("--limit", type=int, default=None, help="Maximum evaluations to process")
+    parser.add_argument("--limit", type=int, default=None, help="Maximum evaluations to process (full mode)")
     parser.add_argument("--company", type=str, default=None, help="Filter by specific company code")
     parser.add_argument("--start-id", type=int, default=0, help="Resume strictly after this PropertyEvaluation ID")
     parser.add_argument(
         "--recommended-only",
         action="store_true",
-        help="Sync only Slack-notified (daily bargain pick) evaluations",
+        help="Sync only Slack-notified (daily bargain pick) evaluations (full mode)",
     )
     args = parser.parse_args()
 
@@ -123,9 +284,21 @@ def main() -> int:
 
     progress_state: dict[str, int] = {"synced": 0, "last_id": max(0, int(args.start_id))}
     with PeriodicProgressReporter(
-        job_name="backfill_viewer_property_index",
+        job_name=f"backfill_viewer_property_index_{args.mode}",
         status_provider=lambda: dict(progress_state),
     ):
+        if args.mode == "delta":
+            stats = run_daily_delta_sync(
+                lookback_hours=max(1, args.lookback_hours),
+                batch_size=max(1, args.batch_size),
+                company=args.company,
+                progress_state=progress_state,
+            )
+            logger.info("Daily delta sync completed: %s", stats)
+            return 0
+
+        if not args.recommended_only and args.start_id == 0 and args.limit is None and not args.company:
+            reconcile_delisted_viewer_index()
         total = backfill_viewer_index(
             batch_size=max(1, args.batch_size),
             limit=args.limit,
