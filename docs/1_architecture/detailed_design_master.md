@@ -1181,3 +1181,8 @@ stateDiagram-v2
 
 
 
+
+
+### RE-Guide Playwright フォールバック文字コード正規化 (#2463)
+- `ReguideInvestmentParser._reguide_fetch_with_playwright` は `page.content()`（Python `str`）を UTF-8 バイト列へエンコードする前に、HTML 内の `<meta charset="EUC-JP">` 等の非 UTF-8 宣言を `utf-8` へ正規化する（`_normalize_playwright_html_charset`）。
+- これにより、後段の `BeautifulSoup(..., "lxml")` が UTF-8 バイト列を EUC-JP として誤解釈し最初の日本語文字で HTML パースを打ち切る（192 バイト化・0 件失敗）不具合を防止する。
