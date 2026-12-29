@@ -445,9 +445,9 @@ class KenbiyaParserBase(ParserBase):
             iface = interface or cls._resolve_pppoe_interface_for_url(trigger_url)
             old_ip = _get_wan_pppoe_ip(interface=iface)
             for attempt in range(1, max_attempts + 1):
+                if attempt > 1 and cls._has_preferred_interface_switched(trigger_url, iface, interface):
+                    break
                 if attempt > 1:
-                    if cls._has_preferred_interface_switched(trigger_url, iface, interface):
-                        break
                     cls._extend_rotation_lock(lock_path, state_path, wait_sec)
 
                 logging.warning(
