@@ -345,8 +345,8 @@ def _serialize_triage_dict(triage: ViewerPropertyTriage | None) -> dict[str, Any
 _JST = datetime.timezone(datetime.timedelta(hours=9))
 
 
-def serialize_ai_report(ev: PropertyEvaluation | None) -> dict[str, Any] | None:
-    """PropertyEvaluation に保存済みの AI 多面鑑定レポート＆団長コメントをシリアライズする。"""
+def serialize_ai_report(ev: Any) -> dict[str, Any] | None:
+    """PropertyEvaluation / ViewerActiveProperty に保存済みの AI 多面鑑定レポート＆団長コメントをシリアライズする。"""
     if ev is None:
         return None
     report = {

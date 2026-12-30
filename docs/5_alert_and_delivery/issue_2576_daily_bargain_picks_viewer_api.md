@@ -143,6 +143,20 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
   - 旧 `viewer_property_index` は**読み取り専用**で参照し、チャンク単位（既定 1,000 件）で `property_evaluation` の新列へコピーする（`viewer_property_index` への書き込みは一切行わない）。
   - `property_price_history` から `latest_price_changed_at`・値下げ回数・直近値下げ額を補完し、`first_seen_at` が `NULL` の行は `days_on_market` 逆算・最古価格履歴・`analyzed_at` の優先順で補完する（30 分間隔 `PeriodicProgressReporter` 対応）。
 
-
-
-
+### 10.2 Phase 2: 1 ヶ月限定フロント専用テーブル `viewer_active_property` 新設 ＆ 並行同期仕様（Issue #2685 / Migration `0083_add_viewer_active_property`）
+- **目的**: 経時的に増え続ける永続 SSOT（`property_evaluation`）からフロントエンド参照対象を切り離し、常に「公開中 かつ 初取得 1 ヶ月以内 OR 最新価格変更 1 ヶ月以内」のホットデータのみを保持する小規模・高速テーブルを運用する。
+- **抽出・保持ルール（厳格な行数有界化）**:
+  - 対象条件: `is_published = 1 AND duplicate_of_id IS NULL AND (first_seen_at >= NOW() - 30d OR latest_price_changed_at >= NOW() - 30d)`
+  - 削除条件: 1 ヶ月超過・掲載終了・重複統合となったレコードは仕分け状態に関わらず同期時に `DELETE` する（永続履歴は `property_evaluation` 側に恒久保持）。
+- **保持カラム**:
+  - `property_evaluation`（SSOT）からの表示属性・評価値・リスクフラグ・日次ピックアップ属性・鮮度タイムスタンプ（`first_seen_at`, `latest_price_changed_at`）をコピー保持。
+  - **AI 鑑定レポート 10 列のコピー保持**: `ai_evaluation_summary` 〜 `danchou_comment` を内包し、Phase 3 以降フロント API が `property_evaluation` へ `JOIN`／直接参照しない構成を実現する。
+  - **DCF 理論価格 ＆ 10 年計算内訳のペア保存（乖離ゼロ保証）**: `dcf_price_man` と `dcf_breakdown_json` を `evaluate_dcf_with_breakdown()` の同一実行結果からペアで保存する。同期時は未算出または価格・DCF 値変動行のみ差分計算して高速化する。
+- **最小インデックス設計（計 3 本厳守・単一カラム `db_index=True` 全面禁止）**:
+  1. `PRIMARY (evaluation_id)`
+  2. `vap_daily_picks_idx (is_anomaly, is_slack_notified, slack_notified_at)`
+  3. `vap_score_idx (is_anomaly, total_investment_score)`
+- **並行同期配線**:
+  - 同期モジュール: `package.ml.viewer_active_sync`（`sync_viewer_active_properties`, `sync_viewer_active_property_for_evaluation`）
+  - バッチ CLI: `scripts/maintenance/sync_viewer_active_properties.py`（30 分間隔 `PeriodicProgressReporter` 準拠）
+  - `run_ml_pipeline.py`（Step 4.5 並行実行）および `send_recommendations.py`（日次ピックアップ配信直後の即時同期）へ配線。Phase 2 時点では旧 `viewer_property_index` および現行 API 参照先には一切影響を与えない。

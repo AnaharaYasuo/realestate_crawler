@@ -2467,6 +2467,16 @@ def _dispatch_single_recommendation(eval_rec, prop, reason: str, report_data: di
                 eval_rec.property_url,
                 sync_err,
             )
+        try:
+            from package.ml.viewer_active_sync import sync_viewer_active_property_for_evaluation
+
+            sync_viewer_active_property_for_evaluation(eval_rec, prop)
+        except Exception as active_sync_err:  # noqa: BLE001
+            logger.warning(
+                "ViewerActiveProperty sync skipped after recommendation notify for %s: %s",
+                eval_rec.property_url,
+                active_sync_err,
+            )
         time.sleep(1.0)
         return True
     return False
