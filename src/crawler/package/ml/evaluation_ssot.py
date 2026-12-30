@@ -85,7 +85,7 @@ def _resolve_latest_price_history_dt(price_history_rows: Sequence[Any] | None) -
 
 
 def _resolve_initial_first_seen_at(
-    rec: PropertyEvaluation,
+    rec: Any,
     prop: Any,
     price_history_rows: Sequence[Any] | None,
     now_utc: datetime.datetime,
@@ -123,7 +123,7 @@ class _NonDeferredEvalProxy:
 
 
 def build_evaluation_ssot_defaults(
-    rec: PropertyEvaluation,
+    rec: Any,
     prop: Any,
     *,
     price_history_rows: Sequence[Any] | None = None,
@@ -136,7 +136,7 @@ def build_evaluation_ssot_defaults(
     now = normalize_utc_datetime(now_utc) or timezone.now().astimezone(datetime.UTC)
     has_explicit_history = price_history_rows is not None
     history_list = list(price_history_rows) if has_explicit_history else []
-    safe_rec = _NonDeferredEvalProxy(rec)
+    safe_rec: Any = _NonDeferredEvalProxy(rec)
     eff_station_vol = (
         station_passenger_volume
         if station_passenger_volume is not None
@@ -171,13 +171,13 @@ def build_evaluation_ssot_defaults(
 
 
 def populate_evaluation_ssot_fields(
-    rec: PropertyEvaluation,
+    rec: Any,
     prop: Any,
     *,
     price_history_rows: Sequence[Any] | None = None,
     station_passenger_volume: int | None = None,
     now_utc: datetime.datetime | None = None,
-) -> PropertyEvaluation:
+) -> Any:
     """PropertyEvaluation インスタンスへ SSOT 28 列をインプレース設定する（first_seen_at は既存保持）。"""
     defaults = build_evaluation_ssot_defaults(
         rec,
