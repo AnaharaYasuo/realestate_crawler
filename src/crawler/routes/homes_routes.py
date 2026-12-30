@@ -68,10 +68,11 @@ def homes_invest_apartment_start():
         # Outside Flask request context (CLI execution via main.py)
         pass
 
-    last_result = None
-    for url in HOMES_INVEST_APARTMENT_PREF_URLS:
-        last_result = ParseHomesInvestApartmentStartAsync().main(url)
-    return last_result
+    ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=13&tbg[]=2/")
+    ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=14&tbg[]=2/")
+    ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=11&tbg[]=2/")
+    ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=12&tbg[]=2/")
+    return ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=23&tbg[]=2/")
 
 homesInvestApartmentStart = homes_invest_apartment_start
 
