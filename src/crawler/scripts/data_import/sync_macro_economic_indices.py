@@ -192,7 +192,7 @@ def sync_macro_economic_indices(target_date: datetime.date | None = None) -> int
             "cpi_core",
         ],
         unique_fields=unique_fields,
-        batch_size=500,
+        batch_size=100,
     )
     total = MacroEconomicIndex.objects.count()
     logger.info("✅ MacroEconomicIndex sync complete: %d monthly records (live_jgb_months=%d)", total, len(live_jgb))

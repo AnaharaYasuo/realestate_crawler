@@ -149,7 +149,7 @@ def extract_nomura_madori(property_name: str, biko: str) -> str:
     return match.group(1).upper() if match else ""
 
 
-def restore_kenbiya_records(dry_run: bool = True, batch_size: int = 500) -> dict[str, int]:
+def restore_kenbiya_records(dry_run: bool = True, batch_size: int = 100) -> dict[str, int]:
     """健美家の用語解説上書きレコードを URL から住所復元＆用語解説文クリアで UPDATE"""
     results = {}
     kenbiya_models = [m for m in apps.get_models() if "kenbiya" in m.__name__.lower()]
@@ -216,7 +216,7 @@ def restore_kenbiya_records(dry_run: bool = True, batch_size: int = 500) -> dict
     return results
 
 
-def restore_mitsui_records(dry_run: bool = True, batch_size: int = 500) -> dict[str, int]:
+def restore_mitsui_records(dry_run: bool = True, batch_size: int = 100) -> dict[str, int]:
     """三井のヘッダー文字列誤登録レコードをラベルクリア＆数値正常化で UPDATE"""
     results = {}
     for model in [MitsuiMansion, MitsuiTochi]:
@@ -259,7 +259,7 @@ def restore_mitsui_records(dry_run: bool = True, batch_size: int = 500) -> dict[
 
 
 def restore_nomura_kodate_records(
-    dry_run: bool = True, batch_size: int = 500, recrawl_detail: bool = False, limit: int | None = None
+    dry_run: bool = True, batch_size: int = 100, recrawl_detail: bool = False, limit: int | None = None
 ) -> dict[str, int]:
     """野村戸建ての間取り未取得レコードを直接詳細巡回または物件名・備考から復旧"""
     qs = NomuraKodate.objects.filter(madori="")
@@ -320,7 +320,7 @@ def restore_nomura_kodate_records(
 def update_and_restore_records(
     dry_run: bool = True,
     target: str = "all",
-    batch_size: int = 500,
+    batch_size: int = 100,
     recrawl_detail: bool = False,
     limit: int | None = None,
 ) -> dict[str, int]:

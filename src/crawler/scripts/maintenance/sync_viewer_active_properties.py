@@ -24,6 +24,7 @@ from realestateSettings import configure
 
 configure()
 
+from package.ml.constants import EVAL_DB_WRITE_BATCH_SIZE
 from package.ml.viewer_active_sync import (
     ACTIVE_WINDOW_DAYS,
     sync_viewer_active_properties,
@@ -49,8 +50,8 @@ def main() -> int:
     parser.add_argument(
         "--batch-size",
         type=int,
-        default=500,
-        help="Chunk size per DB roundtrip (default: 500)",
+        default=EVAL_DB_WRITE_BATCH_SIZE,
+        help=f"Chunk size per DB roundtrip (default: {EVAL_DB_WRITE_BATCH_SIZE})",
     )
     parser.add_argument(
         "--skip-dcf-breakdown",

@@ -409,3 +409,35 @@ def test_phase3_api_reads_viewer_active_property_without_touching_pe_and_support
     assert len(legacy_items) == 1
     assert legacy_items[0]["propertyName"] == "旧テーブル専用物件"
 
+
+def test_db_write_batch_size_defaults_are_unified_to_100():
+    """Issue #2691: viewer / SSOT 同期および ML パイプラインの DB 書き込み既定 batch_size が 100 であること。"""
+    import inspect
+    from package.ml.constants import EVAL_DB_WRITE_BATCH_SIZE
+    from package.ml.viewer_index_sync import bulk_sync_viewer_index
+    from scripts.maintenance.backfill_property_evaluation_ssot import (
+        backfill_evaluation_timestamps,
+        copy_viewer_index_to_property_evaluation,
+    )
+    from scripts.ops.run_ml_pipeline import _build_viewer_index_sync_cmd
+
+    assert EVAL_DB_WRITE_BATCH_SIZE == 100
+    assert inspect.signature(sync_viewer_active_properties).parameters["batch_size"].default == 100
+    assert inspect.signature(bulk_sync_viewer_index).parameters["batch_size"].default == 100
+    assert (
+        inspect.signature(copy_viewer_index_to_property_evaluation).parameters["batch_size"].default
+        == 100
+    )
+    assert (
+        inspect.signature(backfill_evaluation_timestamps).parameters["batch_size"].default == 100
+    )
+
+    delta_cmd, _ = _build_viewer_index_sync_cmd(
+        "/tmp",
+        now_jst=datetime.datetime(2026, 12, 30, 5, 0, tzinfo=datetime.UTC),
+    )
+    full_cmd, _ = _build_viewer_index_sync_cmd("/tmp", force_full=True)
+    assert delta_cmd[delta_cmd.index("--batch-size") + 1] == "100"
+    assert full_cmd[full_cmd.index("--batch-size") + 1] == "100"
+
+
