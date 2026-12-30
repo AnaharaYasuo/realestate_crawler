@@ -34,6 +34,8 @@ def apply_issue_2685_schema_reverse(apps, schema_editor) -> None:
 
 class Migration(migrations.Migration):
 
+    atomic = False
+
     dependencies = [  # noqa: RUF012
         ("package", "0082_add_property_evaluation_ssot_fields"),
     ]
@@ -486,5 +488,6 @@ class Migration(migrations.Migration):
         migrations.RunPython(
             apply_issue_2685_schema_forwards,
             reverse_code=apply_issue_2685_schema_reverse,
+            atomic=False,
         ),
     ]
