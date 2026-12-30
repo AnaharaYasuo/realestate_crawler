@@ -879,7 +879,7 @@ def main(argv=None):
             recommendation_delivered=False,
         )
 
-        # Step 4.5/5: ViewerPropertyIndex 日次3段差分同期 / 日曜週次フルリコンサイル (Issue #2615)
+        # Step 4.5/5: ViewerPropertyIndex 日次3段差分同期 + viewer_active_property (1ヶ月ホットテーブル) 並行同期 (Issue #2615, #2685)
         if not args.skip_viewer_index_sync:
             vpi_cmd, vpi_mode_label = _build_viewer_index_sync_cmd(scripts_dir)
             _run_resilient_step(
@@ -888,9 +888,21 @@ def main(argv=None):
                 pipeline_failed_steps,
                 recommendation_delivered=recommendation_succeeded,
             )
+            vap_cmd = [
+                sys.executable,
+                os.path.join(scripts_dir, "maintenance", "sync_viewer_active_properties.py"),
+                "--batch-size",
+                "500",
+            ]
+            _run_resilient_step(
+                vap_cmd,
+                "Step 4.6/5: ViewerActiveProperty 30d Sync (Phase 2)",
+                pipeline_failed_steps,
+                recommendation_delivered=recommendation_succeeded,
+            )
         else:
             logger.info(
-                "⏩ [SKIP] Step 4.5/5: ViewerPropertyIndex sync skipped (--skip-viewer-index-sync)."
+                "⏩ [SKIP] Step 4.5/5: ViewerPropertyIndex / ViewerActiveProperty sync skipped (--skip-viewer-index-sync)."
             )
 
         # 割安物件通知直後の材料探索・指示書更新・重複抑止付きIssue同期 (Issue #1498, #1849)
