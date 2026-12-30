@@ -52,3 +52,8 @@
 ## Update (#2646)
 - Extracted `SharedPlaywrightBrowserPool` into `package/utils/playwright_utils.py` to pin warm Chromium browser reuse to a single process-wide background event loop with `atexit` cleanup.
 - `AthomeParser` delegates Playwright browser lifecycle management to `SharedPlaywrightBrowserPool`, eliminating per-event-loop `node.exe` and Chromium process leaks under local fire-and-forget execution.
+
+
+## Update (#2650)
+- Added optional `proxy` configuration to `SharedPlaywrightBrowserPool` and `ATHOME_PROXY` pass-through in `AthomeParser`.
+- Added automatic GL-MT3000 PPPoE IP rotation (`GL_ROUTER_ATHOME_INTERFACE`, default `wan_pp2`) with cooldown deduplication and retry when athome returns a challenge/busy page.
