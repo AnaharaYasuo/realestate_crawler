@@ -877,6 +877,34 @@ if __name__ == "__main__":
                 cleanup_crawler_progress(company, prop_type)
                 sys.exit(0)
             except Exception as e:
+                from package.api.api import SiteCrawlAbortedException
+
+                if isinstance(e, SiteCrawlAbortedException) and (
+                    "503" in str(e) or "service unavailable" in str(e).lower()
+                ):
+                    logger.warning(
+                        "Crawl job skipped/terminated gracefully due to target site maintenance (HTTP 503): %s",
+                        e,
+                    )
+                    _shutdown_local_worker_executor_nonblocking()
+                    try:
+                        FailureReporter.record_job_failure(
+                            company=company,
+                            property_type=prop_type,
+                            error_type=type(e).__name__,
+                            error_message=str(e),
+                            exit_code=0,
+                            traceback_str=str(e),
+                        )
+                    except Exception as fre:  # noqa: BLE001
+                        logger.debug("Ignoring telemetry record failure on 503 skip: %s", fre)
+                    try:
+                        export_job_metrics(company, prop_type, is_empty_result=True)
+                    except Exception as me:  # noqa: BLE001
+                        logger.debug("Ignoring metrics export failure on 503 skip: %s", me)
+                    self_watchdog_stop.set()
+                    cleanup_crawler_progress(company, prop_type)
+                    sys.exit(0)
                 tb = traceback.format_exc()
                 logger.exception("Error during crawl execution")
                 _shutdown_local_worker_executor_nonblocking()

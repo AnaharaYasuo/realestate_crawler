@@ -3,11 +3,18 @@
 """
 
 import logging
-from collections.abc import Iterator
-from typing import Any
+import time
+from collections.abc import Callable, Iterator
+from typing import Any, TypeVar
 
 import numpy as np
 from django.apps import apps
+from django.db import (
+    InterfaceError,
+    OperationalError,
+    close_old_connections,
+    connection,
+)
 from django.db.models import Q
 from package.ml.constants import COMPANIES
 from package.ml.features import build_features_batch
@@ -16,40 +23,87 @@ from package.utils.converter import parse_price
 
 logger = logging.getLogger(__name__)
 
+_T = TypeVar("_T")
+
+
+def _execute_with_db_retry(
+    fn: Callable[[], _T],
+    *,
+    label: str = "db_query",
+    max_retries: int = 3,
+    base_delay: float = 2.0,
+) -> _T:
+    """DB 一時切断 (OperationalError 2013/2006 等) 時に接続をリセットして指数バックオフ再試行する (Issue #2702)。"""
+    last_exc: Exception | None = None
+    for attempt in range(max_retries):
+        try:
+            return fn()
+        except (OperationalError, InterfaceError) as exc:
+            last_exc = exc
+            logger.warning(
+                "[ML DataLoader] Transient DB error during %s (attempt %d/%d): %s",
+                label,
+                attempt + 1,
+                max_retries,
+                exc,
+            )
+            try:
+                close_old_connections()
+                connection.close()
+            except Exception as close_exc:  # noqa: BLE001
+                logger.debug("Ignoring connection close error during retry: %s", close_exc)
+            if attempt + 1 < max_retries:
+                time.sleep(base_delay * (2**attempt))
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError(f"Unexpected retry termination for {label}")
+
 
 def get_evaluation_and_duplicate_caches(
     property_types: list[str] | None = None,
 ) -> tuple[dict[str, tuple[float, float]], set[str]]:
     """PropertyEvaluation から values_list を用いて軽量に評価・重複 URL をロード"""
     logger.info("Caching property evaluations (property_types=%s)...", property_types or "all")
-    eval_map: dict[str, tuple[float, float]] = {}
-    base_qs = PropertyEvaluation.objects.all()
-    if property_types:
-        base_qs = base_qs.filter(property_type__in=property_types)
-    qs_eval = base_qs.values_list("property_url", "interior_score", "layout_score")
-    for prop_url, int_score, lay_score in qs_eval:
-        if prop_url:
-            eval_map[prop_url] = (
-                float(int_score) if int_score is not None else 3.0,
-                float(lay_score) if lay_score is not None else 3.0,
-            )
+
+    def _load_eval_map() -> dict[str, tuple[float, float]]:
+        result: dict[str, tuple[float, float]] = {}
+        base_qs = PropertyEvaluation.objects.all()
+        if property_types:
+            base_qs = base_qs.filter(property_type__in=property_types)
+        qs_eval = base_qs.values_list("property_url", "interior_score", "layout_score")
+        for prop_url, int_score, lay_score in qs_eval:
+            if prop_url:
+                result[prop_url] = (
+                    float(int_score) if int_score is not None else 3.0,
+                    float(lay_score) if lay_score is not None else 3.0,
+                )
+        return result
+
+    eval_map = _execute_with_db_retry(_load_eval_map, label="get_evaluation_caches")
     logger.info("Cached %d evaluations.", len(eval_map))
 
     logger.info("Caching duplicate and invalid property URLs to exclude...")
-    duplicate_urls = set(
-        PropertyEvaluation.objects.filter(duplicate_of__isnull=False)
-        .values_list("property_url", flat=True)
-    )
+
+    def _load_duplicate_urls() -> set[str]:
+        return set(
+            PropertyEvaluation.objects.filter(duplicate_of__isnull=False)
+            .values_list("property_url", flat=True)
+        )
+
+    duplicate_urls = _execute_with_db_retry(_load_duplicate_urls, label="get_duplicate_urls")
 
     # Issue #773, #969, #1410: 不整合フラグ・自律治癒中・元サイト情報不備物件を学習データから除外
-    invalid_urls = set(
-        PropertyEvaluation.objects.filter(
-            Q(needs_parser_fix=True)
-            | Q(needs_recrawl=True)
-            | ~Q(data_quality_issue="")
-            | Q(heal_status__in=["detected", "heal_requested", "ready_for_recrawl", "source_data_invalid"])
-        ).values_list("property_url", flat=True)
-    )
+    def _load_invalid_urls() -> set[str]:
+        return set(
+            PropertyEvaluation.objects.filter(
+                Q(needs_parser_fix=True)
+                | Q(needs_recrawl=True)
+                | ~Q(data_quality_issue="")
+                | Q(heal_status__in=["detected", "heal_requested", "ready_for_recrawl", "source_data_invalid"])
+            ).values_list("property_url", flat=True)
+        )
+
+    invalid_urls = _execute_with_db_retry(_load_invalid_urls, label="get_invalid_urls")
     excluded_urls = duplicate_urls | invalid_urls
     logger.info(
         "Found %d excluded properties (%d duplicates, %d invalid/anomalies).",
@@ -118,10 +172,14 @@ def _collect_records_from_single_model(
     duplicate_urls: set[str],
 ) -> list[tuple[Any, str, int, float, str]]:
     """単一モデルから values_list でレコードを抽出"""
+    model_name = getattr(model, "__name__", "unknown")
+
+    def _query_rows() -> list[Any]:
+        return list(model.objects.order_by("pk").values_list("pk", "price", "pageUrl", "priceStr"))
+
+    rows = _execute_with_db_retry(_query_rows, label=f"collect_records:{model_name}")
     records: list[tuple[Any, str, int, float, str]] = []
-    # qs.count() は発行せず、直接 values_list を実行
-    qs = model.objects.order_by("pk").values_list("pk", "price", "pageUrl", "priceStr")
-    for row in qs:
+    for row in rows:
         pk = row[0]
         price = row[1] if len(row) > 1 else None
         page_url = row[2] if len(row) > 2 else ""
@@ -161,7 +219,11 @@ def _process_model_chunk(
 ) -> list[dict[str, Any]]:
     """単一モデルのチャンクから特徴量を抽出しリストとして生成（即時モデル破棄）"""
     try:
-        objs = list(model.objects.filter(pk__in=pks))
+        model_name = getattr(model, "__name__", "unknown")
+        objs = _execute_with_db_retry(
+            lambda: list(model.objects.filter(pk__in=pks)),
+            label=f"process_chunk:{model_name}",
+        )
         if not objs:
             logger.warning("No model instances found for model %s with pks: %s", getattr(model, "__name__", "unknown"), pks[:5])
             return []

@@ -34,3 +34,11 @@
    - `KenbiyaParserBase.parsePropertyListPage` がカードHTMLから正しく `item.price` を抽出することを検証。
 2. **アーキテクチャハーネス**:
    - `test_architecture_harness.py` を通過すること。
+
+---
+
+## 4. Issue #2701 拡張: HTTP 503 サイトメンテナンス時の Graceful Exit (`src/crawler/main.py`)
+- **背景**: 年末年始や深夜のサイト側システムメンテナンス（例: `smtrc`, `keio` の HTTP 503 Service Unavailable）により `SiteCrawlAbortedException` が送出された際、`src/crawler/main.py` が汎用 `except Exception` に落ちて `Exit Code: 1` で異常終了し、Slack `#dev-agent` アラートおよび False Positive な Auto-Heal Issue を発火させていた。
+- **仕様**:
+  - `src/crawler/main.py` のクロール実行例外ハンドリングにおいて、`SiteCrawlAbortedException` のメッセージに `503` または `service unavailable` が含まれる場合はサイト側メンテナンスによる一時利用不可とみなし、`SkipPropertyException` と同様に警告ログ・`exit_code=0` のテレメトリ記録を行って `sys.exit(0)` で安全終了する。
+  - それ以外の回復不能エラーは従来通り `Exit Code: 1` で異常終了する。

@@ -118,6 +118,18 @@ Cloud Run コンテナ実行環境には GitHub CLI (`gh`) が導入されてい
 
 Cloud Run Job `realestate-recrawl-anomalies-prod` の起動直後や ProxySQL/Cloud SQL の瞬間切断により、`src/crawler/scripts/maintenance/recrawl_anomalies.py` の `fetch_assigned_targets()` で `MySQLdb.OperationalError: (2013, 'Lost connection to server during query')` が発生してジョブ全体がクラッシュし、修復済みパーサーの異常物件再クロールが完了しない事象を防ぐため、以下の仕様を適用する。
 
+---
+
+## `package/ml/training/data_loader.py` の DB 一時切断（MySQL 2013/2006）自動再接続リトライ仕様 (Issue #2702)
+
+Cloud Run Job `realestate-ml-pipeline-prod` の `Step 2/5: ML Model Re-Training` 実行中に、ProxySQL / Cloud SQL の瞬間切断により `MySQLdb.OperationalError: (2013, 'Lost connection to server during query')` が発生し、`train.py` が Exit Code 1 で失敗する事象を防ぐため、以下の仕様を適用する。
+
+- **対象箇所**: `src/crawler/package/ml/training/data_loader.py`（`_execute_with_db_retry`, `get_evaluation_and_duplicate_caches`, `_collect_records_from_single_model`, `_process_model_chunk`）
+- **動作**:
+  1. DB クエリ実行時に `OperationalError` / `InterfaceError` が発生した場合、`close_old_connections()` および `connection.close()` で破損コネクションを破棄する。
+  2. 指数バックオフ（`base_delay * (2 ** attempt)`、既定最大 3 回試行）を挟んでクエリを再試行する。
+  3. 最大試行回数を超過した場合は例外を再送出する。
+
 - **対象箇所**: `src/crawler/scripts/maintenance/recrawl_anomalies.py` (`fetch_assigned_targets`)
 - **動作**:
   1. `django.db.utils.OperationalError` / `InterfaceError` 発生時、`close_old_connections()` および `connection.close()` を実行して切断済みセッションを破棄する。
