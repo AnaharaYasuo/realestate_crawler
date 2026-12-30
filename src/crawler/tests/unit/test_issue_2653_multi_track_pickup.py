@@ -549,18 +549,15 @@ def test_viewer_index_sync_and_api_multi_track_filtering(viewer_client):
         assert idx_multi.pickup_tracks == ["high_cf", "sekisan_over"]
         assert idx_multi.primary_pickup_track == "high_cf"
 
-        # 全日次ピックアップ取得 & pickupTrackCounts 集計確認
+        # 全日次ピックアップ取得（未使用の summary.pickupTrackCounts 全件集計は Issue #2665 で廃止）
         clear_viewer_summary_cache()
         res_all = query_viewer_properties_indexed(
             user_email="admin@example.com",
             recommended_only=True,
             limit=50,
         )
-        counts = res_all["summary"]["pickupTrackCounts"]
-        assert counts["asset_bargain"] >= 1
-        assert counts["high_cf"] >= 1
-        assert counts["sekisan_over"] >= 1
-        assert counts["price_drop"] >= 0
+        assert "pickupTrackCounts" not in res_all["summary"]
+        assert res_all["summary"]["dailyPicksCount"] >= 2
 
         # sekisan_over（副タグ）指定でも ev_multi がヒットすること
         res_sekisan = query_viewer_properties_indexed(
@@ -585,7 +582,7 @@ def test_viewer_index_sync_and_api_multi_track_filtering(viewer_client):
             it["pageUrl"] == ev_multi.property_url and it["pickupTracks"] == ["high_cf", "sekisan_over"]
             for it in body["items"]
         )
-        assert "pickupTrackCounts" in body["summary"]
+        assert "pickupTrackCounts" not in body["summary"]
 
         # Recommendation Filters API 経由での tracks 取得・保存検証
         f_get = viewer_client.get("/api/viewer/recommendation-filters", headers=headers)

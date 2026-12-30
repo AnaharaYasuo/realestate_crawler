@@ -99,8 +99,26 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
 - `GET /api/viewer/properties`:
   - クエリパラメータ `pickup_track`（`asset_bargain | high_cf | sekisan_over | price_drop`）で日次ピックアップを戦略トラック別に絞り込み可能（複数タグを持つ物件も該当トラック指定時にヒットする）。
   - 各アイテムに `pickupTracks: string[]` と `primaryPickupTrack: string | null` を追加（`isDailyPick=true` かつ `pickup_tracks` 未設定の過去データは `["asset_bargain"]` へ自動フォールバック）。
-  - `summary` に `pickupTrackCounts: {"asset_bargain": int, "high_cf": int, "sekisan_over": int, "price_drop": int}` を追加。
+  - トラック別件数バッジはフロントエンド側で取得済みページ配列から直接算出するため、`summary.pickupTrackCounts`（全件集計）は Issue #2665 で廃止。
 - `GET/PUT/PATCH /api/viewer/recommendation-filters`:
   - `config.tracks` および `schema.tracks` / `schema.track_fields` を返却・保存対応する。
+
+---
+
+## 9. 未使用 `pickupTrackCounts` 全件集計廃止 ＆ 冗長単一 Boolean インデックス 3 本削除（Issue #2665）
+
+2026-12-30 の本番タイムアウト調査（BFF 25 秒上限超過・API 56〜125 秒）の一次証跡に基づき、以下を最小変更で実施する（安易な新規インデックス追加・新テーブル追加は行わない）。
+
+1. **未使用 `summary.pickupTrackCounts` および `_compute_pickup_track_counts()` の廃止**:
+   - フロントエンド（`realestate_viewer`）はトラック別件数バッジを取得済みページ内配列から直接集計しており、`summary.pickupTrackCounts` を参照していない。
+   - 過去累計 11,000 行の `pickup_tracks` JSON を毎回 DB から全件読み出していた `_compute_pickup_track_counts()` およびレスポンスの `summary.pickupTrackCounts` を完全廃止する（`docs/api/openapi.yaml` も同期）。
+2. **冗長な単一カラム Boolean インデックス 3 本の削除（Migration `0081_drop_redundant_viewer_boolean_indexes`）**:
+   - `ViewerPropertyIndex` の `is_published`, `is_anomaly`, `is_slack_notified` に付与されていた低カーディナリティ単一インデックス（`db_index=True`）を削除する。
+   - これらが残ると MySQL 8.4 オプティマイザが既存複合インデックス（`vpi_daily_picks_idx` 等）を無視して `index_merge (Using intersect)` を誤爆し、テーブル行数の約 2 倍（56〜57 万行）を走査するため。
+   - `SeparateDatabaseAndState` によりイントロスペクションで単一カラムインデックスのみを動的特定して冪等に `DROP INDEX` する。
+3. **サマリーキャッシュの single-flight 排他制御 ＆ TTL 判定堅牢化**:
+   - `_get_global_viewer_summary()` に `_SUMMARY_COMPUTE_LOCK` による Double-Checked Locking を導入し、並列リクエストのキャッシュミス重複実行（Thundering Herd）を防止する。
+   - テスト自動バイパス判定を `"pytest" in sys.modules` から `os.environ.get("PYTEST_CURRENT_TEST")` へ変更し、本番環境で意図せず TTL が 0 秒に落ちる事故を防止する。
+
 
 

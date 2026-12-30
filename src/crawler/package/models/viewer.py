@@ -68,10 +68,10 @@ class ViewerPropertyIndex(models.Model):
     days_on_market = models.IntegerField(null=True, blank=True, verbose_name="掲載日数")
     price_drop_count = models.IntegerField(default=0, db_index=True, verbose_name="値下げ回数")
     latest_price_drop_man = models.IntegerField(null=True, blank=True, verbose_name="直近値下げ額 (万円・負値)")
-    is_published = models.BooleanField(default=True, db_index=True, verbose_name="公開中フラグ")
+    is_published = models.BooleanField(default=True, verbose_name="公開中フラグ")
     delisted_at = models.DateTimeField(null=True, blank=True, verbose_name="掲載終了検知日時")
 
-    is_slack_notified = models.BooleanField(default=False, db_index=True, verbose_name="Slack日次配信済みフラグ")
+    is_slack_notified = models.BooleanField(default=False, verbose_name="Slack日次配信済みフラグ")
     slack_notified_at = models.DateTimeField(null=True, blank=True, db_index=True, verbose_name="Slack日次配信日時")
     recommendation_reason = models.CharField(max_length=255, blank=True, default="", verbose_name="日次ピックアップ理由")
     pickup_tracks = models.JSONField(default=list, blank=True, null=True, verbose_name="該当ピックアップトラック一覧")
@@ -79,7 +79,7 @@ class ViewerPropertyIndex(models.Model):
         max_length=32, blank=True, default="", db_index=True, verbose_name="主ピックアップトラック"
     )
 
-    is_anomaly = models.BooleanField(default=False, db_index=True, verbose_name="異常値隔離フラグ")
+    is_anomaly = models.BooleanField(default=False, verbose_name="異常値隔離フラグ")
     anomaly_reason = models.CharField(max_length=255, blank=True, default="", verbose_name="異常値隔離理由")
 
     has_major_risk = models.BooleanField(default=False, db_index=True, verbose_name="重大法的/物理リスク有無")
