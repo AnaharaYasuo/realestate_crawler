@@ -6,10 +6,22 @@ import sys
 import django
 from django.conf import settings
 from dotenv import load_dotenv
-from package.utils.db_timeouts import bound_mysql_timeouts
+from package.utils.db_timeouts import DB_MIGRATE_QUERY_TIMEOUT_SEC, bound_mysql_timeouts
 
 # Load .env file
 load_dotenv()
+
+
+def _is_migrate_command() -> bool:
+    return len(sys.argv) > 1 and sys.argv[1] == "migrate"
+
+
+def _build_mysql_options() -> dict:
+    options: dict = {"charset": "utf8mb4"}
+    if _is_migrate_command():
+        options["read_timeout"] = DB_MIGRATE_QUERY_TIMEOUT_SEC
+        options["write_timeout"] = DB_MIGRATE_QUERY_TIMEOUT_SEC
+    return options
 
 
 def _resolve_db_target(default_host: str) -> tuple[str, str]:
@@ -50,7 +62,7 @@ def get_database_config():
         'HOST': db_host,
         'PORT': db_port,
         'CONN_MAX_AGE': 0,  # ProxySQL一元管理: アプリ側プールを禁止し即時切断
-        'OPTIONS': {'charset': 'utf8mb4'},
+        'OPTIONS': _build_mysql_options(),
     }
     bound_mysql_timeouts(cfg)
     return cfg
@@ -95,7 +107,7 @@ def configure():
             'HOST': db_host,
             'PORT': db_port,
             'CONN_MAX_AGE': 0,  # ProxySQL一元管理: アプリ側プールを禁止し即時切断
-            'OPTIONS': {'charset': 'utf8mb4'},
+            'OPTIONS': _build_mysql_options(),
         }
         bound_mysql_timeouts(db_cfg)
 
