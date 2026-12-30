@@ -216,7 +216,11 @@ class HomesParser(ParserBase):
     @staticmethod
     def _is_valid_next_href(href: str) -> bool:
         h = (href or "").strip()
-        return bool(h) and not h.startswith("javascript:") and h != "#"
+        if not h or h.startswith("javascript:") or h == "#":
+            return False
+        if "/bukkendetail/" in h:
+            return False
+        return True
 
     def _homes_find_next_anchor_url(self, response: BeautifulSoup) -> str:
         next_tag = (
@@ -226,10 +230,13 @@ class HomesParser(ParserBase):
         )
         if not next_tag:
             for a in response.find_all("a", href=True):
-                if not self._is_valid_next_href(a.get("href", "")):
+                href_cand = (a.get("href") or "").strip()
+                if not self._is_valid_next_href(href_cand):
+                    continue
+                if "bukkensearch" not in href_cand and "page=" not in href_cand:
                     continue
                 text = a.get_text().strip()
-                if "次" in text or text == ">" or text == "»":
+                if text in ("次へ", "次のページ", "次ページ", ">", "»") or text.startswith("次へ"):
                     next_tag = a
                     break
         if not next_tag:
