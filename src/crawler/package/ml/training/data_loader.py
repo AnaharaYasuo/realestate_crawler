@@ -59,50 +59,50 @@ def _execute_with_db_retry(
     raise RuntimeError(f"Unexpected retry termination for {label}")
 
 
+def _load_eval_map(property_types: list[str] | None) -> dict[str, tuple[float, float]]:
+    result: dict[str, tuple[float, float]] = {}
+    base_qs = PropertyEvaluation.objects.all()
+    if property_types:
+        base_qs = base_qs.filter(property_type__in=property_types)
+    qs_eval = base_qs.values_list("property_url", "interior_score", "layout_score")
+    for prop_url, int_score, lay_score in qs_eval:
+        if prop_url:
+            result[prop_url] = (
+                float(int_score) if int_score is not None else 3.0,
+                float(lay_score) if lay_score is not None else 3.0,
+            )
+    return result
+
+
+def _load_duplicate_urls() -> set[str]:
+    return set(
+        PropertyEvaluation.objects.filter(duplicate_of__isnull=False)
+        .values_list("property_url", flat=True)
+    )
+
+
+def _load_invalid_urls() -> set[str]:
+    return set(
+        PropertyEvaluation.objects.filter(
+            Q(needs_parser_fix=True)
+            | Q(needs_recrawl=True)
+            | ~Q(data_quality_issue="")
+            | Q(heal_status__in=["detected", "heal_requested", "ready_for_recrawl", "source_data_invalid"])
+        ).values_list("property_url", flat=True)
+    )
+
+
 def get_evaluation_and_duplicate_caches(
     property_types: list[str] | None = None,
 ) -> tuple[dict[str, tuple[float, float]], set[str]]:
     """PropertyEvaluation から values_list を用いて軽量に評価・重複 URL をロード"""
     logger.info("Caching property evaluations (property_types=%s)...", property_types or "all")
-
-    def _load_eval_map() -> dict[str, tuple[float, float]]:
-        result: dict[str, tuple[float, float]] = {}
-        base_qs = PropertyEvaluation.objects.all()
-        if property_types:
-            base_qs = base_qs.filter(property_type__in=property_types)
-        qs_eval = base_qs.values_list("property_url", "interior_score", "layout_score")
-        for prop_url, int_score, lay_score in qs_eval:
-            if prop_url:
-                result[prop_url] = (
-                    float(int_score) if int_score is not None else 3.0,
-                    float(lay_score) if lay_score is not None else 3.0,
-                )
-        return result
-
-    eval_map = _execute_with_db_retry(_load_eval_map, label="get_evaluation_caches")
+    eval_map = _execute_with_db_retry(lambda: _load_eval_map(property_types), label="get_evaluation_caches")
     logger.info("Cached %d evaluations.", len(eval_map))
 
     logger.info("Caching duplicate and invalid property URLs to exclude...")
-
-    def _load_duplicate_urls() -> set[str]:
-        return set(
-            PropertyEvaluation.objects.filter(duplicate_of__isnull=False)
-            .values_list("property_url", flat=True)
-        )
-
     duplicate_urls = _execute_with_db_retry(_load_duplicate_urls, label="get_duplicate_urls")
-
     # Issue #773, #969, #1410: 不整合フラグ・自律治癒中・元サイト情報不備物件を学習データから除外
-    def _load_invalid_urls() -> set[str]:
-        return set(
-            PropertyEvaluation.objects.filter(
-                Q(needs_parser_fix=True)
-                | Q(needs_recrawl=True)
-                | ~Q(data_quality_issue="")
-                | Q(heal_status__in=["detected", "heal_requested", "ready_for_recrawl", "source_data_invalid"])
-            ).values_list("property_url", flat=True)
-        )
-
     invalid_urls = _execute_with_db_retry(_load_invalid_urls, label="get_invalid_urls")
     excluded_urls = duplicate_urls | invalid_urls
     logger.info(
