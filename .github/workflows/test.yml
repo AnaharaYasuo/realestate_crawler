@@ -6,6 +6,10 @@ on:
   push:
     branches: [ production ]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
   pull-requests: read
@@ -16,6 +20,11 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       app: ${{ steps.filter.outputs.app }}
+      run_unit: ${{ steps.plan.outputs.run_unit }}
+      run_integration: ${{ steps.plan.outputs.run_integration }}
+      run_ml: ${{ steps.plan.outputs.run_ml }}
+      run_live_crawl: ${{ steps.plan.outputs.run_live_crawl }}
+      run_mutation: ${{ steps.plan.outputs.run_mutation }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -31,69 +40,257 @@ jobs:
               - 'docker-compose.yml'
               - 'pytest.ini'
               - '.github/workflows/test.yml'
+            unit:
+              - 'src/**'
+              - 'config/**'
+              - 'Dockerfile'
+              - 'docker-compose.yml'
+              - 'pytest.ini'
+              - '.github/workflows/test.yml'
+            integration:
+              - 'src/crawler/package/models/**'
+              - 'src/crawler/package/migrations/**'
+              - 'src/crawler/package/database/**'
+              - 'src/crawler/routes/**'
+              - 'src/crawler/tests/integration/**'
+              - 'config/**'
+              - 'Dockerfile'
+              - 'docker-compose.yml'
+              - '.github/workflows/test.yml'
+            ml:
+              - 'src/crawler/package/ml/**'
+              - 'src/crawler/package/models/**'
+              - 'src/crawler/package/utils/image*'
+              - 'src/crawler/tests/test_ml_pipeline.py'
+              - 'src/crawler/tests/test_image_handler.py'
+              - 'Dockerfile'
+              - '.github/workflows/test.yml'
+            live_crawl:
+              - 'src/crawler/package/parser/**'
+              - 'src/crawler/package/crawler/**'
+              - 'src/crawler/package/site_registry*'
+              - 'src/crawler/scripts/ops/run_live_crawl_guarantee.py'
+              - 'Dockerfile'
+              - '.github/workflows/test.yml'
+            mutation:
+              - 'src/crawler/package/**'
+              - 'src/crawler/scripts/run_mutation_testing.py'
+              - 'Dockerfile'
+              - '.github/workflows/test.yml'
+      - name: Resolve Per-PR Check Plan
+        id: plan
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          F_UNIT: ${{ steps.filter.outputs.unit }}
+          F_INTEGRATION: ${{ steps.filter.outputs.integration }}
+          F_ML: ${{ steps.filter.outputs.ml }}
+          F_LIVE_CRAWL: ${{ steps.filter.outputs.live_crawl }}
+          F_MUTATION: ${{ steps.filter.outputs.mutation }}
+        with:
+          script: |
+            const isPush = context.eventName === 'push';
+            const prLabels = ((context.payload.pull_request && context.payload.pull_request.labels) || [])
+              .map((l) => (l.name || '').toLowerCase());
+            const hasLabel = (name) => prLabels.includes(name);
+            const forceFull = isPush || hasLabel('ci:full');
+
+            const categories = [
+              { key: 'unit', env: 'F_UNIT', alias: 'unit' },
+              { key: 'integration', env: 'F_INTEGRATION', alias: 'integration' },
+              { key: 'ml', env: 'F_ML', alias: 'ml' },
+              { key: 'live_crawl', env: 'F_LIVE_CRAWL', alias: 'live-crawl' },
+              { key: 'mutation', env: 'F_MUTATION', alias: 'mutation' },
+            ];
+
+            for (const c of categories) {
+              let enabled = forceFull || process.env[c.env] === 'true';
+              if (!isPush) {
+                if (hasLabel(`ci:run-${c.alias}`) || hasLabel(`ci:run-${c.key}`)) enabled = true;
+                if (hasLabel(`ci:skip-${c.alias}`) || hasLabel(`ci:skip-${c.key}`)) enabled = false;
+              }
+              core.setOutput(`run_${c.key}`, enabled ? 'true' : 'false');
+              core.info(`CI plan [${c.key}]: ${enabled ? 'ON' : 'OFF'}`);
+            }
+
+  wait-for-ahead-pr:
+    name: Wait for Ahead PR
+    needs: changes
+    if: ${{ github.event_name == 'pull_request' && github.base_ref == 'master' && needs.changes.outputs.app == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Wait for active earlier PRs targeting master
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const currentNumber = pr.number;
+            const initialBaseSha = pr.base.sha;
+            const maxWaitMs = 20 * 60 * 1000;
+            const pollMs = 30 * 1000;
+            const activeWindowMs = 15 * 60 * 1000;
+            const start = Date.now();
+            let waited = false;
+
+            while (Date.now() - start < maxWaitMs) {
+              const { data: openPrs } = await github.rest.pulls.list({
+                owner,
+                repo,
+                state: 'open',
+                base: 'master',
+                per_page: 100,
+              });
+              const now = Date.now();
+              const ahead = openPrs.filter((p) => {
+                if (p.number >= currentNumber || p.draft) return false;
+                const login = (p.user && p.user.login) || '';
+                if (login.endsWith('[bot]')) return false;
+                const updatedAt = Date.parse(p.updated_at || p.created_at || '');
+                return !Number.isNaN(updatedAt) && (now - updatedAt) <= activeWindowMs;
+              });
+              if (ahead.length === 0) {
+                break;
+              }
+              waited = true;
+              const nums = ahead.map((p) => `#${p.number}`).join(', ');
+              core.info(`⏳ 先行PR (${nums}) の完了・マージを待機中... (${Math.round((now - start) / 1000)}s 経過)`);
+              await new Promise((r) => setTimeout(r, pollMs));
+            }
+
+            if (waited) {
+              const { data: masterRef } = await github.rest.git.getRef({
+                owner,
+                repo,
+                ref: 'heads/master',
+              });
+              if (masterRef.object.sha !== initialBaseSha) {
+                core.setFailed(
+                  `先行PRが master にマージされました (${initialBaseSha.slice(0, 7)} -> ${masterRef.object.sha.slice(0, 7)})。` +
+                  `無駄なテスト実行を防ぐためここで停止します。最新 master を取り込んで（Update branch / rebase）再実行してください。`
+                );
+                return;
+              }
+            }
+            core.info('✅ 先行PRなし、または master 未更新のためテストを開始します。');
 
   test-matrix:
     name: Test (${{ matrix.name }})
-    needs: changes
-    if: ${{ needs.changes.outputs.app == 'true' }}
+    needs: [changes, wait-for-ahead-pr]
+    if: ${{ always() && needs.changes.outputs.app == 'true' && (needs.wait-for-ahead-pr.result == 'success' || needs.wait-for-ahead-pr.result == 'skipped') }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
           - group: unit
-            name: Unit Tests
+            name: Unit Tests (1/3)
+            category: unit
             needs_db: false
-            command: docker compose exec -T app pytest -n auto src/crawler/tests/unit/
+            write_cache: true
+            command: docker compose exec -T app python src/crawler/scripts/ops/run_unit_shard.py --shard 1/3
+          - group: unit-2
+            name: Unit Tests (2/3)
+            category: unit
+            needs_db: false
+            write_cache: false
+            command: docker compose exec -T app python src/crawler/scripts/ops/run_unit_shard.py --shard 2/3
+          - group: unit-3
+            name: Unit Tests (3/3)
+            category: unit
+            needs_db: false
+            write_cache: false
+            command: docker compose exec -T app python src/crawler/scripts/ops/run_unit_shard.py --shard 3/3
           - group: integration
             name: Integration Tests
+            category: integration
             needs_db: true
+            write_cache: false
             command: docker compose exec -T app pytest -n auto src/crawler/tests/integration/ -m "not live"
           - group: ml-pipeline
             name: ML & Pipeline Tests
+            category: ml
             needs_db: true
+            write_cache: false
             command: docker compose exec -T app pytest -n auto src/crawler/tests/test_ml_pipeline.py src/crawler/tests/test_image_handler.py
-          - group: mutation
-            name: PR Mutation Tests
-            needs_db: false
-            command: docker compose exec -T app python src/crawler/scripts/run_mutation_testing.py --pr-mode --threshold=80
-          - group: live-static-1
-            name: Live Crawl Guarantee (Static 1/2)
-            needs_db: false
-            command: bash -c 'for i in 1 2; do docker compose exec -T -e GITHUB_ACTIONS=true -e CI=true -e PYTHONPATH=/app/src/crawler -e PYTHONUNBUFFERED=1 -e CRAWL_SMOKE_SAMPLE_SIZE=3 -e CRAWL_SMOKE_JOB_BUDGET_SEC=35 -e CRAWL_LIVE_WALL_LIMIT_SEC=300 -e CRAWL_LIVE_PARALLEL_MODE=ci -e CRAWL_LIVE_BUCKETS=static -e CRAWL_LIVE_STATIC_SHARD=1/2 app python src/crawler/scripts/ops/run_live_crawl_guarantee.py --durations=20 && exit 0; echo "Retry $i..."; sleep 5; done; exit 1'
-          - group: live-static-2
-            name: Live Crawl Guarantee (Static 2/2)
-            needs_db: false
-            command: bash -c 'for i in 1 2; do docker compose exec -T -e GITHUB_ACTIONS=true -e CI=true -e PYTHONPATH=/app/src/crawler -e PYTHONUNBUFFERED=1 -e CRAWL_SMOKE_SAMPLE_SIZE=3 -e CRAWL_SMOKE_JOB_BUDGET_SEC=35 -e CRAWL_LIVE_WALL_LIMIT_SEC=300 -e CRAWL_LIVE_PARALLEL_MODE=ci -e CRAWL_LIVE_BUCKETS=static -e CRAWL_LIVE_STATIC_SHARD=2/2 app python src/crawler/scripts/ops/run_live_crawl_guarantee.py --durations=20 && exit 0; echo "Retry $i..."; sleep 5; done; exit 1'
-          - group: live-pw-mizuho-sekisui
-            name: Live Crawl Guarantee (Playwright mizuho+sekisui)
-            needs_db: false
-            command: bash -c 'for i in 1 2; do docker compose exec -T -e GITHUB_ACTIONS=true -e CI=true -e PYTHONPATH=/app/src/crawler -e PYTHONUNBUFFERED=1 -e CRAWL_SMOKE_SAMPLE_SIZE=3 -e CRAWL_SMOKE_JOB_BUDGET_SEC=35 -e CRAWL_LIVE_WALL_LIMIT_SEC=300 -e CRAWL_LIVE_PARALLEL_MODE=ci -e CRAWL_LIVE_BUCKETS=pw-mizuho,pw-sekisui app python src/crawler/scripts/ops/run_live_crawl_guarantee.py --durations=20 && exit 0; echo "Retry $i..."; sleep 5; done; exit 1'
           - group: live-pw-athome
             name: Live Crawl Guarantee (Playwright athome)
+            category: live_crawl
             needs_db: false
+            write_cache: false
             command: bash -c 'for i in 1 2; do docker compose exec -T -e GITHUB_ACTIONS=true -e CI=true -e PYTHONPATH=/app/src/crawler -e PYTHONUNBUFFERED=1 -e CRAWL_SMOKE_SAMPLE_SIZE=3 -e CRAWL_SMOKE_JOB_BUDGET_SEC=35 -e CRAWL_LIVE_WALL_LIMIT_SEC=300 -e CRAWL_LIVE_PARALLEL_MODE=ci -e CRAWL_LIVE_BUCKETS=pw-athome app python src/crawler/scripts/ops/run_live_crawl_guarantee.py --durations=20 && exit 0; echo "Retry $i..."; sleep 5; done; exit 1'
+          - group: live-pw-mizuho-sekisui
+            name: Live Crawl Guarantee (Playwright mizuho+sekisui)
+            category: live_crawl
+            needs_db: false
+            write_cache: false
+            command: bash -c 'for i in 1 2; do docker compose exec -T -e GITHUB_ACTIONS=true -e CI=true -e PYTHONPATH=/app/src/crawler -e PYTHONUNBUFFERED=1 -e CRAWL_SMOKE_SAMPLE_SIZE=3 -e CRAWL_SMOKE_JOB_BUDGET_SEC=35 -e CRAWL_LIVE_WALL_LIMIT_SEC=300 -e CRAWL_LIVE_PARALLEL_MODE=ci -e CRAWL_LIVE_BUCKETS=pw-mizuho,pw-sekisui app python src/crawler/scripts/ops/run_live_crawl_guarantee.py --durations=20 && exit 0; echo "Retry $i..."; sleep 5; done; exit 1'
+          - group: live-static-1
+            name: Live Crawl Guarantee (Static 1/2)
+            category: live_crawl
+            needs_db: false
+            write_cache: false
+            command: bash -c 'for i in 1 2; do docker compose exec -T -e GITHUB_ACTIONS=true -e CI=true -e PYTHONPATH=/app/src/crawler -e PYTHONUNBUFFERED=1 -e CRAWL_SMOKE_SAMPLE_SIZE=3 -e CRAWL_SMOKE_JOB_BUDGET_SEC=35 -e CRAWL_LIVE_WALL_LIMIT_SEC=300 -e CRAWL_LIVE_PARALLEL_MODE=ci -e CRAWL_LIVE_BUCKETS=static -e CRAWL_LIVE_STATIC_SHARD=1/2 app python src/crawler/scripts/ops/run_live_crawl_guarantee.py --durations=20 && exit 0; echo "Retry $i..."; sleep 5; done; exit 1'
+          - group: mutation
+            name: PR Mutation Tests
+            category: mutation
+            needs_db: false
+            write_cache: false
+            command: docker compose exec -T app python src/crawler/scripts/run_mutation_testing.py --pr-mode --threshold=80
+          - group: live-static-2
+            name: Live Crawl Guarantee (Static 2/2)
+            category: live_crawl
+            needs_db: false
+            write_cache: false
+            command: bash -c 'for i in 1 2; do docker compose exec -T -e GITHUB_ACTIONS=true -e CI=true -e PYTHONPATH=/app/src/crawler -e PYTHONUNBUFFERED=1 -e CRAWL_SMOKE_SAMPLE_SIZE=3 -e CRAWL_SMOKE_JOB_BUDGET_SEC=35 -e CRAWL_LIVE_WALL_LIMIT_SEC=300 -e CRAWL_LIVE_PARALLEL_MODE=ci -e CRAWL_LIVE_BUCKETS=static -e CRAWL_LIVE_STATIC_SHARD=2/2 app python src/crawler/scripts/ops/run_live_crawl_guarantee.py --durations=20 && exit 0; echo "Retry $i..."; sleep 5; done; exit 1'
 
     steps:
+      - name: Check whether category is enabled for this PR
+        id: gate
+        env:
+          CAT: ${{ matrix.category }}
+          RUN_UNIT: ${{ needs.changes.outputs.run_unit }}
+          RUN_INTEGRATION: ${{ needs.changes.outputs.run_integration }}
+          RUN_ML: ${{ needs.changes.outputs.run_ml }}
+          RUN_LIVE_CRAWL: ${{ needs.changes.outputs.run_live_crawl }}
+          RUN_MUTATION: ${{ needs.changes.outputs.run_mutation }}
+        run: |
+          case "$CAT" in
+            unit) ENABLED="$RUN_UNIT" ;;
+            integration) ENABLED="$RUN_INTEGRATION" ;;
+            ml) ENABLED="$RUN_ML" ;;
+            live_crawl) ENABLED="$RUN_LIVE_CRAWL" ;;
+            mutation) ENABLED="$RUN_MUTATION" ;;
+            *) ENABLED="true" ;;
+          esac
+          echo "run=${ENABLED}" >> "$GITHUB_OUTPUT"
+          if [ "$ENABLED" != "true" ]; then
+            echo "⏭️ Category '${CAT}' is OFF for this PR (path filter / PR label). Skipping ${{ matrix.name }}."
+          fi
+
       - name: Checkout code
+        if: steps.gate.outputs.run == 'true'
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Set up Docker Buildx
+        if: steps.gate.outputs.run == 'true'
         uses: docker/setup-buildx-action@v4
 
       - name: Build and cache Docker image
+        if: steps.gate.outputs.run == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
           load: true
           tags: realestate_crawler-app:latest
           cache-from: type=gha,scope=app
-          cache-to: type=gha,mode=max,scope=app
+          cache-to: ${{ matrix.write_cache && 'type=gha,mode=max,scope=app' || '' }}
 
       - name: Start containers and setup DB
-        if: ${{ matrix.needs_db }}
+        if: ${{ steps.gate.outputs.run == 'true' && matrix.needs_db }}
         run: |
           touch .env
           docker compose up -d app db
@@ -102,22 +299,22 @@ jobs:
           docker compose exec -T app python src/crawler/manage.py migrate
 
       - name: Start app container (no DB)
-        if: ${{ !matrix.needs_db }}
+        if: ${{ steps.gate.outputs.run == 'true' && !matrix.needs_db }}
         run: |
           touch .env
           docker compose up -d --no-deps app
 
       - name: Run Tests (${{ matrix.name }})
+        if: steps.gate.outputs.run == 'true'
         run: ${{ matrix.command }}
 
-
       - name: Stop containers
-        if: always()
+        if: ${{ always() && steps.gate.outputs.run == 'true' }}
         run: docker compose down
 
   test:
     name: test
-    needs: [changes, test-matrix]
+    needs: [changes, wait-for-ahead-pr, test-matrix]
     runs-on: ubuntu-latest
     if: always()
     steps:
@@ -126,6 +323,10 @@ jobs:
           if [ "${{ needs.changes.outputs.app }}" != "true" ]; then
             echo "App files not modified. Tests skipped (Passed)."
             exit 0
+          fi
+          if [ "${{ needs.wait-for-ahead-pr.result }}" != "success" ] && [ "${{ needs.wait-for-ahead-pr.result }}" != "skipped" ]; then
+            echo "::error::wait-for-ahead-pr failed or was cancelled (result=${{ needs.wait-for-ahead-pr.result }})."
+            exit 1
           fi
           if [ "${{ needs.test-matrix.result }}" != "success" ]; then
             echo "::error::One or more test matrix jobs failed."

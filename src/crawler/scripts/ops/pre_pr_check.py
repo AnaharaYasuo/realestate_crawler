@@ -989,22 +989,21 @@ class PrePRChecker:
         has_existing_pr = self.check_has_open_pr()
         skip_cr = self.skip_coderabbit or has_existing_pr
 
-        # If fix_mode and python changed, run stage3 synchronously first so autofixes are applied before tests run
-        if self.fix_mode and category.has_python:
-            self.results.append(self.stage3_linter_and_sonar())
+        # Fail-Fast: run highest-failure-rate check (Linter & Local Sonar S3776/S8786) synchronously first
+        if category.has_python:
+            sonar_res = self.stage3_linter_and_sonar()
+            self.results.append(sonar_res)
+            if not sonar_res.passed:
+                return False
+        else:
+            self.results.append(StageResult(3, STAGE_LINTER_SONAR, True, details="Python変更なしのためスキップ"))
 
-        # Parallel dispatch: kick off long-running tests first, alongside static & security checks
+        # Parallel dispatch: kick off long-running tests alongside CodeRabbit & security checks
         futures = {}
         with ThreadPoolExecutor(max_workers=4) as executor:
             # Stage 5: Tests (kick off early if python changed)
             if category.has_python and not self.diff_mode:
                 futures[STAGE_TEST_SUITE] = executor.submit(self.stage5_tests)
-
-            # Stage 3: Linter & Sonar
-            if category.has_python and not self.fix_mode:
-                futures[STAGE_LINTER_SONAR] = executor.submit(self.stage3_linter_and_sonar)
-            elif not category.has_python:
-                self.results.append(StageResult(3, STAGE_LINTER_SONAR, True, details="Python変更なしのためスキップ"))
 
             # Stage 4: CodeRabbit (only if not skipped and not existing PR)
             if not skip_cr and not category.is_tf_only:
