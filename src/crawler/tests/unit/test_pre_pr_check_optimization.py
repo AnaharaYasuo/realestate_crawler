@@ -69,3 +69,78 @@ def test_format_terse_error():
 
     boundary_error = "ValueError: " + "x" * 300
     assert format_terse_error(boundary_error) == boundary_error[:237] + "..."
+
+
+def test_ci_workflows_have_pr_concurrency_cancel_in_progress():
+    """Verify PR CI workflows cancel superseded runs for the same PR (Issue #2686)."""
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[4]
+    workflows = [
+        ".github/workflows/test.yml",
+        ".github/workflows/sonar.yml",
+        ".github/workflows/security-scan.yml",
+        ".github/workflows/codeql.yml",
+    ]
+    for rel in workflows:
+        text = (repo_root / rel).read_text(encoding="utf-8")
+        assert "\nconcurrency:\n" in text or text.startswith("concurrency:\n"), f"{rel} missing concurrency block"
+        assert "cancel-in-progress:" in text, f"{rel} missing cancel-in-progress"
+
+
+def test_test_yml_matrix_prioritizes_heavy_and_high_failure_jobs():
+    """Verify test.yml schedules high-failure and long-running jobs first (Issue #2686)."""
+    import re
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[4]
+    text = (repo_root / ".github/workflows/test.yml").read_text(encoding="utf-8")
+    groups = re.findall(r"-\s+group:\s+([a-z0-9-]+)", text)
+    assert len(groups) >= 8, f"Expected at least 8 matrix groups, got {groups}"
+    priority_front = ["unit", "integration", "ml-pipeline", "live-pw-athome", "live-pw-mizuho-sekisui"]
+    assert groups[: len(priority_front)] == priority_front, (
+        f"Expected high-failure/longest jobs first {priority_front}, got {groups}"
+    )
+
+
+def test_pre_pr_check_fail_fast_skips_heavy_stages_when_sonar_fails(monkeypatch):
+    """Verify PrePRChecker aborts before heavy stages when local Sonar/Linter fails (Issue #2686)."""
+    from scripts.ops.pre_pr_check import (
+        PrePRChecker,
+        STAGE_GIT_HYGIENE,
+        STAGE_ISSUE_AC,
+        STAGE_LINTER_SONAR,
+        StageResult,
+    )
+
+    checker = PrePRChecker(diff_mode=False, skip_coderabbit=True)
+    heavy_called = []
+
+    monkeypatch.setattr(checker, "stage1_git_and_branch", lambda: StageResult(1, STAGE_GIT_HYGIENE, True))
+    monkeypatch.setattr(checker, "stage2_issue_acceptance_criteria", lambda: StageResult(2, STAGE_ISSUE_AC, True))
+    monkeypatch.setattr(checker, "get_changed_files", lambda: (["src/crawler/package/utils/foo.py"], []))
+    monkeypatch.setattr(checker, "check_has_open_pr", lambda: True)
+    monkeypatch.setattr(
+        checker,
+        "stage3_linter_and_sonar",
+        lambda: StageResult(3, STAGE_LINTER_SONAR, False, errors=["Sonar S3776 complexity > 15"]),
+    )
+    monkeypatch.setattr(checker, "stage5_tests", lambda: heavy_called.append("tests"))
+    monkeypatch.setattr(checker, "stage7_security", lambda: heavy_called.append("security"))
+
+    passed = checker.run_all()
+    assert passed is False
+    assert heavy_called == [], f"Heavy stages should not run after Sonar/Linter failure: {heavy_called}"
+
+
+def test_test_yml_has_wait_for_ahead_pr_gate():
+    """Verify test.yml gates heavy test-matrix behind wait-for-ahead-pr (Issue #2686)."""
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[4]
+    text = (repo_root / ".github/workflows/test.yml").read_text(encoding="utf-8")
+    assert "wait-for-ahead-pr:" in text
+    assert "needs: [changes, wait-for-ahead-pr]" in text
+    assert "needs: [changes, wait-for-ahead-pr, test-matrix]" in text
+
+
