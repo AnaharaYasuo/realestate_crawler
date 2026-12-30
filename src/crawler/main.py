@@ -137,6 +137,7 @@ from routes.mid_brokers_routes import (
     tohoTochiStart,
 )
 from routes.reguide_routes import reguide_bp, reguideInvestmentStart
+from routes.ohkuraya_routes import ohkuraya_bp, ohkurayaMansionStart
 
 
 app = Flask(__name__)  # NOSONAR
@@ -174,6 +175,7 @@ app.register_blueprint(daikyo_bp)
 app.register_blueprint(kenbiya_bp)
 app.register_blueprint(mid_brokers_bp)
 app.register_blueprint(reguide_bp)
+app.register_blueprint(ohkuraya_bp)
 app.register_blueprint(evaluation_bp)
 app.register_blueprint(swagger_bp)
 app.register_blueprint(viewer_api_bp)
@@ -437,6 +439,7 @@ def get_dispatch_map():
         ("toho", "kodate"): tohoKodateStart,
         ("toho", "tochi"): tohoTochiStart,
         ("reguide", "investment"): reguideInvestmentStart,
+        ("ohkuraya", "mansion"): ohkurayaMansionStart,
     }
 
 

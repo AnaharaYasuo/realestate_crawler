@@ -9,7 +9,7 @@ COMPANIES = [
     "mizuho", "odakyu", "afr", "sekisui", "daiwa", "totate", "athome",
     "homes", "seibu", "keikyu", "sotetsu", "keisei", "daikyo", "rearie",
     "heim", "sumirin", "keio", "kenbiya", "ietan", "haseko", "adcast", "toho",
-    "reguide",
+    "reguide", "ohkuraya",
 ]
 
 DEFAULT_ENSEMBLE_WEIGHTS: dict[str, dict[str, float]] = {

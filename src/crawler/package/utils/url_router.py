@@ -63,6 +63,8 @@ IETAN_PARSER_MODULE = "package.parser.ietanParser"
 HASEKO_PARSER_MODULE = "package.parser.hasekoParser"
 ADCAST_PARSER_MODULE = "package.parser.adcastParser"
 TOHO_PARSER_MODULE = "package.parser.tohoParser"
+OHKURAYA_PARSER_MODULE = "package.parser.ohkurayaParser"
+OHKURAYA_MODEL_MODULE = "package.models.ohkuraya"
 
 
 HEIM_DETAIL_PATTERN = re.compile(
@@ -1031,6 +1033,16 @@ class UrlRouter:
             "parser_cls": "SotetsuTochiParser",
             "model_module": SOTETSU_MODEL_MODULE,
             "model_cls": "SotetsuTochi",
+        },
+        # オークラヤ住宅 (Ohkuraya)
+        {
+            "pattern": re.compile(r"ohkuraya\.co\.jp/property/detail/id/"),
+            "site": "ohkuraya",
+            "property_type": "mansion",
+            "parser_module": OHKURAYA_PARSER_MODULE,
+            "parser_cls": "OhkurayaMansionParser",
+            "model_module": OHKURAYA_MODEL_MODULE,
+            "model_cls": "OhkurayaMansion",
         },
         # RE-Guide (Reguide)
         {

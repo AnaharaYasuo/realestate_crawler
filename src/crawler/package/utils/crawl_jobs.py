@@ -126,6 +126,8 @@ CRAWL_JOBS = [
     ("toho", "mansion"),
     ("toho", "kodate"),
     ("toho", "tochi"),
+    # Cloud即実装可能 Tier 1 (Issue #2677)
+    ("ohkuraya", "mansion"),
 ]
 
 

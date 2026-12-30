@@ -1162,6 +1162,10 @@ API_KEY_KENBIYA_INVEST_APARTMENT_DETAIL = '/api/kenbiya/invest_apartment/detail'
 API_KEY_KENBIYA_INVEST_BUILDING_START = '/api/kenbiya/invest_building/start'
 API_KEY_KENBIYA_INVEST_BUILDING_DETAIL = '/api/kenbiya/invest_building/detail'
 
+# Okuraya Jutaku (オークラヤ住宅 / Issue #2677)
+API_KEY_OHKURAYA_MANSION_START = '/api/ohkuraya/mansion/start'
+API_KEY_OHKURAYA_MANSION_DETAIL = '/api/ohkuraya/mansion/detail'
+
 # RE-Guide (リガイド)
 API_KEY_REGUIDE_INVESTMENT_START = '/api/reguide/investment/start'
 API_KEY_REGUIDE_INVESTMENT_DETAIL = '/api/reguide/investment/detail'
@@ -1738,7 +1742,7 @@ class ApiAsyncProcBase(metaclass=ABCMeta):
             if p_comp:
                 return str(p_comp).lower()
         cls_name = self.__class__.__name__.lower()
-        for c in ["mitsui", "sumifu", "tokyu", "nomura", "misawa", "smtrc", "sumai1", "mizuho", "odakyu", "afr", "sekisui", "daiwa", "totate", "athome", "homes", "seibu", "keikyu", "sotetsu", "keisei", "daikyo", "rearie", "heim", "sumirin", "keio", "kenbiya", "ietan", "haseko", "adcast", "toho", "reguide"]:
+        for c in ["mitsui", "sumifu", "tokyu", "nomura", "misawa", "smtrc", "sumai1", "mizuho", "odakyu", "afr", "sekisui", "daiwa", "totate", "athome", "homes", "seibu", "keikyu", "sotetsu", "keisei", "daikyo", "rearie", "heim", "sumirin", "keio", "kenbiya", "ietan", "haseko", "adcast", "toho", "reguide", "ohkuraya"]:
             if c in cls_name:
                 return c
         return None
@@ -2983,7 +2987,8 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
             "sumai1": "三菱UFJ不動産販売", "mizuho": "みずほ不動産販売", "odakyu": "小田急不動産", "afr": "旭化成不動産レジデンス",
             "sekisui": "積水ハウス", "daiwa": "大和ハウス", "totate": "東京建物", "seibu": "西武不動産",
             "keikyu": "京急不動産", "sotetsu": "相鉄不動産販売", "keisei": "京成不動産", "daikyo": "大京穴吹不動産",
-            "rearie": "パナソニック ホームズ不動産", "heim": "セキスイハイム不動産", "sumirin": "住友林業ホームサービス", "keio": "京王不動産"
+            "rearie": "パナソニック ホームズ不動産", "heim": "セキスイハイム不動産", "sumirin": "住友林業ホームサービス", "keio": "京王不動産",
+            "ohkuraya": "オークラヤ住宅",
         }
         type_names = {"mansion": "中古マンション", "kodate": "戸建て", "tochi": "土地", "investment": "投資用物件"}
         plot_shape_labels = {
