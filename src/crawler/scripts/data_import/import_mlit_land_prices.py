@@ -399,7 +399,7 @@ def upsert_municipal_land_prices(records: list[dict[str, Any]]) -> None:
                 "estimated_fixed_asset_price", "land_price_growth_rate",
             ],
             unique_fields=["prefecture", "city", "land_use"],
-            batch_size=2000,
+            batch_size=100,
         )
         return
 
@@ -439,7 +439,7 @@ def upsert_land_price_points(point_records: list[dict[str, Any]]) -> int:
                 "station_distance_m", "has_gas", "has_water", "has_sewer",
             ],
             unique_fields=["point_code"],
-            batch_size=2000,
+            batch_size=100,
         )
         return LandPricePointPotential.objects.count()
 

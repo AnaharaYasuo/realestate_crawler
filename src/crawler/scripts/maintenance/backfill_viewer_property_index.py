@@ -63,7 +63,7 @@ def _fetch_props_for_batch(evaluations: list[PropertyEvaluation]) -> dict[int, A
 def _sync_queryset_in_chunks(
     qs,
     *,
-    batch_size: int = 500,
+    batch_size: int = 100,
     limit: int | None = None,
     start_id: int = 0,
     progress_state: dict[str, int] | None = None,
@@ -94,7 +94,7 @@ def _sync_queryset_in_chunks(
 
 def backfill_viewer_index(
     *,
-    batch_size: int = 500,
+    batch_size: int = 100,
     limit: int | None = None,
     company: str | None = None,
     start_id: int = 0,
@@ -120,7 +120,7 @@ def backfill_viewer_index(
     )
 
 
-def reconcile_delisted_viewer_index(*, now_utc=None, batch_size: int = 2000) -> int:
+def reconcile_delisted_viewer_index(*, now_utc=None, batch_size: int = 100) -> int:
     """掲載終了または名寄せ重複統合された PropertyEvaluation を ViewerPropertyIndex へチャンク単位で反映する (Issue #2615, #2635)。"""
     import datetime
 
@@ -152,7 +152,7 @@ def reconcile_delisted_viewer_index(*, now_utc=None, batch_size: int = 2000) -> 
 
 def sync_missing_or_revived_viewer_index(
     *,
-    batch_size: int = 500,
+    batch_size: int = 100,
     company: str | None = None,
     progress_state: dict[str, int] | None = None,
 ) -> int:
@@ -175,7 +175,7 @@ def sync_missing_or_revived_viewer_index(
 def sync_delta_viewer_index(
     *,
     lookback_hours: int = 36,
-    batch_size: int = 500,
+    batch_size: int = 100,
     company: str | None = None,
     now_utc=None,
     progress_state: dict[str, int] | None = None,
@@ -215,7 +215,7 @@ def sync_delta_viewer_index(
     return _sync_queryset_in_chunks(qs, batch_size=batch_size, progress_state=progress_state)
 
 
-def increment_stale_days_on_market(*, now_utc=None, batch_size: int = 2000) -> int:
+def increment_stale_days_on_market(*, now_utc=None, batch_size: int = 100) -> int:
     """当日 JST 未同期の公開中 ViewerPropertyIndex に対し days_on_market をチャンク単位で冪等に +1 加算する (Issue #2615, #2635)。"""
     import datetime
 
@@ -254,7 +254,7 @@ def increment_stale_days_on_market(*, now_utc=None, batch_size: int = 2000) -> i
 def run_daily_delta_sync(
     *,
     lookback_hours: int = 36,
-    batch_size: int = 500,
+    batch_size: int = 100,
     company: str | None = None,
     now_utc=None,
     progress_state: dict[str, int] | None = None,
@@ -296,7 +296,7 @@ def main() -> int:
         help="Sync mode: 'full' (full backfill/reconcile) or 'delta' (3-tier daily incremental sync)",
     )
     parser.add_argument("--lookback-hours", type=int, default=36, help="Delta sync lookback window in hours")
-    parser.add_argument("--batch-size", type=int, default=500, help="Chunk size per DB roundtrip")
+    parser.add_argument("--batch-size", type=int, default=100, help="Chunk size per DB roundtrip (default: 100)")
     parser.add_argument("--limit", type=int, default=None, help="Maximum evaluations to process (full mode)")
     parser.add_argument("--company", type=str, default=None, help="Filter by specific company code")
     parser.add_argument("--start-id", type=int, default=0, help="Resume strictly after this PropertyEvaluation ID")

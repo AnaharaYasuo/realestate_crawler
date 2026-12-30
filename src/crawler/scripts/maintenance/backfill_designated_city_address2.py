@@ -63,7 +63,7 @@ def restore_designated_city_address2(dry_run: bool = True) -> int:
                 if not dry_run:
                     with transaction.atomic():
                         objs_to_save = [item[0] for item in to_update]
-                        model.objects.bulk_update(objs_to_save, ["address2"], batch_size=500)
+                        model.objects.bulk_update(objs_to_save, ["address2"], batch_size=100)
                     print(f"   -> DB更新完了 ({len(objs_to_save)} 件)")
 
     print(f"\n合計復旧件数: {total_restored} 件")

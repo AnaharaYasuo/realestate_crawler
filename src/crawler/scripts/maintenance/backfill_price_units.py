@@ -32,7 +32,7 @@ def restore_price_units(
     dry_run: bool = True,
     target_ptype: str | None = None,
     target_company: str | None = None,
-    batch_size: int = 500,
+    batch_size: int = 100,
 ) -> dict[str, int]:
     """
     全物件モデル（または指定種別/会社）の price カラムを走査し、
