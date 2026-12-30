@@ -3,6 +3,8 @@ import os
 
 PORTAL_COMPANIES = {"athome", "homes"}
 UNCRAWLED_COMPANIES = {"kenbiya", "ietan", "haseko", "adcast", "toho"}
+# Local Phase 3 WAF/Playwright sites that fail on Cloud Run IPs and run locally in parallel
+LOCAL_PHASE3_WAF_SITES = ("homes", "smtrc", "keikyu", "reguide")
 
 
 def is_cloud_environment() -> bool:

@@ -75,6 +75,7 @@ from package.api.adaptive_concurrency import AdaptiveConcurrencyController
 
 from package.utils.crawl_jobs import (  # noqa: E402  — SSOT for production + tests
     CRAWL_JOBS,
+    LOCAL_PHASE3_WAF_SITES,
     PORTAL_COMPANIES,
     UNCRAWLED_COMPANIES,
     filter_crawl_jobs,
@@ -145,6 +146,12 @@ def parse_args():
     parser.add_argument("--company", type=str, default=None, help="Target company name(s), comma-separated (e.g. sumifu,mitsui).")
     parser.add_argument("--property-type", "--type", dest="property_type", type=str, default=None, help="Target property type(s), comma-separated (e.g. mansion,kodate).")
     parser.add_argument("--sites", type=str, default=None, help="Target site tokens, comma-separated (e.g. sumifu:mansion,tokyu).")
+    parser.add_argument(
+        "--phase3-local-waf",
+        action="store_true",
+        default=False,
+        help="Run the permanent local Phase 3 WAF/Playwright sites (homes, smtrc, keikyu, reguide) with portals enabled.",
+    )
     parser.add_argument(
         "--stop-time",
         type=str,
@@ -770,13 +777,17 @@ def _run_main_body(args, infra_context=None):
     company_arg = getattr(args, "company", None)
     prop_type_arg = getattr(args, "property_type", None)
     sites_arg = getattr(args, "sites", None)
+    skip_portals_arg = getattr(args, "skip_portals", False)
+    if getattr(args, "phase3_local_waf", False) and not sites_arg:
+        sites_arg = ",".join(LOCAL_PHASE3_WAF_SITES)
+        skip_portals_arg = False
     if company_arg or prop_type_arg or sites_arg:
         target_jobs = filter_crawl_jobs(
             target_jobs,
             sites=sites_arg,
             company=company_arg,
             property_type=prop_type_arg,
-            skip_portals=getattr(args, "skip_portals", False),
+            skip_portals=skip_portals_arg,
         )
         logger.info(f"🎯 [Target Filter] Filtered jobs to {len(target_jobs)} jobs based on company={company_arg}, property_type={prop_type_arg}, sites={sites_arg}")
 
