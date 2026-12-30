@@ -159,18 +159,51 @@ def _compute_dcf_discount_pct(dcf_man: float | None, price_man: float) -> float:
     return (dcf_man - price_man) / dcf_man * 100.0
 
 
+def _is_high_cf_eligible(
+    row: Any,
+    ptype: str,
+    track_cfg: TrackFilterSettings | None,
+) -> bool:
+    if track_cfg is None or not track_cfg.enabled:
+        return False
+    if ptype not in _INVESTMENT_PROPERTY_TYPES:
+        return False
+    return not (getattr(row, "is_sublease", False) or getattr(row, "is_psychological_defect", False))
+
+
+def _passes_high_cf_criteria(
+    *,
+    ptype: str,
+    net_yield: float | None,
+    dscr: float | None,
+    annual_cf: float | None,
+    dcf_disc: float,
+    track_cfg: TrackFilterSettings,
+) -> bool:
+    min_ny = _resolve_min_net_yield(ptype, track_cfg)
+    min_dscr = _opt_float(track_cfg.min_dscr, 1.30)
+    min_dcf_disc = _opt_float(track_cfg.min_dcf_discount_pct, 15.0)
+    cf_positive = annual_cf is None or annual_cf > 0.0
+    cf_non_negative = annual_cf is None or annual_cf >= 0.0
+    cf_pass = (
+        net_yield is not None
+        and net_yield >= min_ny
+        and dscr is not None
+        and dscr >= min_dscr
+        and cf_positive
+    )
+    dcf_pass = dcf_disc >= min_dcf_disc and cf_non_negative
+    return cf_pass or dcf_pass
+
+
 def _score_high_cf(
     row: Any,
     cfg: RecommendationFilterSettings,
     track_cfg: TrackFilterSettings | None,
 ) -> float | None:
     """Track 2 (💰 高CF・高利回り): 投資用物件の絶対品質ラインを満たす場合の収益スコアを返す。"""
-    if track_cfg is None or not track_cfg.enabled:
-        return None
     ptype = str(getattr(row, "property_type", "") or "").lower()
-    if ptype not in _INVESTMENT_PROPERTY_TYPES:
-        return None
-    if getattr(row, "is_sublease", False) or getattr(row, "is_psychological_defect", False):
+    if not _is_high_cf_eligible(row, ptype, track_cfg) or track_cfg is None:
         return None
 
     price_man = _to_float(getattr(row, "price_man", None)) or 0.0
@@ -185,20 +218,15 @@ def _score_high_cf(
     if dcf_man is not None and price_man > 0 and dcf_man > price_man * cfg.common.max_realistic_valuation_ratio:
         return None
 
-    min_ny = _resolve_min_net_yield(ptype, track_cfg)
-    min_dscr = _opt_float(track_cfg.min_dscr, 1.30)
-    min_dcf_disc = _opt_float(track_cfg.min_dcf_discount_pct, 15.0)
-
-    cf_pass = (
-        net_yield is not None
-        and net_yield >= min_ny
-        and dscr is not None
-        and dscr >= min_dscr
-        and (annual_cf is None or annual_cf > 0.0)
-    )
     dcf_disc = _compute_dcf_discount_pct(dcf_man, price_man)
-    dcf_pass = dcf_disc >= min_dcf_disc and (annual_cf is None or annual_cf >= 0.0)
-    if not (cf_pass or dcf_pass):
+    if not _passes_high_cf_criteria(
+        ptype=ptype,
+        net_yield=net_yield,
+        dscr=dscr,
+        annual_cf=annual_cf,
+        dcf_disc=dcf_disc,
+        track_cfg=track_cfg,
+    ):
         return None
 
     return (net_yield or 0.0) * 3.0 + max(0.0, (dscr or 1.0) - 1.0) * 20.0 + dcf_disc * 0.5
