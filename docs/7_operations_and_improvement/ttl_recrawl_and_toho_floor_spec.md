@@ -245,3 +245,17 @@ Issue #2220 / #2232 で純 Python の GCE REST API / IAP WebSocket v4 トンネ�
   - CLI オプション `--include-waf-blocked`（デフォルト `False`）を追加する。
   - `_resolve_effective_exclude_company()` は `--company` 未指定（全社実行）かつ `--include-waf-blocked` 未指定時、`DEFAULT_WAF_BLOCKED_COMPANIES` を自動的に `exclude_company` へ合流させる。
   - `--company homes` 等の明示指定時、または `--include-waf-blocked` 指定時は従来どおり対象に含める。
+
+---
+
+## 追記 (2026-12-30 / Issue #2659): WAFブロック対象への `smtrc` 追加（4 社デフォルト除外）
+
+### 1. 背景
+直近 10 日間（2026-12-21 〜 2026-12-30）の GCS 失敗テレメトリ（`runs/*/failures/`）において、`smtrc`（三井住友トラスト不動産）がクラウド IP からの WAF チャレンジ（144 bytes ブロック）および HTTP 503 により 10/10 日連続で失敗していることが確認された。
+
+### 2. 仕様
+- **`src/crawler/scripts/ops/run_ttl_expired_recrawl.py`**:
+  - `DEFAULT_WAF_BLOCKED_COMPANIES: frozenset[str] = frozenset({"homes", "reguide", "keikyu", "smtrc"})` へ `smtrc` を追加する。
+  - `--company` 未指定かつ `--include-waf-blocked` 未指定の全社実行時は `smtrc` も自動的に除外対象へ合流する。
+  - `--company smtrc` の明示指定時、または `--include-waf-blocked` 指定時は従来どおり対象に含める。
+
