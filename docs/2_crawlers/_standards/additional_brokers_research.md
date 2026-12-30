@@ -111,16 +111,73 @@
 
 | 会社名 / サイト名 | ドメイン / キー | 仲介規模 (取扱高) | 得意分野・エリア | 対応ステータス |
 | :--- | :--- | :--- | :--- | :--- |
-| **大成有楽不動産販売 (ietan)** | `ietan.jp` (`ietan`) | 約1,170億円 (20位前後) | 首都圏中古マンション・戸建て・土地 | **[x] 実装中 (Issue #653)** |
-| **長谷工の仲介** | `haseko-chukai.com` (`haseko`) | 約1,300億円 (15〜20位) | 首都圏中古マンション（施工物件直受託） | **[x] 実装中 (Issue #653)** |
-| **アドキャスト (Ad-Cast)** | `ad-cast.info` (`adcast`) | 約500億〜600億円規模 | 城南・都心の土地・古家・中古戸建て | **[x] 実装中 (Issue #653)** |
-| **東宝ハウスグループ** | `th-yokohama.com` 等 (`toho`) | 約3,960億円 (7〜10位) | 東京・神奈川・埼玉の土地・戸建て・MS | **[x] 実装中 (Issue #653)** |
+| **大成有楽不動産販売 (ietan)** | `ietan.jp` (`ietan`) | 約1,170億円 (20位前後) | 首都圏中古マンション・戸建て・土地 | **[x] 実装済み (Issue #653)** |
+| **長谷工の仲介** | `haseko-chukai.com` (`haseko`) | 約1,300億円 (15〜20位) | 首都圏中古マンション（施工物件直受託） | **[x] 実装済み (Issue #653)** |
+| **アドキャスト (Ad-Cast)** | `ad-cast.info` (`adcast`) | 約500億〜600億円規模 | 城南・都心の土地・古家・中古戸建て | **[x] 実装済み (Issue #653)** |
+| **東宝ハウスグループ** | `th-yokohama.com` 等 (`toho`) | 約3,960億円 (7〜10位) | 東京・神奈川・埼玉の土地・戸建て・MS | **[x] 実装済み (Issue #653)** |
 | 殖産ベスト | `chuo-besthome.co.jp` | 地域ドミナント | 吉祥寺・杉並・中野・三鷹の地主・戸建て | **[ ] 次期候補 (要Playwright)** |
-| ウィル不動産販売 | `wills.co.jp` | 東証上場中堅 | 城南・湾岸の現状渡し中古マンション | **[ ] 次期候補** |
+| ウィル不動産販売 | `wills.co.jp` | 東証上場中堅 | 城南・湾岸の現状渡し中古マンション | **[ ] Cloud NG (Cloudflare JS-Challenge)** |
+
+---
+
+## ☁️ 8. 2026-12-30 追加候補 29社 Cloud接続性・SSR実測調査結果 (Issue #2673)
+
+既存 30 サイトに続く追加ターゲット（オークラヤ住宅と同規模〜上位クラス）29 社について、Cloud VM（GCP IP 帯）からの直接 HTTP 疎通・WAF 有無・一覧ページの静的 HTML（SSR）取得可否・`robots.txt` を実測検証した結果です。
+
+### 8.1 Tier 1: Cloud 直接接続 OK ＆ 静的 HTML (SSR) 即実装推奨（7社）
+
+| 優先順 | 会社名 / ブランド | 2025年度規模感 | 確認済み一覧URL例 | Cloud疎通 / WAF | レンダリング / 確認結果 | `robots.txt` 全面拒否 |
+| :---: | :--- | :--- | :--- | :--- | :--- | :---: |
+| **1** | **三菱地所ハウスネット** (`mec`) | 3,816件 / 8,016億円 (13位) | `https://www.mec-h.com/mansion/area/13/list` | `200 OK` (CloudFront通過) | **完全SSR**（価格38件・面積157箇所/頁） | なし |
+| **2** | **オークラヤ住宅** (`ohkuraya`) | 累計12万件超・買取再販上位 | `https://www.ohkuraya.co.jp/search/area/tokyo23` | `200 OK` (WAFなし) | **完全SSR**（価格30件・面積32箇所/頁） | なし |
+| **3** | **ポラス（ポラスネット中古）** (`polus`) | 3,359件 / 954億円 (16位) | `https://www.chuko.polusnet.com/mansion/area/tokyo/` | `200 OK` (WAFなし) | **完全SSR**（価格34件/頁） | なし |
+| **4** | **JR東日本・伊藤忠の仲介** (`jichukai`) | 1,670件 / 1,141億円 (23位) | `https://www.ji-chukai.com/sale/search/area/pref_13/` | `200 OK` (WAFなし) | **完全SSR**（価格36件・面積70箇所/頁） | なし |
+| **5** | **福屋不動産販売** (`fukuya`) | 7,929件 / 1,497億円 (7位) | `https://www.fukuya-k.co.jp/mansion` | `200 OK` (WAFなし) | **完全SSR**（価格32件/頁） | なし |
+| **6** | **オープンハウス** (`openhouse`) | 取扱高上位常連 | `https://oh.openhouse-group.com/c-kodate/tokyo/area/` | `200 OK` (Akamai通過) | **Next.js SSR**（価格36件/頁・レート配慮） | なし |
+| **7** | **センチュリー21** (`century21`) | FC合計 30,028件 | `https://www.century21.jp/mansion/tokyo` | `200 OK` (CloudFront通過) | **完全SSR**（価格22件/頁・ポータル重複考慮） | なし |
+
+### 8.2 Tier 2: Cloud 直接接続 OK（地方・買取再販・検索構造要追加確認）（8社）
+
+| 会社名 / ブランド | 区分 | 確認URL | Cloud疎通 / WAF | 判定メモ |
+| :--- | :--- | :--- | :--- | :--- |
+| **リストインターナショナルリアルティ** | 首都圏準大手 (25位・1,462億円) | `https://list-sumai.jp/` / `https://list-sir.jp/` | `200 OK` | 一般売買と高級が別ドメイン。検索結果のパラメータ/JS描画要確認 |
+| **フロンティア不動産販売** | 関西準大手 (17位・3,157件) | `https://www.frontier5566.com/area/29201/` | `200 OK` | 完全SSR（価格8件・面積81箇所）。関西特化 |
+| **西鉄不動産（西鉄の仲介）** | 九州私鉄 (32位・644件) | `https://www.nishitetsu-tyukai.jp/buy/search-apartment/` | `200 OK` (CloudFront) | 福岡地盤。検索フォーム遷移要確認 |
+| **インテリックス** | 買取再販大手 | `https://www.intellex.co.jp/search/` | `200 OK` (CloudFront) | 完全SSR（価格22件・面積16箇所）。業者再販MS |
+| **スター・マイカ（レジデンス）** | 買取再販大手 | `https://www.starmica-r.co.jp/search_result/?search_sort=by_date` | `200 OK` | 完全SSR（価格25件・面積27箇所）。業者再販MS |
+| **カチタス** | 買取再販大手 | `https://katitas.jp/buyers_search/buyers` | `200 OK` (CloudFront) | SSR。全国中古戸建の買取再販最大手 |
+| **リノべる** | リノベ系 | `https://www.renoveru.jp/` | `200 OK` (Cloudflare) | 物件検索専用パス要確認 |
+| **トヨタホーム（&LiFE）** | ハウスメーカー系 | `https://andlife.toyotahome.co.jp/mansion/` | `200 OK` | SSR。東海エリアの新築分譲中心 |
+
+### 8.3 Tier 3: Cloud 接続 OK だが公開物件一覧が乏しい／見送り（4社）
+
+| 会社名 | 確認URL | 見送り理由 |
+| :--- | :--- | :--- |
+| **SRE不動産** | `https://sre-realestate.com/kai/` | エージェント相談・売却査定中心で公開売買一覧なし |
+| **東武不動産** | `https://www.tobu-re.co.jp/` | 自社サイトにまとまった中古売買仲介一覧なし |
+| **三井ホームエステート** | `https://www.mhe.co.jp/sell_buy/buy/list/` | 賃貸管理主力で売買公開一覧が空 |
+| **朝日住宅** | `https://www.asahi-jutaku.co.jp/` | コーポレート中心で公開物件一覧なし |
+
+### 8.4 Tier 4: Cloud から接続 NG（WAF / 403 / Timeout — ローカル Phase 3 枠 or 後回し）（10社）
+
+| 会社名 | 対象URL | 結果 | 遮断要因 |
+| :--- | :--- | :--- | :--- |
+| **スターツ（ピタットハウス）** | `https://www.pitat.com/buy/` | `HTTP 403` | IP/WAF ブロック |
+| **近鉄不動産** | `https://www.kintetsu-re.co.jp/` | `HTTP 403` | IP/WAF ブロック |
+| **阪急阪神不動産（仲介）** | `https://chukai.8984.jp/` | `Timeout (15s+)` | Cloud/海外 IP パケットドロップ |
+| **ウィル不動産販売** | `https://www.wills.co.jp/` | `HTTP 403` | Cloudflare JS-Challenge |
+| **MEホールディングス** | `https://www.megroup-5.jp/` | `HTTP 403` | IP/WAF ブロック |
+| **メルディア（三栄建築）** | `https://meldia.co.jp/` | `HTTP 403` | CloudFront WAF |
+| **明和地所（仲介）** | `https://www.meiwajisyo.co.jp/chukai/` | `HTTP 403` | IP/WAF ブロック |
+| **REDS** | `https://www.reds.co.jp/` | `HTTP 500` | サーバーエラー / アクセス制御 |
+| **ハウスドゥ** | `https://www.housedo.com/` | `HTTP 403` | IP/WAF ブロック |
+| **イエステーション** | `https://www.yes-1.co.jp/` | `Timeout (15s+)` | Cloud/海外 IP パケットドロップ |
 
 ---
 
 ## 📈 優先実装プラン
-1. **中堅ブツアゲ4社の先行実装 (Issue #653)**: 静的HTMLで極めて高速（aiohttp）かつ直受託物件が豊富な大成有楽、長谷工、アドキャスト、東宝ハウスを最優先で統合。
-2. **ハウスメーカー・信託系列の継続監視**: 稼働中サイトの安定巡回とミューテーションテストによる品質保証の徹底。
+1. **Wave 1（Cloud 即実装可能・首都圏大手〜準大手 4社）**: 三菱地所ハウスネット (`mec`) → オークラヤ住宅 (`ohkuraya`) → ポラス (`polus`) → JR東日本・伊藤忠の仲介 (`jichukai`)
+2. **Wave 2（Cloud 即実装可能・ボリューム拡充 3社）**: 福屋不動産販売 (`fukuya`) → オープンハウス (`openhouse`) → センチュリー21 (`century21`)
+3. **既存稼働サイトの継続監視**: 安定巡回とミューテーションテストによる品質保証の徹底。
+
 
