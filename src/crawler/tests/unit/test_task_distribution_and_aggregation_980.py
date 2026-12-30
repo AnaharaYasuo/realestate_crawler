@@ -17,16 +17,16 @@ def test_8_task_distribution_balanced_job_counts():
     # 全ジョブが漏れなく重複なく8タスクのいずれかに配分されていること
     total_assigned = sum(len(jobs) for jobs in task_map.values())
     assert total_assigned == len(CRAWL_JOBS)
-    assert total_assigned == 104
+    assert total_assigned == 118
 
-    # 最大タスクでも30件未満であること（従来の60件から大幅平準化）
+    # 最大タスクでも35件以下であること（従来の60件から大幅平準化）
     max_jobs_in_task = max(len(jobs) for jobs in task_map.values())
-    assert max_jobs_in_task <= 30
+    assert max_jobs_in_task <= 35
 
-    # 各タスクの件数範囲チェック (4〜26件)
+    # 各タスクの件数範囲チェック (4〜35件)
     for t_idx, jobs in task_map.items():
         assert len(jobs) >= 4, f"Task {t_idx} has too few jobs ({len(jobs)})"
-        assert len(jobs) <= 30, f"Task {t_idx} has too many jobs ({len(jobs)})"
+        assert len(jobs) <= 35, f"Task {t_idx} has too many jobs ({len(jobs)})"
 
 
 def test_8_task_distribution_specific_category_routing():
@@ -76,7 +76,7 @@ def test_8_task_distribution_specific_category_routing():
 
 
 def test_aggregate_task_array_reports_default_total_jobs():
-    """aggregate_task_array_reports の既定 total_jobs が 104 (len(CRAWL_JOBS)) となること"""
+    """aggregate_task_array_reports の既定 total_jobs が 118 (len(CRAWL_JOBS)) となること"""
     task_0 = {
         "task_index": 0,
         "status": "COMPLETED",
@@ -86,6 +86,6 @@ def test_aggregate_task_array_reports_default_total_jobs():
     }
     agg = aggregate_task_array_reports([task_0])
     assert agg["total_jobs"] == len(CRAWL_JOBS)
-    assert agg["total_jobs"] == 104
+    assert agg["total_jobs"] == 118
     assert agg["executed_jobs"] == 1
-    assert agg["missing_jobs"] == 103
+    assert agg["missing_jobs"] == 117

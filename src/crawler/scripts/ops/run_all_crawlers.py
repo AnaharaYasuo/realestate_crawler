@@ -1414,8 +1414,9 @@ def _run_main_body(args, infra_context=None):
             if model_name in ["PropertyEvaluation", "Migration"] or "Potential" in model_name or model_name == "PropertyImage":
                 continue
                 
+            from package.site_registry import SiteRegistry
             company = "unknown"
-            for c in ["mitsui", "sumifu", "tokyu", "nomura", "misawa", "athome", "homes", "smtrc", "sumai1", "mizuho", "sekisui", "afr", "daiwa", "totate", "odakyu", "sumirin", "keio", "seibu", "keikyu", "sotetsu", "keisei", "daikyo", "rearie", "heim"]:
+            for c in sorted(SiteRegistry.get_all_sites().keys(), key=len, reverse=True):
                 if model_name.lower().startswith(c):
                     company = c
                     break
