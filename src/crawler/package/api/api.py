@@ -2848,7 +2848,7 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
         property_type = PropertyTypeDetector.detect_from_object(item)
         try:
             def create_price_history():
-                PropertyPriceHistory.objects.create(
+                hist = PropertyPriceHistory.objects.create(
                     property_url=item.pageUrl,
                     company=company,
                     property_type=property_type,
@@ -2856,6 +2856,14 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
                     new_price=new_p,
                     price_diff=new_p - old_p,
                 )
+                try:
+                    from package.ml.evaluation_ssot import touch_evaluations_price_changed
+
+                    touch_evaluations_price_changed(
+                        [(item.pageUrl, new_p, new_p - old_p, getattr(hist, "recorded_at", None))]
+                    )
+                except Exception as ssot_exc:  # noqa: BLE001
+                    logger.debug("SSOT price change touch skipped for %s: %s", item.pageUrl, ssot_exc)
             await sync_to_async(create_price_history)()
             logging.info(f"[Price Revision] {item.pageUrl}: {old_p} -> {new_p} (diff: {new_p - old_p:+d})")
         except Exception as he:
@@ -2921,6 +2929,16 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
                 **dcf_defaults,
             }
         )
+        try:
+            from package.ml.evaluation_ssot import SSOT_MODEL_FIELD_NAMES, populate_evaluation_ssot_fields
+
+            def _sync_ssot_fields():
+                populate_evaluation_ssot_fields(eval_record, item)
+                eval_record.save(update_fields=list(SSOT_MODEL_FIELD_NAMES))
+
+            await sync_to_async(_sync_ssot_fields)()
+        except Exception as ssot_exc:  # noqa: BLE001
+            logger.debug("Inline SSOT field sync skipped for %s: %s", getattr(item, "pageUrl", ""), ssot_exc)
         return eval_record, price_stage1, is_passed
 
     async def _run_dedup_and_investment(self, item, eval_record, property_type):

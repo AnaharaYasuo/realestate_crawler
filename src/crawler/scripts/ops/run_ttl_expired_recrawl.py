@@ -1433,6 +1433,17 @@ def _flush_fetched_batch_sync_once(
 
     if price_revisions:
         PropertyPriceHistory.objects.bulk_create(price_revisions, batch_size=batch_size)
+        try:
+            from package.ml.evaluation_ssot import touch_evaluations_price_changed
+
+            touch_evaluations_price_changed(
+                [
+                    (pr.property_url, pr.new_price, pr.price_diff, getattr(pr, "recorded_at", None))
+                    for pr in price_revisions
+                ]
+            )
+        except Exception as ssot_exc:  # noqa: BLE001
+            logger.warning("SSOT bulk price change touch skipped: %s", ssot_exc)
 
     eval_rows = _load_batch_eval_rows(batch)
     eval_map = _index_existing_by_norm_url(eval_rows, "property_url")
@@ -1676,7 +1687,7 @@ class TtlDirectDetailProc(ParseDetailPageAsyncBase):
         company = self._detect_company_name(item)
         property_type = PropertyTypeDetector.detect_from_object(item)
         try:
-            PropertyPriceHistory.objects.create(
+            hist = PropertyPriceHistory.objects.create(
                 property_url=item.pageUrl,
                 company=company,
                 property_type=property_type,
@@ -1684,6 +1695,14 @@ class TtlDirectDetailProc(ParseDetailPageAsyncBase):
                 new_price=new_p,
                 price_diff=new_p - old_p,
             )
+            try:
+                from package.ml.evaluation_ssot import touch_evaluations_price_changed
+
+                touch_evaluations_price_changed(
+                    [(item.pageUrl, new_p, new_p - old_p, getattr(hist, "recorded_at", None))]
+                )
+            except Exception as ssot_exc:  # noqa: BLE001
+                logger.debug("SSOT price change touch skipped for %s: %s", item.pageUrl, ssot_exc)
             logger.info("[Price Revision] %s: %s -> %s (diff: %+d)", item.pageUrl, old_p, new_p, new_p - old_p)
         except Exception as he:  # noqa: BLE001
             logger.warning("Failed to record price history for %s: %s", item.pageUrl, he)

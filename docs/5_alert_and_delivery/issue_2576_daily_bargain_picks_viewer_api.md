@@ -120,5 +120,29 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
    - `_get_global_viewer_summary()` に `_SUMMARY_COMPUTE_LOCK` による Double-Checked Locking を導入し、並列リクエストのキャッシュミス重複実行（Thundering Herd）を防止する。
    - テスト自動バイパス判定を `"pytest" in sys.modules` から `os.environ.get("PYTEST_CURRENT_TEST")` へ変更し、本番環境で意図せず TTL が 0 秒に落ちる事故を防止する。
 
+---
+
+## 10. Expand-and-Contract 4 段階移行：`property_evaluation` SSOT 統合 ＆ 1 ヶ月ホットテーブル `viewer_active_property` 分離（Issue #2671〜）
+
+経時的なデータ増加に耐え、フロントエンド API から肥大化する `property_evaluation`（永続履歴）および 105 個のサイト別原本テーブルへの直接参照を完全分離するため、以下の 4 段階で無停止移行する：
+
+1. **Phase 1（Issue #2671 / 本仕様）**: `property_evaluation` を全社横断の永続マスター（SSOT）へ拡張。旧 `viewer_property_index` が単独で保持していた表示用属性および鮮度タイムスタンプ（`first_seen_at`, `latest_price_changed_at`）を追加・書き込み維持・安全バックフィルする。**旧 `viewer_property_index` および本番 API には一切触れない。**
+2. **Phase 2**: フロント表示専用の新ホットテーブル **`viewer_active_property`** を最小インデックス 3 本（`PRIMARY(evaluation_id)`, `vap_daily_picks_idx`, `vap_score_idx`）で新設し、`property_evaluation` から「`is_published=1` かつ（`first_seen_at >= 30日前` OR `latest_price_changed_at >= 30日前`）」の行のみコピー（AI 鑑定レポートおよび `dcf_price_man` + `dcf_breakdown_json` ペア保存を含む）＋期限切れ自動 `DELETE`（仕分け済み含む）の並行同期を稼働。
+3. **Phase 3**: フロント API（一覧・日次ピックアップ・件数シミュレーション・DCF 内訳）の参照先を `viewer_active_property` 単体へ切替（フラグで即時切り戻し可能）。
+4. **Phase 4**: 本番安定確認後、旧 `viewer_property_index` テーブル・旧同期バッチ・旧コードを削除。
+
+### 10.1 Phase 1: `PropertyEvaluation` SSOT 拡張仕様（Migration `0082_add_property_evaluation_ssot_fields`）
+- **追加 28 カラム（新規インデックス追加ゼロ・MySQL 8.4 `ALGORITHM=INSTANT` 互換）**:
+  - 鮮度タイムスタンプ（2 列）: `first_seen_at`（不変の初回取得日時）, `latest_price_changed_at`（最新価格変更日時）
+  - 物件基本属性（17 列）: `property_name`, `price_man`, `prefecture`, `city`, `address`, `station_name`, `railway_line`, `walk_min`, `station_passenger_volume`, `structure`, `age_years`, `units`, `land_area_m2`, `building_area_m2`, `gross_yield_pct`, `annual_rent_man`, `current_status`
+  - 派生評価・価格推移・異常/リスク属性（9 列）: `p10_discount_pct`, `land_sekisan_ratio_pct`, `days_on_market`, `price_drop_count`, `latest_price_drop_man`, `is_leasehold`, `is_anomaly`, `anomaly_reason`, `has_major_risk`
+- **書き込み経路の維持（DRY 共通ヘルパー `package.ml.evaluation_ssot.populate_evaluation_ssot_fields`）**:
+  - バルク ML 評価（`record_builder.py` / `persistence.py`）およびリアルタイム評価（`api.py`）で新 28 列を自動反映する。`first_seen_at` は既存値が存在する場合は上書きせず保持する。
+  - `PropertyPriceHistory` 登録時（`api.py` および `run_ttl_expired_recrawl.py`）に該当 `PropertyEvaluation.latest_price_changed_at` を同時更新する。
+- **既存データの安全バックフィル（`scripts/maintenance/backfill_property_evaluation_ssot.py`）**:
+  - 旧 `viewer_property_index` は**読み取り専用**で参照し、チャンク単位（既定 1,000 件）で `property_evaluation` の新列へコピーする（`viewer_property_index` への書き込みは一切行わない）。
+  - `property_price_history` から `latest_price_changed_at`・値下げ回数・直近値下げ額を補完し、`first_seen_at` が `NULL` の行は `days_on_market` 逆算・最古価格履歴・`analyzed_at` の優先順で補完する（30 分間隔 `PeriodicProgressReporter` 対応）。
+
+
 
 
