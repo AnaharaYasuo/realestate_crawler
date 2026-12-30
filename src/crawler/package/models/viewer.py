@@ -68,10 +68,10 @@ class ViewerPropertyIndex(models.Model):
     days_on_market = models.IntegerField(null=True, blank=True, verbose_name="掲載日数")
     price_drop_count = models.IntegerField(default=0, db_index=True, verbose_name="値下げ回数")
     latest_price_drop_man = models.IntegerField(null=True, blank=True, verbose_name="直近値下げ額 (万円・負値)")
-    is_published = models.BooleanField(default=True, db_index=True, verbose_name="公開中フラグ")
+    is_published = models.BooleanField(default=True, verbose_name="公開中フラグ")
     delisted_at = models.DateTimeField(null=True, blank=True, verbose_name="掲載終了検知日時")
 
-    is_slack_notified = models.BooleanField(default=False, db_index=True, verbose_name="Slack日次配信済みフラグ")
+    is_slack_notified = models.BooleanField(default=False, verbose_name="Slack日次配信済みフラグ")
     slack_notified_at = models.DateTimeField(null=True, blank=True, db_index=True, verbose_name="Slack日次配信日時")
     recommendation_reason = models.CharField(max_length=255, blank=True, default="", verbose_name="日次ピックアップ理由")
     pickup_tracks = models.JSONField(default=list, blank=True, null=True, verbose_name="該当ピックアップトラック一覧")
@@ -79,7 +79,7 @@ class ViewerPropertyIndex(models.Model):
         max_length=32, blank=True, default="", db_index=True, verbose_name="主ピックアップトラック"
     )
 
-    is_anomaly = models.BooleanField(default=False, db_index=True, verbose_name="異常値隔離フラグ")
+    is_anomaly = models.BooleanField(default=False, verbose_name="異常値隔離フラグ")
     anomaly_reason = models.CharField(max_length=255, blank=True, default="", verbose_name="異常値隔離理由")
 
     has_major_risk = models.BooleanField(default=False, db_index=True, verbose_name="重大法的/物理リスク有無")
@@ -100,6 +100,10 @@ class ViewerPropertyIndex(models.Model):
         verbose_name = "ビューワー検索インデックス"
         verbose_name_plural = "ビューワー検索インデックス"
         indexes = [  # noqa: RUF012
+            models.Index(
+                fields=["is_published", "is_anomaly", "total_investment_score"],
+                name="vpi_pub_anom_score_idx",
+            ),
             models.Index(
                 fields=["is_published", "is_anomaly", "property_type", "total_investment_score"],
                 name="vpi_pub_anom_type_score_idx",
@@ -251,3 +255,35 @@ class ViewerPropertyNote(models.Model):
 
     def __str__(self) -> str:
         return f"ViewerNote({self.user_email}, eval={self.evaluation_id}, {self.category})"
+
+
+class ViewerSummarySnapshot(models.Model):
+    """日次バッチで事前計算した Viewer サマリー集計結果を保持する 1 行スナップショット (Issue #2665)。"""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    quarantined_count = models.IntegerField(default=0, verbose_name="異常値隔離件数")
+    daily_picks_count = models.IntegerField(default=0, verbose_name="日次ピックアップ累計件数")
+    today_daily_picks_count = models.IntegerField(default=0, verbose_name="当日JST日次ピックアップ件数")
+    latest_notified_at = models.DateTimeField(null=True, blank=True, verbose_name="最新Slack日次配信日時")
+    pickup_track_counts_json = models.JSONField(
+        default=dict, blank=True, verbose_name="トラック別ピックアップ件数JSON"
+    )
+    snapshot_jst_date = models.CharField(
+        max_length=10,
+        blank=True,
+        default="",
+        verbose_name="スナップショット作成JST日付 (YYYY-MM-DD)",
+    )
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="最終更新日時")
+
+    class Meta:
+        db_table = "viewer_summary_snapshot"
+        verbose_name = "ビューワーサマリー事前計算スナップショット"
+        verbose_name_plural = "ビューワーサマリー事前計算スナップショット"
+
+    def __str__(self) -> str:
+        return (
+            f"ViewerSummarySnapshot(date={self.snapshot_jst_date}, "
+            f"daily={self.daily_picks_count}, today={self.today_daily_picks_count})"
+        )
+

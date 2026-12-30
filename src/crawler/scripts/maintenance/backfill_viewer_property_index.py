@@ -274,12 +274,23 @@ def run_daily_delta_sync(
         progress_state=progress_state,
     )
     days_incremented = increment_stale_days_on_market(now_utc=now_utc)
+    _refresh_summary_snapshot_best_effort()
     return {
         "delisted": delisted,
         "missing_or_revived": missing_or_revived,
         "delta_synced": delta_synced,
         "days_incremented": days_incremented,
     }
+
+
+def _refresh_summary_snapshot_best_effort() -> None:
+    try:
+        from package.ml.viewer_service import refresh_viewer_summary_snapshot
+
+        snap = refresh_viewer_summary_snapshot()
+        logger.info("Refreshed ViewerSummarySnapshot: daily=%d today=%d", snap["daily_picks_count"], snap["today_daily_picks_count"])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("ViewerSummarySnapshot refresh skipped: %s", exc)
 
 
 def main() -> int:
@@ -334,6 +345,7 @@ def main() -> int:
             recommended_only=args.recommended_only,
             progress_state=progress_state,
         )
+        _refresh_summary_snapshot_best_effort()
     logger.info("Backfill completed: total_synced=%d", total)
     return 0
 
