@@ -87,7 +87,7 @@ def get_target_models(target_filter: str = "") -> list[Any]:
     return sorted(targets, key=lambda x: x.__name__)
 
 
-def process_model(model: Any, is_execute: bool, batch_size: int = 500) -> dict[str, Any]:
+def process_model(model: Any, is_execute: bool, batch_size: int = 100) -> dict[str, Any]:
     """対象モデルの重複URLを走査し、価格履歴の抽出および重複解消を行う"""
     model_name = model.__name__
     stats = {
@@ -184,7 +184,7 @@ def process_model(model: Any, is_execute: bool, batch_size: int = 500) -> dict[s
             with transaction.atomic():
                 # 1. 価格履歴のバルク投入
                 if history_to_create:
-                    PropertyPriceHistory.objects.bulk_create(history_to_create, batch_size=500)
+                    PropertyPriceHistory.objects.bulk_create(history_to_create, batch_size=100)
 
                 # 2. 生存マスタ（最新レコード）の日時整合性更新
                 for latest, oldest in updates_to_perform:
@@ -210,7 +210,7 @@ def main():
     parser = argparse.ArgumentParser(description="Migrate property price history and clean up duplicates.")
     parser.add_argument("--execute", action="store_true", help="Perform actual database modifications (Default: dry-run).")
     parser.add_argument("--table", type=str, default="", help="Filter specific table/model name (e.g. mitsui, MitsuiMansion).")
-    parser.add_argument("--batch-size", type=int, default=500, help="Batch size for URL chunking (default: 500).")
+    parser.add_argument("--batch-size", type=int, default=100, help="Batch size for URL chunking (default: 100).")
     parser.add_argument("--skip-crawler-check", action="store_true", help="Skip checking for active crawler processes.")
     args = parser.parse_args()
 

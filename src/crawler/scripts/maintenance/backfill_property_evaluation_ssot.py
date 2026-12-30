@@ -29,6 +29,7 @@ configure()
 
 from django.db.models import Max, Min
 from django.utils import timezone
+from package.ml.constants import EVAL_DB_WRITE_BATCH_SIZE
 from package.ml.evaluation_ssot import SSOT_DISPLAY_COPY_FIELDS, normalize_utc_datetime
 from package.models.evaluation import PropertyEvaluation, PropertyPriceHistory
 from package.models.viewer import ViewerPropertyIndex
@@ -45,7 +46,7 @@ def _to_drop_man(price_diff: float | None) -> int | None:
 
 def copy_viewer_index_to_property_evaluation(
     *,
-    batch_size: int = 1000,
+    batch_size: int = EVAL_DB_WRITE_BATCH_SIZE,
     start_id: int = 0,
     limit: int | None = None,
     progress_state: dict[str, int] | None = None,
@@ -91,7 +92,7 @@ def copy_viewer_index_to_property_evaluation(
             PropertyEvaluation.objects.bulk_update(
                 to_update,
                 fields=list(SSOT_DISPLAY_COPY_FIELDS),
-                batch_size=min(500, batch_size),
+                batch_size=min(EVAL_DB_WRITE_BATCH_SIZE, batch_size),
             )
             total_copied += len(to_update)
 
@@ -156,7 +157,7 @@ def _resolve_backfill_first_seen_at(
 
 def backfill_evaluation_timestamps(
     *,
-    batch_size: int = 1000,
+    batch_size: int = EVAL_DB_WRITE_BATCH_SIZE,
     start_id: int = 0,
     limit: int | None = None,
     now_utc: datetime.datetime | None = None,
@@ -233,7 +234,7 @@ def backfill_evaluation_timestamps(
                     "price_drop_count",
                     "latest_price_drop_man",
                 ],
-                batch_size=min(500, batch_size),
+                batch_size=min(EVAL_DB_WRITE_BATCH_SIZE, batch_size),
             )
 
         processed += len(eval_rows)
@@ -261,7 +262,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Safely backfill PropertyEvaluation SSOT columns from read-only viewer_property_index and price history."
     )
-    parser.add_argument("--batch-size", type=int, default=1000, help="Chunk size per DB roundtrip")
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=EVAL_DB_WRITE_BATCH_SIZE,
+        help=f"Chunk size per DB roundtrip (default: {EVAL_DB_WRITE_BATCH_SIZE})",
+    )
     parser.add_argument("--start-id", type=int, default=0, help="Resume strictly after this ID")
     parser.add_argument("--limit", type=int, default=None, help="Maximum rows per phase (optional)")
     parser.add_argument("--skip-copy", action="store_true", help="Skip copying from viewer_property_index")

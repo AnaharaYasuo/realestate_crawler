@@ -100,7 +100,7 @@ def sync_municipal_yearly_potentials() -> int:
                 "population_density",
             ],
             unique_fields=["prefecture", "city", "year"],
-            batch_size=2000,
+            batch_size=100,
         )
     else:
         sql = """
@@ -188,7 +188,7 @@ def sync_station_yearly_potentials(chunk_size: int = 2000) -> int:
                 "volume_3y_cagr",
             ],
             unique_fields=["station_name", "railway_line", "year"],
-            batch_size=2000,
+            batch_size=100,
         )
     else:
         sql = """
