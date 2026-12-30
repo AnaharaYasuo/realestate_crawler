@@ -78,8 +78,18 @@ class Century21BaseParser(ParserBase):
                 yield ListItem(url=full_url, price=price)
 
     async def parseRootPage(self, response: BeautifulSoup):
-        async for item in self.parsePropertyListPage(response):
-            yield item
+        """Extract municipality listing URLs (with ?limit=100) from a prefecture hub page."""
+        seen: set[str] = set()
+        pat = re.compile(rf"/{self.CATEGORY_SLUG}/[a-z]+/a_\d+(?:\?|$)")
+        for a in response.find_all("a", href=pat):
+            href = a.get("href")
+            if not href:
+                continue
+            base_url = urljoin(self.BASE_URL, str(href)).split("?")[0].split("#")[0].rstrip("/")
+            list_url = f"{base_url}?limit=100"
+            if list_url not in seen:
+                seen.add(list_url)
+                yield list_url
 
     def _next_pref_url(self, response: BeautifulSoup) -> str:
         candidates = [
@@ -98,8 +108,14 @@ class Century21BaseParser(ParserBase):
                     return f"{self.BASE_URL}/{self.CATEGORY_SLUG}/{self.PREF_ORDER[idx + 1]}"
         return ""
 
+    async def parseNextPrefPage(self, response: BeautifulSoup) -> str:
+        """Advance across all 47 prefecture hub pages."""
+        return self._next_pref_url(response)
+
     async def parseNextPage(self, response: BeautifulSoup) -> str:
-        next_tag = response.select_one('a[rel="next"], li.next a, a.next, .pagination a.next')
+        next_tag = response.select_one(
+            'a.pagination--arr.is-next, a[rel="next"], li.next a, a.next, .pagination a.next'
+        )
         if next_tag is not None:
             href = next_tag.get("href")
             if href and not str(href).startswith(("#", "javascript:")):

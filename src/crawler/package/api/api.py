@@ -1186,10 +1186,13 @@ API_KEY_POLUS_TOCHI_DETAIL = '/api/polus/tochi/detail'
 
 # Century 21 (センチュリー21 / Issue #2682)
 API_KEY_CENTURY21_MANSION_START = '/api/century21/mansion/start'
+API_KEY_CENTURY21_MANSION_LIST = '/api/century21/mansion/list'
 API_KEY_CENTURY21_MANSION_DETAIL = '/api/century21/mansion/detail'
 API_KEY_CENTURY21_KODATE_START = '/api/century21/kodate/start'
+API_KEY_CENTURY21_KODATE_LIST = '/api/century21/kodate/list'
 API_KEY_CENTURY21_KODATE_DETAIL = '/api/century21/kodate/detail'
 API_KEY_CENTURY21_TOCHI_START = '/api/century21/tochi/start'
+API_KEY_CENTURY21_TOCHI_LIST = '/api/century21/tochi/list'
 API_KEY_CENTURY21_TOCHI_DETAIL = '/api/century21/tochi/detail'
 
 # Fukuya Real Estate (福屋不動産販売 / Issue #2680)

@@ -61,14 +61,27 @@ async def test_century21_nationwide_47_prefs_and_multicolumn_tr():
     kp = Century21KodateParser()
     assert len(kp.PREF_ORDER) == 47
     assert "ohita" in kp.PREF_ORDER
-    nxt = await kp.parseNextPage(
-        BeautifulSoup('<link rel="canonical" href="https://www.century21.jp/usedkodate/kumamoto">', "html.parser")
-    )
-    assert nxt == "https://www.century21.jp/usedkodate/ohita"
-    end_nxt = await kp.parseNextPage(
+    hub_html = """
+    <html><head><link rel="canonical" href="https://www.century21.jp/usedkodate/kumamoto"></head><body>
+      <a href="/usedkodate/kumamoto/a_43101">熊本市中央区</a>
+      <a href="https://www.century21.jp/usedkodate/kumamoto/a_43102">熊本市東区</a>
+    </body></html>
+    """
+    hub_soup = BeautifulSoup(hub_html, "html.parser")
+    cities = [u async for u in kp.parseRootPage(hub_soup)]
+    assert cities == [
+        "https://www.century21.jp/usedkodate/kumamoto/a_43101?limit=100",
+        "https://www.century21.jp/usedkodate/kumamoto/a_43102?limit=100",
+    ]
+    nxt_pref = await kp.parseNextPrefPage(hub_soup)
+    assert nxt_pref == "https://www.century21.jp/usedkodate/ohita"
+    end_nxt = await kp.parseNextPrefPage(
         BeautifulSoup('<link rel="canonical" href="https://www.century21.jp/usedkodate/okinawa">', "html.parser")
     )
     assert end_nxt == ""
+
+    pager_html = '<html><body><a class="pagination--arr is-next" href="/usedkodate/tokyo/a_13103?limit=100&amp;page=2"></a></body></html>'
+    assert await kp.parseNextPage(BeautifulSoup(pager_html, "html.parser")) == "https://www.century21.jp/usedkodate/tokyo/a_13103?limit=100&page=2"
 
     multi_tr_html = """
     <html><body><h1>日野市神明3丁目</h1><table>
