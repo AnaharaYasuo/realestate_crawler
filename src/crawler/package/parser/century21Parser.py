@@ -249,7 +249,7 @@ class Century21MansionParser(Century21BaseParser, MansionParserBase):
 
     def _parseFloor(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
-        return (specs.get("所在階", "") or specs.get("階数", "")).strip()
+        return (specs.get("階建/階", "") or specs.get("所在階", "") or specs.get("階数", "")).strip()
 
     def _parseSouKosu(self, response: BeautifulSoup, specs=None) -> int | None:
         specs = specs or self._get_specs(response)

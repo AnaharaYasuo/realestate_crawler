@@ -143,13 +143,12 @@ class FukuyaBaseParser(ParserBase):
 
         specs: dict[str, str] = {}
         for tr in response.find_all("tr"):
-            th = tr.find("th")
-            td = tr.find("td")
-            if th is None or td is None:
-                continue
-            key = _clean_fukuya_key(th)
-            if key and key not in specs:
-                specs[key] = td.get_text(" ", strip=True)
+            ths = tr.find_all("th")
+            tds = tr.find_all("td")
+            for th, td in zip(ths, tds):
+                key = _clean_fukuya_key(th)
+                if key and key not in specs:
+                    specs[key] = td.get_text(" ", strip=True)
 
         response._cached_specs = specs
         return specs

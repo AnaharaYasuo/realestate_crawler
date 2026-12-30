@@ -277,7 +277,13 @@ class PolusMansionParser(PolusBaseParser, MansionParserBase):
 
     def _parseFloor(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
-        return (specs.get("所在階/階建", "") or specs.get("所在階", "") or specs.get("階建", "")).strip()
+        return (
+            specs.get("階数", "")
+            or specs.get("所在階/階建", "")
+            or specs.get("所在階/構造・階建", "")
+            or specs.get("所在階", "")
+            or specs.get("階建", "")
+        ).strip()
 
     def _parseSouKosu(self, response: BeautifulSoup, specs=None) -> int | None:
         specs = specs or self._get_specs(response)
@@ -287,12 +293,12 @@ class PolusMansionParser(PolusBaseParser, MansionParserBase):
 
     def _parseManagementFee(self, response: BeautifulSoup, specs=None) -> int | None:
         specs = specs or self._get_specs(response)
-        raw = specs.get("管理費", "")
+        raw = specs.get("管理費（月額）", "") or specs.get("管理費", "")
         return converter.parse_yen(raw) if raw else None
 
     def _parseReserveFund(self, response: BeautifulSoup, specs=None) -> int | None:
         specs = specs or self._get_specs(response)
-        raw = specs.get("修繕積立金", "")
+        raw = specs.get("修繕積立金（月額）", "") or specs.get("修繕積立金", "")
         return converter.parse_yen(raw) if raw else None
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
@@ -305,9 +311,9 @@ class PolusMansionParser(PolusBaseParser, MansionParserBase):
         item.senyuMenseki = self._parseSenyuMenseki(response, specs)
         item.chikunengetsuStr = self._parseChikunengetsuStr(response, specs)
         item.chikunengetsu = self._parseChikunengetsu(response, specs)
-        item.kanrihiStr = specs.get("管理費", "")
+        item.kanrihiStr = specs.get("管理費（月額）", "") or specs.get("管理費", "")
         item.kanrihi = self._parseManagementFee(response, specs)
-        item.syuzenTsumitateStr = specs.get("修繕積立金", "")
+        item.syuzenTsumitateStr = specs.get("修繕積立金（月額）", "") or specs.get("修繕積立金", "")
         item.syuzenTsumitate = self._parseReserveFund(response, specs)
         item.madori = self._parseMadori(response, specs)
         item.balconyMensekiStr = specs.get("バルコニー面積", "")
