@@ -137,6 +137,7 @@ _CATEGORY_KEYS: frozenset[str] = frozenset(
 _TRACK_KEYS: frozenset[str] = frozenset(
     {
         "enabled",
+        "site_top_percentile",
         "stage1_quota",
         "stage2_quota",
         "min_net_yield_apartment_pct",
@@ -224,6 +225,7 @@ class CategoryFilterSettings:
 @dataclass(frozen=True)
 class TrackFilterSettings:
     enabled: bool = True
+    site_top_percentile: float = 5.0
     stage1_quota: int = 20
     stage2_quota: int = 2
     min_net_yield_apartment_pct: float | None = None
@@ -250,11 +252,13 @@ def _default_tracks_map() -> dict[str, TrackFilterSettings]:
     return {
         TRACK_ASSET_BARGAIN: TrackFilterSettings(
             enabled=True,
+            site_top_percentile=5.0,
             stage1_quota=170,
             stage2_quota=13,
         ),
         TRACK_HIGH_CF: TrackFilterSettings(
             enabled=True,
+            site_top_percentile=5.0,
             stage1_quota=20,
             stage2_quota=2,
             min_net_yield_apartment_pct=7.5,
@@ -265,6 +269,7 @@ def _default_tracks_map() -> dict[str, TrackFilterSettings]:
         ),
         TRACK_SEKISAN_OVER: TrackFilterSettings(
             enabled=True,
+            site_top_percentile=5.0,
             stage1_quota=20,
             stage2_quota=2,
             min_sekisan_ratio_pct=100.0,
@@ -272,6 +277,7 @@ def _default_tracks_map() -> dict[str, TrackFilterSettings]:
         ),
         TRACK_PRICE_DROP: TrackFilterSettings(
             enabled=True,
+            site_top_percentile=5.0,
             stage1_quota=20,
             stage2_quota=2,
             min_price_drop_count=2,
@@ -428,8 +434,9 @@ def get_recommendation_filter_schema() -> dict[str, Any]:
         },
         "track_fields": [
             _field_meta("enabled", "トラック有効", _TYPE_BOOL),
-            _field_meta("stage1_quota", "Stage 1 一次選抜上限", _TYPE_INT, unit=_UNIT_KEN, min_val=0, max_val=500),
-            _field_meta("stage2_quota", "Stage 2 日次配信上限", _TYPE_INT, unit=_UNIT_KEN, min_val=0, max_val=100),
+            _field_meta("site_top_percentile", "サイト掲載 上位%（件数上限なし）", _TYPE_FLOAT, unit="%", min_val=0.5, max_val=50.0),
+            _field_meta("stage1_quota", "Slack 一次選抜上限 (Stage 1)", _TYPE_INT, unit=_UNIT_KEN, min_val=0, max_val=500),
+            _field_meta("stage2_quota", "Slack 日次配信上限 (Stage 2)", _TYPE_INT, unit=_UNIT_KEN, min_val=0, max_val=100),
             _field_meta("min_net_yield_apartment_pct", "一棟アパート実質利回り下限", _TYPE_FLOAT, unit="%", min_val=1.0, max_val=40.0, nullable=True),
             _field_meta("min_net_yield_kodate_pct", "投資戸建実質利回り下限", _TYPE_FLOAT, unit="%", min_val=1.0, max_val=40.0, nullable=True),
             _field_meta("max_realistic_net_yield_pct", "実質利回り上限（異常値安全弁）", _TYPE_FLOAT, unit="%", min_val=5.0, max_val=100.0, nullable=True),
@@ -627,6 +634,14 @@ def _validate_single_track(track_key: str, raw_track: Any, base: TrackFilterSett
 
     return TrackFilterSettings(
         enabled=_check_bool(merged["enabled"], f"{prefix}.enabled"),
+        site_top_percentile=float(
+            _check_float(
+                merged.get("site_top_percentile", 5.0),
+                f"{prefix}.site_top_percentile",
+                min_val=0.5,
+                max_val=50.0,
+            )
+        ),
         stage1_quota=int(_check_int(merged["stage1_quota"], f"{prefix}.stage1_quota", min_val=0, max_val=500)),
         stage2_quota=int(_check_int(merged["stage2_quota"], f"{prefix}.stage2_quota", min_val=0, max_val=100)),
         min_net_yield_apartment_pct=min_apt,
