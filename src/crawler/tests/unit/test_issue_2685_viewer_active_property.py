@@ -290,3 +290,122 @@ def test_single_sync_deletes_row_when_evaluation_becomes_inactive():
     removed = sync_viewer_active_property_for_evaluation(ev, prop=None, now_utc=now)
     assert removed is None
     assert not ViewerActiveProperty.objects.filter(evaluation=ev).exists()
+
+
+def test_phase3_api_reads_viewer_active_property_without_touching_pe_and_supports_legacy_rollback(monkeypatch):
+    """
+    Phase 3:
+    1. VIEWER_READ_SOURCE=auto (既定) では viewer_active_property にデータがあれば新テーブルのみ参照し、
+       property_evaluation / viewer_property_index を一切クエリしないこと（AIレポート含む）。
+    2. GET /api/viewer/properties/<id>/dcf-breakdown がペア保存済み dcf_breakdown_json を
+       property_evaluation / 元サイトテーブル無参照で返却すること。
+    3. VIEWER_READ_SOURCE=legacy 指定で即時ロールバックできること。
+    """
+    from django.test.utils import CaptureQueriesContext
+    from flask import Flask
+    from package.ml.viewer_service import (
+        clear_viewer_summary_cache,
+        count_properties_for_profile,
+    )
+    from routes.viewer_api_routes import viewer_api_bp
+
+    monkeypatch.delenv("VIEWER_READ_SOURCE", raising=False)
+    monkeypatch.delenv("ESTIMATION_API_KEY", raising=False)
+    monkeypatch.delenv("ALLOWED_GOOGLE_EMAILS", raising=False)
+    monkeypatch.delenv("REQUIRE_GOOGLE_ID_TOKEN", raising=False)
+    monkeypatch.delenv("REQUIRE_IAP_AUTH", raising=False)
+    clear_viewer_summary_cache()
+
+    now = datetime.datetime(2026, 12, 30, 12, 0, tzinfo=datetime.UTC)
+    ev_active = PropertyEvaluation.objects.create(
+        company="kenbiya",
+        property_type="invest_apartment",
+        property_id=4001,
+        property_url="https://example.com/vap/4001",
+        price_man=5100,
+        is_published=True,
+        first_seen_at=now - datetime.timedelta(days=3),
+    )
+    ev_legacy_only = PropertyEvaluation.objects.create(
+        company="sumifu",
+        property_type="mansion",
+        property_id=4002,
+        property_url="https://example.com/vap/4002",
+        price_man=3900,
+        is_published=True,
+        first_seen_at=now - datetime.timedelta(days=90),
+    )
+    ViewerPropertyIndex.objects.create(
+        evaluation=ev_legacy_only,
+        company="sumifu",
+        property_type="mansion",
+        property_id=4002,
+        property_name="旧テーブル専用物件",
+        page_url=ev_legacy_only.property_url,
+        price_man=3900,
+        total_investment_score=99.0,
+        is_published=True,
+    )
+    ViewerActiveProperty.objects.create(
+        evaluation=ev_active,
+        company="kenbiya",
+        property_type="invest_apartment",
+        property_id=4001,
+        property_name="新ホットテーブル物件",
+        page_url=ev_active.property_url,
+        price_man=5100,
+        prefecture="東京都",
+        city="品川区",
+        dcf_price_man=5800.0,
+        dcf_breakdown_json={
+            "dcf_theoretical_price_man": 5800,
+            "holding_years": 10,
+            "yearly_cash_flows": [{"year": 1, "noi_man": 340.0}],
+        },
+        total_investment_score=88.0,
+        is_published=True,
+        is_slack_notified=True,
+        slack_notified_at=now,
+        pickup_tracks=["asset_bargain"],
+        primary_pickup_track="asset_bargain",
+        ai_evaluation_summary="コピー済みAIサマリー",
+        danchou_comment="コピー済み団長コメント",
+    )
+
+    app = Flask(__name__)
+    app.register_blueprint(viewer_api_bp)
+    client = app.test_client()
+
+    # 1. Daily picks 一覧: property_evaluation へ一切クエリせず AI レポート込みで返ること
+    with CaptureQueriesContext(connection) as ctx_list:
+        resp = client.get("/api/viewer/properties?recommended_only=true&limit=20")
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert len(body["items"]) == 1
+    assert body["items"][0]["propertyName"] == "新ホットテーブル物件"
+    assert body["items"][0]["aiReport"]["summary"] == "コピー済みAIサマリー"
+    assert body["items"][0]["aiReport"]["danchouComment"] == "コピー済み団長コメント"
+    assert all("property_evaluation" not in q["sql"] for q in ctx_list)
+
+    # 2. count_properties_for_profile も viewer_active_property を参照すること
+    counts = count_properties_for_profile({})
+    assert counts["totalActiveMarketCount"] == 1
+
+    # 3. DCF 内訳 API: property_evaluation / 原本テーブルへ一切アクセスせずペア保存 JSON を返却すること
+    with CaptureQueriesContext(connection) as ctx_dcf:
+        dcf_resp = client.get(f"/api/viewer/properties/{ev_active.id}/dcf-breakdown")
+    assert dcf_resp.status_code == 200
+    dcf_body = dcf_resp.get_json()
+    assert dcf_body["stored_dcf_theoretical_price_man"] == 5800
+    assert dcf_body["breakdown"]["dcf_theoretical_price_man"] == 5800
+    assert all("property_evaluation" not in q["sql"] for q in ctx_dcf)
+
+    # 4. VIEWER_READ_SOURCE=legacy で旧 viewer_property_index へ即時切り戻しできること
+    monkeypatch.setenv("VIEWER_READ_SOURCE", "legacy")
+    clear_viewer_summary_cache()
+    resp_legacy = client.get("/api/viewer/properties?limit=20")
+    assert resp_legacy.status_code == 200
+    legacy_items = resp_legacy.get_json()["items"]
+    assert len(legacy_items) == 1
+    assert legacy_items[0]["propertyName"] == "旧テーブル専用物件"
+

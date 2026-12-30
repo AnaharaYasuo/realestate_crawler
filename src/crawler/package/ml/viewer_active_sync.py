@@ -78,30 +78,7 @@ def _needs_dcf_breakdown_recompute(
     return ev_dcf is not None and act_dcf is not None and round(ev_dcf) != round(act_dcf)
 
 
-def _compute_paired_dcf(
-    ev: PropertyEvaluation,
-    prop: Any | None,
-    existing_active: ViewerActiveProperty | None,
-    *,
-    compute_dcf_breakdown: bool,
-) -> tuple[float | None, dict[str, Any] | None, bool]:
-    """
-    (dcf_price_man, dcf_breakdown_json, computed_now) を返す。
-    prop があり再計算が必要な場合は evaluate_dcf_with_breakdown() で両方を同時生成し乖離ゼロを保証する。
-    """
-    if not compute_dcf_breakdown:
-        existing_bd = existing_active.dcf_breakdown_json if existing_active is not None else None
-        existing_price = existing_active.dcf_price_man if existing_active is not None else None
-        if existing_bd is not None and existing_price is not None:
-            return existing_price, existing_bd, False
-        return _to_float(ev.dcf_theoretical_price), None, False
-
-    if not _needs_dcf_breakdown_recompute(ev, existing_active) and existing_active is not None:
-        return existing_active.dcf_price_man, existing_active.dcf_breakdown_json, False
-
-    if prop is None:
-        return _to_float(ev.dcf_theoretical_price), None, False
-
+def _invoke_dcf_breakdown(ev: PropertyEvaluation, prop: Any) -> tuple[float | None, dict[str, Any] | None, bool]:
     try:
         from package.ml.dcf_valuation import evaluate_dcf_with_breakdown
 
@@ -121,6 +98,36 @@ def _compute_paired_dcf(
     except Exception as exc:  # noqa: BLE001
         logger.debug("Paired DCF breakdown skipped for eval=%s: %s", ev.id, exc)
         return _to_float(ev.dcf_theoretical_price), None, False
+
+
+def _compute_paired_dcf(
+    ev: PropertyEvaluation,
+    prop: Any | None,
+    existing_active: ViewerActiveProperty | None,
+    *,
+    compute_dcf_breakdown: bool,
+) -> tuple[float | None, dict[str, Any] | None, bool]:
+    """
+    (dcf_price_man, dcf_breakdown_json, computed_now) を返す。
+    prop があり再計算が必要な場合は evaluate_dcf_with_breakdown() で両方を同時生成し乖離ゼロを保証する。
+    """
+    has_existing_pair = (
+        existing_active is not None
+        and existing_active.dcf_breakdown_json is not None
+        and existing_active.dcf_price_man is not None
+    )
+    if not compute_dcf_breakdown:
+        if has_existing_pair and existing_active is not None:
+            return existing_active.dcf_price_man, existing_active.dcf_breakdown_json, False
+        return _to_float(ev.dcf_theoretical_price), None, False
+
+    if not _needs_dcf_breakdown_recompute(ev, existing_active) and existing_active is not None:
+        return existing_active.dcf_price_man, existing_active.dcf_breakdown_json, False
+
+    if prop is None:
+        return _to_float(ev.dcf_theoretical_price), None, False
+
+    return _invoke_dcf_breakdown(ev, prop)
 
 
 def _resolve_annual_rent_man_from_eval(ev: PropertyEvaluation) -> float | None:

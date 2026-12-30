@@ -481,11 +481,10 @@ class Migration(migrations.Migration):
             },
                 ),
             ],
-            database_operations=[
-                migrations.RunPython(
-                    apply_issue_2685_schema_forwards,
-                    reverse_code=apply_issue_2685_schema_reverse,
-                ),
-            ],
+            database_operations=[],
+        ),
+        migrations.RunPython(
+            apply_issue_2685_schema_forwards,
+            reverse_code=apply_issue_2685_schema_reverse,
         ),
     ]

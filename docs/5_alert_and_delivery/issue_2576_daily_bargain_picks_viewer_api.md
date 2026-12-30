@@ -160,3 +160,13 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
   - 同期モジュール: `package.ml.viewer_active_sync`（`sync_viewer_active_properties`, `sync_viewer_active_property_for_evaluation`）
   - バッチ CLI: `scripts/maintenance/sync_viewer_active_properties.py`（30 分間隔 `PeriodicProgressReporter` 準拠）
   - `run_ml_pipeline.py`（Step 4.5 並行実行）および `send_recommendations.py`（日次ピックアップ配信直後の即時同期）へ配線。Phase 2 時点では旧 `viewer_property_index` および現行 API 参照先には一切影響を与えない。
+
+### 10.3 Phase 3: フロント API の参照先切替 ＆ 即時ロールバック安全弁（Issue #2685 / `VIEWER_READ_SOURCE`）
+- **参照先解決（`resolve_viewer_read_source()`）**:
+  - `VIEWER_READ_SOURCE=auto`（既定）: `viewer_active_property` に 1 件以上存在すれば自動的に新テーブルを参照し、初回同期前の空状態の間だけ旧 `viewer_property_index` へ無停止フォールバックする。
+  - `VIEWER_READ_SOURCE=active`: 新テーブル `viewer_active_property` を強制参照。
+  - `VIEWER_READ_SOURCE=legacy`: 緊急時にコード再デプロイ不要で Cloud Run 環境変数のみで旧 `viewer_property_index` へ即時切り戻し。
+- **`property_evaluation` および 105 サイト別原本テーブルへの直接参照ゼロ化**:
+  - `GET /api/viewer/properties`（一覧・日次ピックアップ・サマリー）および `POST /api/viewer/properties/count` は `ViewerActiveProperty` 単体を参照し、AI レポートもコピー済み列から直接返却する（`select_related("evaluation")` 廃止）。
+  - `GET /api/viewer/properties/<id>/dcf-breakdown` は `ViewerActiveProperty.dcf_breakdown_json`（`dcf_price_man` とペア保存済み）を PK 1 クエリで直接返却し、表示価格との乖離ゼロ・原本テーブルアクセスゼロを実現する。
+
