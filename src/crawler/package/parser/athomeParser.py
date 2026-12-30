@@ -10,11 +10,13 @@ from package.utils import converter
 from package.api.differential import ListItem
 from decimal import Decimal
 import asyncio
+import atexit
 import math
 import os
 import secrets
 import logging
 import re
+import threading
 import urllib.parse
 
 logger = logging.getLogger(__name__)
@@ -305,6 +307,10 @@ class AthomeParser(ParserBase):
     _ATHOME_MEM_PAUSE_MAX_WAIT_SEC = 60.0
     _ATHOME_MEM_RELAX_COOLDOWN_SEC_DEFAULT = 60.0
     _athome_pw_state: dict = {}
+    _athome_pw_thread_lock = threading.Lock()
+    _athome_pw_thread: threading.Thread | None = None
+    _athome_pw_loop: asyncio.AbstractEventLoop | None = None
+    _athome_pw_atexit_registered: bool = False
 
     @classmethod
     def _athome_get_pw_concurrency(cls) -> int:
@@ -496,6 +502,102 @@ class AthomeParser(ParserBase):
             return False
 
     @classmethod
+    def _athome_ensure_shared_loop(cls) -> asyncio.AbstractEventLoop:
+        """Return a single process-wide background event loop for Playwright reuse.
+
+        Local fire-and-forget workers run each detail URL in a fresh ``asyncio.run()``
+        event loop. Pinning the shared Playwright driver and Chromium browser to one
+        dedicated background loop prevents spawning a new ``node.exe`` + Chromium per
+        request while preserving warm-browser reuse speed.
+        """
+        with AthomeParser._athome_pw_thread_lock:
+            loop = AthomeParser._athome_pw_loop
+            thread = AthomeParser._athome_pw_thread
+            if (
+                loop is not None
+                and not loop.is_closed()
+                and thread is not None
+                and thread.is_alive()
+            ):
+                return loop
+
+            ready = threading.Event()
+            created_loop: list[asyncio.AbstractEventLoop] = []
+
+            def _loop_runner() -> None:
+                new_loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(new_loop)
+                created_loop.append(new_loop)
+                ready.set()
+                try:
+                    new_loop.run_forever()
+                finally:
+                    try:
+                        new_loop.close()
+                    except Exception:
+                        pass
+
+            thread = threading.Thread(
+                target=_loop_runner,
+                name="athome-playwright-loop",
+                daemon=True,
+            )
+            thread.start()
+            ready.wait(timeout=10.0)
+            if not created_loop:
+                raise RuntimeError("Failed to start shared athome Playwright event loop")
+            AthomeParser._athome_pw_loop = created_loop[0]
+            AthomeParser._athome_pw_thread = thread
+            if not AthomeParser._athome_pw_atexit_registered:
+                atexit.register(AthomeParser._athome_shutdown_shared_browser)
+                AthomeParser._athome_pw_atexit_registered = True
+            return AthomeParser._athome_pw_loop
+
+    @classmethod
+    def _athome_shutdown_shared_browser(cls) -> None:
+        """Cleanly close the shared Playwright browser/driver and stop the background loop."""
+        with AthomeParser._athome_pw_thread_lock:
+            loop = AthomeParser._athome_pw_loop
+            thread = AthomeParser._athome_pw_thread
+            AthomeParser._athome_pw_loop = None
+            AthomeParser._athome_pw_thread = None
+
+        if loop is None or loop.is_closed():
+            AthomeParser._athome_pw_state.clear()
+            return
+
+        async def _close_all() -> None:
+            entries = list(AthomeParser._athome_pw_state.values())
+            AthomeParser._athome_pw_state.clear()
+            for entry in entries:
+                browser = entry.get("browser")
+                pw = entry.get("pw")
+                entry["browser"] = None
+                entry["pw"] = None
+                if browser is not None:
+                    try:
+                        await browser.close()
+                    except Exception:
+                        pass
+                if pw is not None:
+                    try:
+                        await pw.stop()
+                    except Exception:
+                        pass
+
+        try:
+            fut = asyncio.run_coroutine_threadsafe(_close_all(), loop)
+            fut.result(timeout=10.0)
+        except Exception:
+            pass
+        try:
+            loop.call_soon_threadsafe(loop.stop)
+        except Exception:
+            pass
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=5.0)
+
+    @classmethod
     def _athome_get_pw_entry(cls) -> dict:
         loop = asyncio.get_running_loop()
         loop_id = id(loop)
@@ -552,7 +654,7 @@ class AthomeParser(ParserBase):
             entry["browser"] = browser
             return browser, entry["sem"]
 
-    async def _athome_fetch_with_playwright(self, url: str) -> bytes:
+    async def _athome_fetch_on_shared_loop(self, url: str) -> bytes:
         logger.info("Playwright: fetching URL with stealth: %s...", url)
         entry = self._athome_get_pw_entry()
         async with entry["sem"]:
@@ -592,6 +694,19 @@ class AthomeParser(ParserBase):
             url,
         )
         return content_bytes
+
+    async def _athome_fetch_with_playwright(self, url: str) -> bytes:
+        shared_loop = self._athome_ensure_shared_loop()
+        if asyncio.get_running_loop() is shared_loop:
+            return await self._athome_fetch_on_shared_loop(url)
+        cf_future = asyncio.run_coroutine_threadsafe(
+            self._athome_fetch_on_shared_loop(url), shared_loop
+        )
+        try:
+            return await asyncio.wrap_future(cf_future)
+        except asyncio.CancelledError:
+            cf_future.cancel()
+            raise
 
     _ATHOME_PLAYWRIGHT_TOTAL_TIMEOUT_SEC = 90
 
