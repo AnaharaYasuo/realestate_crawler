@@ -1,8 +1,8 @@
 """
-Issue #2685 (Phase 2): 1 ヶ月限定フロント専用テーブル viewer_active_property 同期 CLI
+Issue #2685 (Phase 2), #2708: 1 週間（7 日）限定フロント専用テーブル viewer_active_property 同期 CLI
 
-- PropertyEvaluation (SSOT) から公開中かつ「初取得 1 ヶ月以内 OR 最新価格変更 1 ヶ月以内」の
-  アクティブ物件を抽出し、AI レポート・ペア DCF 内訳付きで viewer_active_property へ同期する。
+- PropertyEvaluation (SSOT) から公開中かつ「初取得 7 日以内 OR 最新価格変更 7 日以内」の
+  アクティブ物件を抽出し、AI レポート・ペア DCF 内訳付きで viewer_active_property へ差分高速同期する。
 - 期限切れ・非公開・重複行をパージし、テーブルサイズを恒久的に有界化する。
 - 30 分間隔 PeriodicProgressReporter 準拠 (Issue #2530)。
 """
@@ -39,13 +39,13 @@ def main() -> int:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
     parser = argparse.ArgumentParser(
-        description="Sync 1-month active properties from PropertyEvaluation (SSOT) to viewer_active_property."
+        description="Sync 7-day active properties from PropertyEvaluation (SSOT) to viewer_active_property."
     )
     parser.add_argument(
         "--window-days",
         type=int,
         default=ACTIVE_WINDOW_DAYS,
-        help="Active freshness window in days (default: 30)",
+        help=f"Active freshness window in days (default: {ACTIVE_WINDOW_DAYS})",
     )
     parser.add_argument(
         "--batch-size",
@@ -62,7 +62,12 @@ def main() -> int:
 
     from package.utils.periodic_progress_reporter import PeriodicProgressReporter
 
-    progress_state: dict[str, int] = {"upserted": 0, "dcf_computed": 0, "purged": 0}
+    progress_state: dict[str, int] = {
+        "upserted": 0,
+        "skipped_unchanged": 0,
+        "dcf_computed": 0,
+        "purged": 0,
+    }
     with PeriodicProgressReporter(
         job_name="sync_viewer_active_properties",
         status_provider=lambda: dict(progress_state),
