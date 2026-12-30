@@ -21,10 +21,68 @@ from django.db import connection, transaction
 from django.db.models import F, Q, QuerySet
 from package.models.evaluation import PropertyEvaluation
 from package.models.viewer import (
+    ViewerActiveProperty,
     ViewerPropertyIndex,
     ViewerPropertyTriage,
     ViewerSearchProfile,
 )
+
+VIEWER_READ_SOURCE_AUTO = "auto"
+VIEWER_READ_SOURCE_ACTIVE = "active"
+VIEWER_READ_SOURCE_LEGACY = "legacy"
+VIEWER_READ_SOURCE_FALLBACK = "fallback"
+
+
+def _detect_viewer_table_presence() -> tuple[bool, bool]:
+    """1 クエリで (has_active, has_legacy) の存在を同時判定する（余分な DB ラウンドトリップを削減）。"""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT EXISTS(SELECT 1 FROM viewer_active_property), "
+            "EXISTS(SELECT 1 FROM viewer_property_index)"
+        )
+        row = cursor.fetchone()
+    if not row:
+        return False, False
+    return bool(row[0]), bool(row[1])
+
+
+def resolve_viewer_read_source() -> str:
+    """
+    Phase 3 参照先解決（VIEWER_READ_SOURCE 環境変数対応）:
+      - 'legacy': 旧 viewer_property_index へ強制切り戻し（即時ロールバック用）
+      - 'active': 新 1ヶ月ホットテーブル viewer_active_property を強制使用
+      - 'auto' (既定): viewer_active_property にデータがあれば新テーブル、空の間は旧テーブルへ無停止フォールバック
+    """
+    mode = os.environ.get("VIEWER_READ_SOURCE", VIEWER_READ_SOURCE_AUTO).strip().lower()
+    if mode == VIEWER_READ_SOURCE_LEGACY:
+        return VIEWER_READ_SOURCE_LEGACY
+    if mode == VIEWER_READ_SOURCE_ACTIVE:
+        return VIEWER_READ_SOURCE_ACTIVE
+    return (
+        VIEWER_READ_SOURCE_ACTIVE
+        if ViewerActiveProperty.objects.exists()
+        else VIEWER_READ_SOURCE_LEGACY
+    )
+
+
+def resolve_viewer_api_source() -> str:
+    """API エントリポイント用に 'active' / 'legacy' / 'fallback' を 1 クエリで決定する。"""
+    mode = os.environ.get("VIEWER_READ_SOURCE", VIEWER_READ_SOURCE_AUTO).strip().lower()
+    if mode == VIEWER_READ_SOURCE_ACTIVE:
+        return VIEWER_READ_SOURCE_ACTIVE
+    if mode == VIEWER_READ_SOURCE_LEGACY:
+        return (
+            VIEWER_READ_SOURCE_LEGACY
+            if ViewerPropertyIndex.objects.exists()
+            else VIEWER_READ_SOURCE_FALLBACK
+        )
+    has_active, has_legacy = _detect_viewer_table_presence()
+    if has_active:
+        return VIEWER_READ_SOURCE_ACTIVE
+    if has_legacy:
+        return VIEWER_READ_SOURCE_LEGACY
+    return VIEWER_READ_SOURCE_FALLBACK
+
 
 STATUS_UNREVIEWED = "unreviewed"
 STATUS_SHORTLISTED = "shortlisted"
@@ -98,7 +156,7 @@ def decode_cursor(cursor: str | None) -> tuple[float | None, int] | None:
 
 
 def _matches_hard_constraints(
-    idx: ViewerPropertyIndex,
+    idx: Any,
     constraints: dict[str, Any],
     near_gap_pct: float,
 ) -> bool:
@@ -118,7 +176,7 @@ def _matches_hard_constraints(
 
 
 def _matches_numeric_constraints(
-    idx: ViewerPropertyIndex,
+    idx: Any,
     constraints: dict[str, Any],
     near_gap_pct: float,
 ) -> bool:
@@ -141,7 +199,7 @@ def _matches_numeric_constraints(
 
 
 def _matches_risk_constraints(
-    idx: ViewerPropertyIndex,
+    idx: Any,
     constraints: dict[str, Any],
 ) -> bool:
     risk_checks = (
@@ -161,7 +219,7 @@ def _metric_required_ratio(actual: float | None, minimum: float | None) -> float
 
 
 def _required_price_ratio_for_criteria(
-    idx: ViewerPropertyIndex,
+    idx: Any,
     constraints: dict[str, Any],
     criteria: dict[str, Any],
 ) -> float | None:
@@ -194,7 +252,7 @@ def _required_price_ratio_for_criteria(
     return min(ratios)
 
 
-def _required_ratio_for_cf(idx: ViewerPropertyIndex, min_cf: float | None) -> float | None:
+def _required_ratio_for_cf(idx: Any, min_cf: float | None) -> float | None:
     if min_cf is None:
         return 1.0
     if idx.annual_cf_man is None:
@@ -216,7 +274,7 @@ def _required_ratio_for_cf(idx: ViewerPropertyIndex, min_cf: float | None) -> fl
 
 
 def classify_qualification_tier(
-    idx: ViewerPropertyIndex,
+    idx: Any,
     profile_dict: dict[str, Any] | None,
 ) -> tuple[str, int | None, float | None]:
     """
@@ -252,7 +310,10 @@ def classify_qualification_tier(
 
 def count_properties_for_profile(profile_payload: dict[str, Any]) -> dict[str, int]:
     """事前条件3点セットに対する市場ヒット件数（即時合格・準合格・隔離件数）をシミュレーションする。"""
-    published_qs = ViewerPropertyIndex.objects.filter(is_published=True)
+    if resolve_viewer_read_source() == VIEWER_READ_SOURCE_ACTIVE:
+        published_qs: QuerySet[Any] = ViewerActiveProperty.objects.all()
+    else:
+        published_qs = ViewerPropertyIndex.objects.filter(is_published=True)
     quarantined_count = published_qs.filter(is_anomaly=True).count()
     healthy_rows = list(published_qs.filter(is_anomaly=False))
 
@@ -274,9 +335,9 @@ def count_properties_for_profile(profile_payload: dict[str, Any]) -> dict[str, i
 
 
 def _apply_cursor_filter(
-    qs: QuerySet[ViewerPropertyIndex],
+    qs: QuerySet[Any],
     cursor_pair: tuple[float | None, int] | None,
-) -> QuerySet[ViewerPropertyIndex]:
+) -> QuerySet[Any]:
     if cursor_pair is None:
         return qs
     last_score, last_id = cursor_pair
@@ -290,13 +351,13 @@ def _apply_cursor_filter(
 
 
 def _apply_basic_filters(
-    qs: QuerySet[ViewerPropertyIndex],
+    qs: QuerySet[Any],
     *,
     company: str,
     property_type: str,
     query_text: str,
     include_anomalies: bool,
-) -> QuerySet[ViewerPropertyIndex]:
+) -> QuerySet[Any]:
     if not include_anomalies:
         qs = qs.filter(is_anomaly=False)
     if company and company != "all":
@@ -345,8 +406,8 @@ def _serialize_triage_dict(triage: ViewerPropertyTriage | None) -> dict[str, Any
 _JST = datetime.timezone(datetime.timedelta(hours=9))
 
 
-def serialize_ai_report(ev: PropertyEvaluation | None) -> dict[str, Any] | None:
-    """PropertyEvaluation に保存済みの AI 多面鑑定レポート＆団長コメントをシリアライズする。"""
+def serialize_ai_report(ev: Any) -> dict[str, Any] | None:
+    """PropertyEvaluation / ViewerActiveProperty に保存済みの AI 多面鑑定レポート＆団長コメントをシリアライズする。"""
     if ev is None:
         return None
     report = {
@@ -367,7 +428,7 @@ def serialize_ai_report(ev: PropertyEvaluation | None) -> dict[str, Any] | None:
 
 
 def _serialize_indexed_item(
-    idx: ViewerPropertyIndex,
+    idx: Any,
     triage: ViewerPropertyTriage | None,
     profile_dict: dict[str, Any] | None,
     *,
@@ -380,7 +441,11 @@ def _serialize_indexed_item(
         if (idx.station_name or idx.railway_line)
         else []
     )
-    ai_report = serialize_ai_report(idx.evaluation) if include_ai_report else None
+    if include_ai_report:
+        ai_source = idx if isinstance(idx, ViewerActiveProperty) else idx.evaluation
+        ai_report = serialize_ai_report(ai_source)
+    else:
+        ai_report = None
     return {
         "id": idx.evaluation_id,
         "propertyId": idx.property_id,
@@ -486,7 +551,7 @@ def _resolve_primary_pickup_track(raw_tracks: Any, primary_track: str | None, is
 
 
 def _matches_tab(
-    idx: ViewerPropertyIndex,
+    idx: Any,
     triage: ViewerPropertyTriage | None,
     tab: str,
     tier: str,
@@ -546,10 +611,10 @@ def clear_viewer_summary_cache() -> None:
 
 
 def _order_by_desc_nulls_last(
-    qs: QuerySet[ViewerPropertyIndex],
+    qs: QuerySet[Any],
     field_name: str,
     tiebreaker: str,
-) -> QuerySet[ViewerPropertyIndex]:
+) -> QuerySet[Any]:
     """
     MySQL では ORDER BY col DESC で NULL が自然に末尾へ配置されるため、
     IS NULL ソートによる filesort を回避して複合インデックスを活用する (Issue #2607)。
@@ -560,7 +625,7 @@ def _order_by_desc_nulls_last(
 
 
 def _compute_daily_picks_summary(
-    base_published: QuerySet[ViewerPropertyIndex],
+    base_published: QuerySet[Any],
 ) -> tuple[int, int, str | None]:
     daily_qs = base_published.filter(is_anomaly=False, is_slack_notified=True)
     daily_count = daily_qs.count()
@@ -590,7 +655,7 @@ def _read_cached_summary(ttl: float) -> dict[str, Any] | None:
 
 
 def _compute_global_viewer_summary(
-    base_published: QuerySet[ViewerPropertyIndex],
+    base_published: QuerySet[Any],
 ) -> dict[str, Any]:
     quarantined_count = base_published.filter(is_anomaly=True).count()
     daily_picks_count, today_daily_picks_count, latest_notified_at = _compute_daily_picks_summary(
@@ -605,7 +670,7 @@ def _compute_global_viewer_summary(
 
 
 def _get_global_viewer_summary(
-    base_published: QuerySet[ViewerPropertyIndex],
+    base_published: QuerySet[Any],
 ) -> dict[str, Any]:
     """
     公開中 ViewerPropertyIndex の軽量サマリー（インデックス集計のみ）を取得する（single-flight・300秒 TTL キャッシュ）。
@@ -633,7 +698,7 @@ def _get_global_viewer_summary(
 
 
 def _matches_page_filters(
-    idx: ViewerPropertyIndex,
+    idx: Any,
     triage: ViewerPropertyTriage | None,
     tab: str,
     item: dict[str, Any],
@@ -645,7 +710,7 @@ def _matches_page_filters(
 
 
 def _compute_item_status_increments(
-    idx: ViewerPropertyIndex,
+    idx: Any,
     triage: ViewerPropertyTriage | None,
 ) -> tuple[int, int]:
     if idx.is_anomaly:
@@ -655,7 +720,7 @@ def _compute_item_status_increments(
 
 
 def _collect_indexed_page(
-    ordered: QuerySet[ViewerPropertyIndex],
+    ordered: QuerySet[Any],
     *,
     fetch_window: int,
     clamped_limit: int,
@@ -664,11 +729,11 @@ def _collect_indexed_page(
     tab: str,
     is_daily_picks_mode: bool,
     pickup_track: str = "",
-) -> tuple[list[dict[str, Any]], bool, ViewerPropertyIndex | None, int, int, int]:
+) -> tuple[list[dict[str, Any]], bool, Any | None, int, int, int]:
     """ソート済み ViewerPropertyIndex から1ページ分を抽出し、ページ内カウントを返す。"""
     matched: list[dict[str, Any]] = []
     has_more = False
-    last_idx: ViewerPropertyIndex | None = None
+    last_idx: Any | None = None
     near_pass_count = 0
     unreviewed_count = 0
     price_dropped_count = 0
@@ -710,9 +775,16 @@ def query_viewer_properties_indexed(
     profile_id: int | None = None,
     recommended_only: bool = False,
     pickup_track: str = "",
+    read_source: str | None = None,
 ) -> dict[str, Any]:
-    """ViewerPropertyIndex を使った高速検索・異常値隔離・カーソルページネーション・仕分け統合取得。"""
-    base_published = ViewerPropertyIndex.objects.filter(is_published=True)
+    """ViewerActiveProperty（またはフォールバック時は ViewerPropertyIndex）を使った高速検索・仕分け統合取得。"""
+    effective_source = read_source or resolve_viewer_read_source()
+    use_active = effective_source == VIEWER_READ_SOURCE_ACTIVE
+    base_published: QuerySet[Any] = (
+        ViewerActiveProperty.objects.all()
+        if use_active
+        else ViewerPropertyIndex.objects.filter(is_published=True)
+    )
     global_summary = _get_global_viewer_summary(base_published)
     user_triages = {
         row.evaluation_id: row
@@ -730,8 +802,11 @@ def query_viewer_properties_indexed(
         include_anomalies=include_anomalies,
     )
     if is_daily_picks_mode:
+        daily_qs = qs.filter(is_slack_notified=True)
+        if not use_active:
+            daily_qs = daily_qs.select_related("evaluation")
         ordered = _order_by_desc_nulls_last(
-            qs.filter(is_slack_notified=True).select_related("evaluation"),
+            daily_qs,
             "slack_notified_at",
             "-evaluation_id",
         )

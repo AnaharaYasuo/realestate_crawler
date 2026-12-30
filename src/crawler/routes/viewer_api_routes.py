@@ -19,7 +19,6 @@ from package.models.evaluation import (
     PropertyEvaluation,
     StationPotential,
 )
-from package.models.viewer import ViewerPropertyIndex
 from package.site_registry import SiteRegistry
 
 logger = logging.getLogger(__name__)
@@ -755,9 +754,14 @@ def get_viewer_properties():
             "1",
         ) or tab == "daily_picks"
 
-        if ViewerPropertyIndex.objects.exists():
-            from package.ml.viewer_service import query_viewer_properties_indexed
+        from package.ml.viewer_service import (
+            VIEWER_READ_SOURCE_FALLBACK,
+            query_viewer_properties_indexed,
+            resolve_viewer_api_source,
+        )
 
+        read_source = resolve_viewer_api_source()
+        if read_source != VIEWER_READ_SOURCE_FALLBACK:
             cursor = (request.args.get("cursor") or "").strip() or None
             include_anomalies = (request.args.get("include_anomalies") or "").strip().lower() in (
                 "true",
@@ -777,6 +781,7 @@ def get_viewer_properties():
                 profile_id=profile_id,
                 recommended_only=recommended_only,
                 pickup_track=pickup_track,
+                read_source=read_source,
             )
             return jsonify(result), 200
 
@@ -1412,14 +1417,53 @@ def get_viewer_reference_master_detail(master_key: str):
         close_old_connections()
 
 
+def _load_active_dcf_breakdown_payload(evaluation_id: int) -> dict[str, Any] | None:
+    """Phase 3: viewer_active_property にペア保存済みの DCF 内訳を PK 1 クエリで取得する。"""
+    from package.ml.viewer_service import (
+        VIEWER_READ_SOURCE_ACTIVE,
+        resolve_viewer_read_source,
+    )
+    from package.models.viewer import ViewerActiveProperty
+
+    if resolve_viewer_read_source() != VIEWER_READ_SOURCE_ACTIVE:
+        return None
+    active_row = (
+        ViewerActiveProperty.objects.filter(evaluation_id=evaluation_id)
+        .only(
+            "evaluation_id",
+            "company",
+            "property_type",
+            "property_name",
+            "dcf_price_man",
+            "dcf_breakdown_json",
+        )
+        .first()
+    )
+    if active_row is None or not isinstance(active_row.dcf_breakdown_json, dict):
+        return None
+    return {
+        "success": True,
+        "evaluation_id": int(active_row.evaluation_id),
+        "company": str(active_row.company or ""),
+        "property_type": str(active_row.property_type or ""),
+        "property_name": str(active_row.property_name or ""),
+        "stored_dcf_theoretical_price_man": _to_int(active_row.dcf_price_man),
+        "breakdown": active_row.dcf_breakdown_json,
+    }
+
+
 @viewer_api_bp.route(
     "/api/viewer/properties/<int:evaluation_id>/dcf-breakdown",
     methods=["GET", "OPTIONS"],
 )
 def get_viewer_property_dcf_breakdown(evaluation_id: int):
-    """Return deterministic 10-year DCF calculation breakdown for a single evaluated property (Issue #2599)."""
+    """Return deterministic 10-year DCF calculation breakdown for a single evaluated property (Issue #2599, #2685)."""
     close_old_connections()
     try:
+        active_payload = _load_active_dcf_breakdown_payload(evaluation_id)
+        if active_payload is not None:
+            return jsonify(active_payload), 200
+
         from package.ml.dcf_valuation import evaluate_dcf_with_breakdown
 
         ev = PropertyEvaluation.objects.filter(id=evaluation_id).first()
