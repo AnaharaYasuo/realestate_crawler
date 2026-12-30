@@ -46,9 +46,33 @@ def homes_kodate_detail():
 
 homesKodateDetail = homes_kodate_detail
 
+HOMES_INVEST_APARTMENT_PREF_URLS = (
+    "https://toushi.homes.co.jp/bukkensearch/addr11=13&tbg[]=2/",  # Tokyo
+    "https://toushi.homes.co.jp/bukkensearch/addr11=14&tbg[]=2/",  # Kanagawa
+    "https://toushi.homes.co.jp/bukkensearch/addr11=11&tbg[]=2/",  # Saitama
+    "https://toushi.homes.co.jp/bukkensearch/addr11=12&tbg[]=2/",  # Chiba
+    "https://toushi.homes.co.jp/bukkensearch/addr11=23&tbg[]=2/",  # Aichi
+)
+
+
 @homes_bp.route(API_KEY_HOMES_INVEST_APARTMENT_START, methods=['POST', 'GET'])
 def homes_invest_apartment_start():
-    return ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/?tbg[]=2")
+    # Support recursive pagination POSTs carrying an explicit next-page URL
+    try:
+        raw_payload = request.get_json(silent=True)
+        if raw_payload:
+            payload = json.loads(raw_payload) if isinstance(raw_payload, str) else raw_payload
+            if isinstance(payload, dict) and payload.get("url"):
+                return ParseHomesInvestApartmentStartAsync().main(payload["url"])
+    except RuntimeError:
+        # Outside Flask request context (CLI execution via main.py)
+        pass
+
+    ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=13&tbg[]=2/")
+    ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=14&tbg[]=2/")
+    ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=11&tbg[]=2/")
+    ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=12&tbg[]=2/")
+    return ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=23&tbg[]=2/")
 
 homesInvestApartmentStart = homes_invest_apartment_start
 

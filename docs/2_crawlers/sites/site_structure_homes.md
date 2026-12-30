@@ -47,3 +47,8 @@
 ## Auto-Heal 仕様追記 (2026-12-10 #2039)
 - **PropertyTypeDetector における投資用土地・事業用土地の Yield Guard 優先制御**: `toushi.homes.co.jp` 等で `specs` に「利回り」項目が存在しても、タイトルに「投資用土地」「事業用土地」が含まれ、かつ建物・専有面積が未記載の土地単体物件は `PropertyTypeDetector._detect_rule_based` で `"tochi"` と判定し、`HomesInvestmentApartmentParser` への混入・単価異常検知を根本防止する。
 - **HomesInvestmentApartmentParser における土地単体物件（物件名末尾「土地」・現況「更地」）の除外ガード**: `HomesInvestmentApartmentParser._parsePropertyDetailPage` で `tatemonoMenseki` が未抽出かつ、タイトル/物件名に土地キーワード（「投資用土地」「事業用土地」「売地」）が含まれる場合に加え、物件名が「土地」で終わる場合または現況（`currentStatus` / `genkyo`）が「更地」の場合も `SkipPropertyException` で除外し、`_ensure_homes_invest_area` による土地面積の建物面積への誤転写・平米単価異常（10円/㎡未満等）を防止する。
+
+
+## Update (#2644)
+- `homes:invest_apartment` start URLs are scoped to the 5 target prefectures (Tokyo `addr11=13`, Kanagawa `addr11=14`, Saitama `addr11=11`, Chiba `addr11=12`, Aichi `addr11=23`) while preserving explicit POST pagination URLs.
+- `HomesParser._homes_find_next_anchor_url` excludes `/bukkendetail/` links and restricts text fallback to pagination/search links so property titles containing `次` cannot hijack pagination.
