@@ -2,6 +2,7 @@
 
 DB_CONNECT_TIMEOUT_SEC = 10
 DB_QUERY_TIMEOUT_SEC = 120
+DB_MIGRATE_QUERY_TIMEOUT_SEC = 600
 
 
 def bound_mysql_timeouts(settings_dict=None) -> None:
