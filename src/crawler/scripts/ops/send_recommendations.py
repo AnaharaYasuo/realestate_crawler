@@ -2949,7 +2949,6 @@ def send_recommendations(
             metrics.record_failed(1)
 
     metrics.finish()
-    _refresh_viewer_summary_snapshot_after_batch(sent_count)
     logger.info(
         "Recommendation sending completed. Sent: %d properties (AI excluded: %d).",
         sent_count,
@@ -3001,21 +3000,6 @@ def send_recommendations(
         ]
     )
     logger.info("\n" + banner)
-
-
-def _refresh_viewer_summary_snapshot_after_batch(sent_count: int) -> bool:
-    if sent_count <= 0:
-        return False
-    try:
-        from package.ml.viewer_service import refresh_viewer_summary_snapshot
-        from package.models.viewer import ViewerPropertyIndex
-
-        if ViewerPropertyIndex.objects.exists():
-            refresh_viewer_summary_snapshot()
-            return True
-    except Exception as snap_err:  # noqa: BLE001
-        logger.warning("ViewerSummarySnapshot refresh skipped after recommendation batch: %s", snap_err)
-    return False
 
 
 def main(argv: list[str] | None = None):

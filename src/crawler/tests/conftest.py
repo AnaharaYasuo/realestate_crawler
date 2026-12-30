@@ -78,23 +78,6 @@ def guard_slack_test_isolation(monkeypatch):
         monkeypatch.setenv("SLACK_APP_TOKEN", "mock-test-app-token-blocked")
 
 
-@pytest.fixture(autouse=True)
-def isolate_viewer_summary_snapshot():
-    """テスト間でシングルトン ViewerSummarySnapshot(id=1) が残留しないよう各テスト前後で初期化する。"""
-    from django.db import DatabaseError
-    from package.models.viewer import ViewerSummarySnapshot
-
-    try:
-        ViewerSummarySnapshot.objects.all().delete()
-    except DatabaseError:
-        pass
-    yield
-    try:
-        ViewerSummarySnapshot.objects.all().delete()
-    except DatabaseError:
-        pass
-
-
 def pytest_sessionfinish(session, exitstatus):
     """Ensure any background ThreadPoolExecutor threads do not block interpreter exit."""
     try:

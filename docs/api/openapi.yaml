@@ -1092,18 +1092,6 @@ components:
               type: string
               format: date-time
               nullable: true
-            pickupTrackCounts:
-              type: object
-              description: 4大戦略トラック別の日次ピックアップ件数集計
-              properties:
-                asset_bargain:
-                  type: integer
-                high_cf:
-                  type: integer
-                sekisan_over:
-                  type: integer
-                price_drop:
-                  type: integer
         syncedAt:
           type: string
           format: date-time

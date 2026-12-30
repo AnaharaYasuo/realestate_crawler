@@ -99,37 +99,26 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
 - `GET /api/viewer/properties`:
   - クエリパラメータ `pickup_track`（`asset_bargain | high_cf | sekisan_over | price_drop`）で日次ピックアップを戦略トラック別に絞り込み可能（複数タグを持つ物件も該当トラック指定時にヒットする）。
   - 各アイテムに `pickupTracks: string[]` と `primaryPickupTrack: string | null` を追加（`isDailyPick=true` かつ `pickup_tracks` 未設定の過去データは `["asset_bargain"]` へ自動フォールバック）。
-  - `summary` に `pickupTrackCounts: {"asset_bargain": int, "high_cf": int, "sekisan_over": int, "price_drop": int}` を追加。
+  - トラック別件数バッジはフロントエンド側で取得済みページ配列から直接算出するため、`summary.pickupTrackCounts`（全件集計）は Issue #2665 で廃止。
 - `GET/PUT/PATCH /api/viewer/recommendation-filters`:
   - `config.tracks` および `schema.tracks` / `schema.track_fields` を返却・保存対応する。
 
 ---
 
-## 9. `ViewerPropertyIndex` インデックス最適化・事前計算サマリースナップショット・single-flight キャッシュ仕様（Issue #2665）
+## 9. 未使用 `pickupTrackCounts` 全件集計廃止 ＆ 冗長単一 Boolean インデックス 3 本削除（Issue #2665）
 
-2026-12-30 の本番タイムアウト調査（BFF 25 秒上限超過・API 56〜125 秒）で判明した MySQL 8.4 `index_merge` 誤爆・デフォルト一覧用複合インデックス欠如・リクエスト時 11,000 行 JSON 全件集計による I/O 枯渇を根本解消する。
+2026-12-30 の本番タイムアウト調査（BFF 25 秒上限超過・API 56〜125 秒）の一次証跡に基づき、以下を最小変更で実施する（安易な新規インデックス追加・新テーブル追加は行わない）。
 
-### 9.1 `ViewerPropertyIndex` インデックス最適化（Migration `0081_optimize_viewer_indexes_and_summary_snapshot`）
-- **冗長な単一カラム Boolean インデックスの削除**:
-  - `is_published`, `is_anomaly`, `is_slack_notified` の単一カラム `db_index=True` を廃止する（すべてのクエリが `is_published=True` を先頭とする複合条件であり、単一 Boolean インデックスが残ると MySQL 8.4 が複合インデックスを無視して `index_merge (Using intersect)` + `Using filesort` でテーブル行数の約 2 倍を走査する）。
-- **デフォルト全種別一覧用の複合インデックス追加**:
-  - `vpi_pub_anom_score_idx (is_published, is_anomaly, total_investment_score)` を追加する（InnoDB の PK 暗黙付与により `(is_published, is_anomaly, total_investment_score, evaluation_id)` として機能し、`ORDER BY total_investment_score DESC, evaluation_id DESC LIMIT 201` を Backward Index Scan で filesort ゼロ・先頭 201 行のみ走査可能にする）。
-  - 既存の種別絞り込み用 `vpi_pub_anom_type_score_idx (is_published, is_anomaly, property_type, total_investment_score)` および日次ピックアップ用 `vpi_daily_picks_idx` / `vpi_daily_track_idx` は維持する。
-- **完全冪等マイグレーション**:
-  - `SeparateDatabaseAndState` により、イントロスペクションで単一カラムインデックスのみを動的特定して `DROP INDEX` し、`vpi_pub_anom_score_idx` と `viewer_summary_snapshot` テーブルを冪等に作成する。
-
-### 9.2 事前計算サマリー 1 行テーブル（`ViewerSummarySnapshot`）
-- `db-f1-micro`（InnoDB Buffer Pool 51 MB）へのリクエスト時オンデマンド集計負荷を排除するため、サマリー集計結果を保持するシングルトン 1 行テーブル `viewer_summary_snapshot`（`id = 1` 固定）を導入する。
-  - カラム: `quarantined_count`, `daily_picks_count`, `today_daily_picks_count`, `latest_notified_at`, `pickup_track_counts_json`, `snapshot_jst_date` (`YYYY-MM-DD`), `updated_at`。
-- **JST 日付跨ぎ自動補正**:
-  - 読み出し時に `snapshot_jst_date != 現在 JST 日付` の場合は、追加 DB クエリを発行せず `today_daily_picks_count = 0` として返却する。
-- **バッチ更新時の自動リフレッシュ (`package.ml.viewer_service.refresh_viewer_summary_snapshot`)**:
-  - `backfill_viewer_property_index.py`（日次差分同期 `run_daily_delta_sync` およびフルバックフィル完了時）および `send_recommendations.py`（日次配信で 1 件以上同期されたバッチ完了時）から `refresh_viewer_summary_snapshot()` を呼び出し、1 行スナップショットを最新化する。
-
-### 9.3 Single-flight 排他制御 ＆ TTL キャッシュ判定の堅牢化
-- `_get_global_viewer_summary()` にキャッシュ取得ロック（`_SUMMARY_CACHE_LOCK`）とは別の single-flight 計算ロック（`_SUMMARY_COMPUTE_LOCK`）による Double-Checked Locking を導入し、フロントエンドの並列リクエスト（`?recommended_only=true&limit=100` と `?limit=200`）がキャッシュミス時に同一集計を二重実行する Thundering Herd を防止する。
-- `ViewerSummarySnapshot` が存在する場合は PK 1 行 `SELECT`（< 1ms）のみで返却し、未作成時のみフォールバック計算を行う（非テスト環境ではフォールバック計算結果を自動で `ViewerSummarySnapshot` に永続化して次回以降を 1 行 `SELECT` 化する）。
-- `_get_summary_cache_ttl_seconds()` のテスト自動バイパス判定を `"pytest" in sys.modules` から `os.environ.get("PYTEST_CURRENT_TEST")` ベースへ変更し、本番環境で依存ライブラリの間接 import 等により意図せず TTL が 0 秒へ落ちる事故を防止する。
+1. **未使用 `summary.pickupTrackCounts` および `_compute_pickup_track_counts()` の廃止**:
+   - フロントエンド（`realestate_viewer`）はトラック別件数バッジを取得済みページ内配列から直接集計しており、`summary.pickupTrackCounts` を参照していない。
+   - 過去累計 11,000 行の `pickup_tracks` JSON を毎回 DB から全件読み出していた `_compute_pickup_track_counts()` およびレスポンスの `summary.pickupTrackCounts` を完全廃止する（`docs/api/openapi.yaml` も同期）。
+2. **冗長な単一カラム Boolean インデックス 3 本の削除（Migration `0081_drop_redundant_viewer_boolean_indexes`）**:
+   - `ViewerPropertyIndex` の `is_published`, `is_anomaly`, `is_slack_notified` に付与されていた低カーディナリティ単一インデックス（`db_index=True`）を削除する。
+   - これらが残ると MySQL 8.4 オプティマイザが既存複合インデックス（`vpi_daily_picks_idx` 等）を無視して `index_merge (Using intersect)` を誤爆し、テーブル行数の約 2 倍（56〜57 万行）を走査するため。
+   - `SeparateDatabaseAndState` によりイントロスペクションで単一カラムインデックスのみを動的特定して冪等に `DROP INDEX` する。
+3. **サマリーキャッシュの single-flight 排他制御 ＆ TTL 判定堅牢化**:
+   - `_get_global_viewer_summary()` に `_SUMMARY_COMPUTE_LOCK` による Double-Checked Locking を導入し、並列リクエストのキャッシュミス重複実行（Thundering Herd）を防止する。
+   - テスト自動バイパス判定を `"pytest" in sys.modules` から `os.environ.get("PYTEST_CURRENT_TEST")` へ変更し、本番環境で意図せず TTL が 0 秒に落ちる事故を防止する。
 
 
 

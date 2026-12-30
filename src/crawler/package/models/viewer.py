@@ -101,10 +101,6 @@ class ViewerPropertyIndex(models.Model):
         verbose_name_plural = "ビューワー検索インデックス"
         indexes = [  # noqa: RUF012
             models.Index(
-                fields=["is_published", "is_anomaly", "total_investment_score"],
-                name="vpi_pub_anom_score_idx",
-            ),
-            models.Index(
                 fields=["is_published", "is_anomaly", "property_type", "total_investment_score"],
                 name="vpi_pub_anom_type_score_idx",
             ),
@@ -255,35 +251,3 @@ class ViewerPropertyNote(models.Model):
 
     def __str__(self) -> str:
         return f"ViewerNote({self.user_email}, eval={self.evaluation_id}, {self.category})"
-
-
-class ViewerSummarySnapshot(models.Model):
-    """日次バッチで事前計算した Viewer サマリー集計結果を保持する 1 行スナップショット (Issue #2665)。"""
-
-    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
-    quarantined_count = models.IntegerField(default=0, verbose_name="異常値隔離件数")
-    daily_picks_count = models.IntegerField(default=0, verbose_name="日次ピックアップ累計件数")
-    today_daily_picks_count = models.IntegerField(default=0, verbose_name="当日JST日次ピックアップ件数")
-    latest_notified_at = models.DateTimeField(null=True, blank=True, verbose_name="最新Slack日次配信日時")
-    pickup_track_counts_json = models.JSONField(
-        default=dict, blank=True, verbose_name="トラック別ピックアップ件数JSON"
-    )
-    snapshot_jst_date = models.CharField(
-        max_length=10,
-        blank=True,
-        default="",
-        verbose_name="スナップショット作成JST日付 (YYYY-MM-DD)",
-    )
-    updated_at = models.DateTimeField(auto_now=True, verbose_name="最終更新日時")
-
-    class Meta:
-        db_table = "viewer_summary_snapshot"
-        verbose_name = "ビューワーサマリー事前計算スナップショット"
-        verbose_name_plural = "ビューワーサマリー事前計算スナップショット"
-
-    def __str__(self) -> str:
-        return (
-            f"ViewerSummarySnapshot(date={self.snapshot_jst_date}, "
-            f"daily={self.daily_picks_count}, today={self.today_daily_picks_count})"
-        )
-

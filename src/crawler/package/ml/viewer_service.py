@@ -12,23 +12,19 @@ from __future__ import annotations
 import base64
 import datetime
 import json
-import logging
 import os
 import threading
 import time
 from typing import Any
 
-from django.db import DatabaseError, connection, transaction
+from django.db import connection, transaction
 from django.db.models import F, Q, QuerySet
 from package.models.evaluation import PropertyEvaluation
 from package.models.viewer import (
     ViewerPropertyIndex,
     ViewerPropertyTriage,
     ViewerSearchProfile,
-    ViewerSummarySnapshot,
 )
-
-logger = logging.getLogger(__name__)
 
 STATUS_UNREVIEWED = "unreviewed"
 STATUS_SHORTLISTED = "shortlisted"
@@ -527,11 +523,6 @@ _SUMMARY_COMPUTE_LOCK = threading.Lock()
 _SUMMARY_CACHE_DATA: dict[str, Any] | None = None
 _SUMMARY_CACHE_TS: float = 0.0
 _DEFAULT_SUMMARY_CACHE_TTL_SECONDS = 300.0
-_SUMMARY_SNAPSHOT_PK = 1
-
-
-def _is_pytest_running() -> bool:
-    return bool(os.environ.get("PYTEST_CURRENT_TEST"))
 
 
 def _get_summary_cache_ttl_seconds() -> float:
@@ -541,7 +532,7 @@ def _get_summary_cache_ttl_seconds() -> float:
             return max(0.0, float(raw))
         except ValueError:
             return _DEFAULT_SUMMARY_CACHE_TTL_SECONDS
-    if _is_pytest_running():
+    if os.environ.get("PYTEST_CURRENT_TEST"):
         return 0.0
     return _DEFAULT_SUMMARY_CACHE_TTL_SECONDS
 
@@ -588,129 +579,6 @@ def _compute_daily_picks_summary(
     return daily_count, today_count, latest_iso
 
 
-def _compute_pickup_track_counts(
-    base_published: QuerySet[ViewerPropertyIndex],
-) -> dict[str, int]:
-    track_counts: dict[str, int] = dict.fromkeys(_PICKUP_TRACK_ORDER, 0)
-    daily_qs = base_published.filter(is_anomaly=False, is_slack_notified=True)
-    for raw_tracks, primary_track in daily_qs.values_list("pickup_tracks", "primary_pickup_track"):
-        for tid in _resolve_pickup_tracks(raw_tracks, primary_track, True):
-            track_counts[tid] = track_counts.get(tid, 0) + 1
-    return track_counts
-
-
-def _normalize_pickup_track_counts(raw: Any) -> dict[str, int]:
-    normalized: dict[str, int] = dict.fromkeys(_PICKUP_TRACK_ORDER, 0)
-    if isinstance(raw, dict):
-        for tid in _PICKUP_TRACK_ORDER:
-            try:
-                normalized[tid] = max(0, int(raw.get(tid) or 0))
-            except (TypeError, ValueError):
-                normalized[tid] = 0
-    return normalized
-
-
-def _compute_global_viewer_summary_live(
-    base_published: QuerySet[ViewerPropertyIndex],
-) -> dict[str, Any]:
-    quarantined_count = base_published.filter(is_anomaly=True).count()
-    daily_picks_count, today_daily_picks_count, latest_notified_at = _compute_daily_picks_summary(
-        base_published
-    )
-    pickup_track_counts = (
-        _compute_pickup_track_counts(base_published)
-        if daily_picks_count > 0
-        else dict.fromkeys(_PICKUP_TRACK_ORDER, 0)
-    )
-    return {
-        "quarantined_count": quarantined_count,
-        "daily_picks_count": daily_picks_count,
-        "today_daily_picks_count": today_daily_picks_count,
-        "latest_notified_at": latest_notified_at,
-        "pickup_track_counts": pickup_track_counts,
-    }
-
-
-def _parse_iso_datetime(raw: str | None) -> datetime.datetime | None:
-    if not raw:
-        return None
-    try:
-        return datetime.datetime.fromisoformat(raw)
-    except ValueError:
-        return None
-
-
-def _persist_viewer_summary_snapshot(
-    computed: dict[str, Any],
-    *,
-    now_jst: datetime.datetime | None = None,
-) -> None:
-    jst_date = (now_jst or datetime.datetime.now(_JST)).date().isoformat()
-    ViewerSummarySnapshot.objects.update_or_create(
-        id=_SUMMARY_SNAPSHOT_PK,
-        defaults={
-            "quarantined_count": int(computed.get("quarantined_count") or 0),
-            "daily_picks_count": int(computed.get("daily_picks_count") or 0),
-            "today_daily_picks_count": int(computed.get("today_daily_picks_count") or 0),
-            "latest_notified_at": _parse_iso_datetime(computed.get("latest_notified_at")),
-            "pickup_track_counts_json": _normalize_pickup_track_counts(
-                computed.get("pickup_track_counts")
-            ),
-            "snapshot_jst_date": jst_date,
-        },
-    )
-
-
-def _read_viewer_summary_snapshot() -> dict[str, Any] | None:
-    try:
-        snap = ViewerSummarySnapshot.objects.filter(id=_SUMMARY_SNAPSHOT_PK).first()
-    except DatabaseError as exc:
-        logger.warning("ViewerSummarySnapshot read failed; falling back to live query: %s", exc)
-        return None
-    if snap is None:
-        return None
-    today_jst = datetime.datetime.now(_JST).date().isoformat()
-    today_count = int(snap.today_daily_picks_count or 0) if snap.snapshot_jst_date == today_jst else 0
-    return {
-        "quarantined_count": int(snap.quarantined_count or 0),
-        "daily_picks_count": int(snap.daily_picks_count or 0),
-        "today_daily_picks_count": today_count,
-        "latest_notified_at": snap.latest_notified_at.isoformat() if snap.latest_notified_at else None,
-        "pickup_track_counts": _normalize_pickup_track_counts(snap.pickup_track_counts_json),
-    }
-
-
-def refresh_viewer_summary_snapshot(
-    base_published: QuerySet[ViewerPropertyIndex] | None = None,
-) -> dict[str, Any]:
-    """バッチ同期・配信完了時に ViewerSummarySnapshot (1行テーブル) とプロセス内キャッシュを最新化する (Issue #2665)。"""
-    global _SUMMARY_CACHE_DATA, _SUMMARY_CACHE_TS
-    qs = base_published if base_published is not None else ViewerPropertyIndex.objects.filter(is_published=True)
-    computed = _compute_global_viewer_summary_live(qs)
-    _persist_viewer_summary_snapshot(computed)
-    if _get_summary_cache_ttl_seconds() > 0.0:
-        with _SUMMARY_CACHE_LOCK:
-            _SUMMARY_CACHE_DATA = dict(computed)
-            _SUMMARY_CACHE_TS = time.monotonic()
-    return computed
-
-
-def _load_or_compute_global_summary(
-    base_published: QuerySet[ViewerPropertyIndex],
-) -> dict[str, Any]:
-    snapshot = _read_viewer_summary_snapshot()
-    if snapshot is not None:
-        return snapshot
-
-    computed = _compute_global_viewer_summary_live(base_published)
-    if not _is_pytest_running():
-        try:
-            _persist_viewer_summary_snapshot(computed)
-        except DatabaseError as exc:
-            logger.warning("ViewerSummarySnapshot auto-persist skipped: %s", exc)
-    return computed
-
-
 def _read_cached_summary(ttl: float) -> dict[str, Any] | None:
     if ttl <= 0.0:
         return None
@@ -721,14 +589,29 @@ def _read_cached_summary(ttl: float) -> dict[str, Any] | None:
     return None
 
 
+def _compute_global_viewer_summary(
+    base_published: QuerySet[ViewerPropertyIndex],
+) -> dict[str, Any]:
+    quarantined_count = base_published.filter(is_anomaly=True).count()
+    daily_picks_count, today_daily_picks_count, latest_notified_at = _compute_daily_picks_summary(
+        base_published
+    )
+    return {
+        "quarantined_count": quarantined_count,
+        "daily_picks_count": daily_picks_count,
+        "today_daily_picks_count": today_daily_picks_count,
+        "latest_notified_at": latest_notified_at,
+    }
+
+
 def _get_global_viewer_summary(
     base_published: QuerySet[ViewerPropertyIndex],
 ) -> dict[str, Any]:
     """
-    公開中 ViewerPropertyIndex のサマリーを取得する（事前計算 1 行スナップショット＋single-flight 300秒 TTL キャッシュ）。
+    公開中 ViewerPropertyIndex の軽量サマリー（インデックス集計のみ）を取得する（single-flight・300秒 TTL キャッシュ）。
 
-    Issue #2612 / #2665: リクエスト時のオンデマンド全件集計および並列リクエストによる
-    Thundering Herd を防止し、db-f1-micro への DB 負荷を実質ゼロに抑える。
+    Issue #2612 / #2665: 未使用の pickupTrackCounts 全件集計（11,000 行 JSON 読み出し）を廃止し、
+    並列リクエストによる Thundering Herd を _SUMMARY_COMPUTE_LOCK で防止する。
     """
     global _SUMMARY_CACHE_DATA, _SUMMARY_CACHE_TS
     ttl = _get_summary_cache_ttl_seconds()
@@ -741,7 +624,7 @@ def _get_global_viewer_summary(
         if cached is not None:
             return cached
 
-        computed = _load_or_compute_global_summary(base_published)
+        computed = _compute_global_viewer_summary(base_published)
         if ttl > 0.0:
             with _SUMMARY_CACHE_LOCK:
                 _SUMMARY_CACHE_DATA = dict(computed)
@@ -906,7 +789,6 @@ def query_viewer_properties_indexed(
             "dailyPicksCount": global_summary["daily_picks_count"],
             "todayDailyPicksCount": global_summary["today_daily_picks_count"],
             "latestSlackNotifiedAt": global_summary["latest_notified_at"],
-            "pickupTrackCounts": dict(global_summary.get("pickup_track_counts") or {}),
         },
         "syncedAt": datetime.datetime.now(datetime.UTC).isoformat(),
     }

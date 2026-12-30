@@ -19,3 +19,8 @@
 
 ## 3. 新規サイト追加時の統合レジストリ連携
 新規モデルを追加した場合は、必ず [`src/crawler/package/site_registry.py`](../site_registry.py)（および自動配線検証ゲート `test_architecture_harness.py`）を通じて ML 学習ローダー（`ml/constants.py`）とディスパッチャへ漏れなく登録すること。
+
+## 4. 安易な DB インデックス追加の禁止（Index Discipline）
+- **安易にインデックスを追加してはならない**: 本番 Cloud SQL は極小メモリ（`db-f1-micro` / InnoDB Buffer Pool 51 MB）のため、インデックス増設はメモリ圧迫・書き込み劣化・オプティマイザ誤爆を招く。遅延対策はまず「不要クエリ・不要集計の廃止」「データ母数・取得方式の見直し」「冗長インデックスの削除」を最優先とし、新規インデックス追加は必ずユーザーの明示的な合意を得てから行うこと。
+- **低カーディナリティな単一 Boolean インデックス（`db_index=True`）の禁止**: `is_published` / `is_anomaly` / `is_slack_notified` のような 2 値カラムへ単一インデックスを付与すると、MySQL 8.4 で複合インデックスを無視した `index_merge (Using intersect)` が誤爆し全件スキャン相当へ悪化するため禁止とする。
+
