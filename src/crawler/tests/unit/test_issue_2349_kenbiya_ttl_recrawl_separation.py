@@ -18,7 +18,7 @@ class TestDefaultLocalOnlyExclusion:
             exclude_company=None,
             include_kenbiya=False,
         )
-        assert set(effective.split(",")) == {"kenbiya", "homes", "reguide", "keikyu"}
+        assert set(effective.split(",")) == {"kenbiya", "homes", "reguide", "keikyu", "smtrc"}
 
     def test_merges_default_exclusions_with_explicit_exclude_company(self) -> None:
         effective = recrawl_mod._resolve_effective_exclude_company(
@@ -26,7 +26,7 @@ class TestDefaultLocalOnlyExclusion:
             exclude_company="ietan, sumifu",
             include_kenbiya=False,
         )
-        assert set(effective.split(",")) == {"ietan", "sumifu", "kenbiya", "homes", "reguide", "keikyu"}
+        assert set(effective.split(",")) == {"ietan", "sumifu", "kenbiya", "homes", "reguide", "keikyu", "smtrc"}
 
     def test_keeps_targets_when_company_explicitly_specified(self) -> None:
         assert (
@@ -47,6 +47,14 @@ class TestDefaultLocalOnlyExclusion:
         )
         assert (
             recrawl_mod._resolve_effective_exclude_company(
+                company="smtrc",
+                exclude_company=None,
+                include_kenbiya=False,
+            )
+            is None
+        )
+        assert (
+            recrawl_mod._resolve_effective_exclude_company(
                 company="kenbiya,mitsui",
                 exclude_company="sumifu",
                 include_kenbiya=False,
@@ -60,7 +68,7 @@ class TestDefaultLocalOnlyExclusion:
             exclude_company=None,
             include_kenbiya=True,
         )
-        assert set(effective.split(",")) == {"homes", "reguide", "keikyu"}
+        assert set(effective.split(",")) == {"homes", "reguide", "keikyu", "smtrc"}
 
     def test_keeps_waf_blocked_when_include_waf_blocked_flag_is_true(self) -> None:
         assert (
