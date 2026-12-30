@@ -80,7 +80,9 @@ TARGET_MODELS = [
     "DaikyoMansion", "HasekoMansion", "MizuhoMansion", "TotateMansion",
     "DaiwaMansion", "SumirinMansion", "AthomeMansion", "HomesMansion",
     "MitsuiInvestmentApartment", "SumifuInvestmentApartment",
-    "TokyuInvestmentApartment", "NomuraInvestmentApartment"
+    "TokyuInvestmentApartment", "NomuraInvestmentApartment",
+    "OhkurayaMansion", "MecMansion", "PolusMansion",
+    "Century21Mansion", "FukuyaMansion",
 ]
 
 
