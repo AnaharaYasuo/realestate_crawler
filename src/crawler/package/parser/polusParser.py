@@ -86,8 +86,10 @@ class PolusBaseParser(ParserBase):
             if link.get("href")
         ]
         og = response.find("meta", property="og:url")
-        if og and og.get("content"):
-            candidates.append(str(og.get("content")))
+        if og is not None:
+            og_content = og.get("content")
+            if og_content:
+                candidates.append(str(og_content))
         for cur_url in candidates:
             for idx, pref in enumerate(self.PREF_ORDER[:-1]):
                 if f"/area/{pref}/" in cur_url:
@@ -217,7 +219,7 @@ class PolusBaseParser(ParserBase):
 
     def _parseMaguchi(self, response: BeautifulSoup, specs=None) -> Decimal | None:
         raw = self._parseSetsudou(response, specs)
-        m = re.search(r"間口[：:\s]*([0-9]+(?:\.[0-9]+)?)\s*m", raw)
+        m = re.search(r"間口[：:\s]*(\d+(?:\.\d+)?)\s*m", raw)
         return Decimal(m.group(1)) if m else None
 
     def _parseChikunengetsuStr(self, response: BeautifulSoup, specs=None) -> str:
@@ -234,7 +236,12 @@ class PolusBaseParser(ParserBase):
 
     def _parseKouzou(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
-        return (specs.get("構造・工法", "") or specs.get("構造", "") or specs.get("建物構造", "")).strip()
+        return (
+            specs.get("構造・階数", "")
+            or specs.get("構造・工法", "")
+            or specs.get("構造", "")
+            or specs.get("建物構造", "")
+        ).strip()
 
     def _parseMadori(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
@@ -246,8 +253,10 @@ class PolusBaseParser(ParserBase):
         item.price = self._parsePrice(response, specs) or 0
         item.address = self._parseAddress(response, specs)
         item.traffic = self._parseTransport1(response, specs)
-        if hasattr(self, "_populate_transportation_fields"):
-            self._populate_transportation_fields(item, item.traffic)
+        self._populateTraffic(item, item.traffic)
+
+
+_SPEC_LAND_SIZE = "土地の広さ"
 
 
 class PolusMansionParser(PolusBaseParser, MansionParserBase):
@@ -315,7 +324,7 @@ class PolusKodateParser(PolusBaseParser, KodateParserBase):
 
     def _parseTochiMenseki(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
-        raw = specs.get("土地面積", "") or specs.get("土地の広さ", "")
+        raw = specs.get("土地面積", "") or specs.get(_SPEC_LAND_SIZE, "")
         return converter.parse_menseki(raw) if raw else None
 
     def _parseTatemonoMenseki(self, response: BeautifulSoup, specs=None):
@@ -329,7 +338,7 @@ class PolusKodateParser(PolusBaseParser, KodateParserBase):
         specs = self._get_specs(response)
         self._populate_common_fields(item, response, specs)
 
-        item.tochiMensekiStr = specs.get("土地面積", "") or specs.get("土地の広さ", "")
+        item.tochiMensekiStr = specs.get("土地面積", "") or specs.get(_SPEC_LAND_SIZE, "")
         item.tochiMenseki = self._parseTochiMenseki(response, specs)
         item.tatemonoMensekiStr = specs.get("建物面積", "") or specs.get("延床面積", "")
         item.tatemonoMenseki = self._parseTatemonoMenseki(response, specs)
@@ -348,7 +357,7 @@ class PolusTochiParser(PolusBaseParser, TochiParserBase):
 
     def _parseTochiMenseki(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
-        raw = specs.get("土地面積", "") or specs.get("土地の広さ", "")
+        raw = specs.get("土地面積", "") or specs.get(_SPEC_LAND_SIZE, "")
         return converter.parse_menseki(raw) if raw else None
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
@@ -357,14 +366,14 @@ class PolusTochiParser(PolusBaseParser, TochiParserBase):
         specs = self._get_specs(response)
         self._populate_common_fields(item, response, specs)
 
-        item.tochiMensekiStr = specs.get("土地面積", "") or specs.get("土地の広さ", "")
+        item.tochiMensekiStr = specs.get("土地面積", "") or specs.get(_SPEC_LAND_SIZE, "")
         item.tochiMenseki = self._parseTochiMenseki(response, specs)
         item.youtoChiiki = self._parseYoutoChiiki(response, specs)
         item.kenpei = self._parseKenpei(response, specs)
         item.youseki = self._parseYouseki(response, specs)
         setsudou = self._parseSetsudou(response, specs)
         item.roadStructure = setsudou
-        m_w = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*m", setsudou)
+        m_w = re.search(r"(?<!\d)(\d+(?:\.\d+)?)\s*m", setsudou)
         if m_w:
             item.roadWidth = Decimal(m_w.group(1))
             item.roadWidthStr = f"{m_w.group(1)}m"

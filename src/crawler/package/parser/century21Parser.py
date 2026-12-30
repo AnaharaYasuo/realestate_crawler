@@ -50,7 +50,16 @@ def _clean_key(raw: str) -> str:
 class Century21BaseParser(ParserBase):
     BASE_URL = C21_BASE_URL
     CATEGORY_SLUG = "mansion"
-    PREF_ORDER = ("tokyo", "kanagawa", "saitama", "chiba")
+    PREF_ORDER = (
+        "tokyo", "kanagawa", "saitama", "chiba", "ibaraki", "tochigi", "gunma",
+        "hokkaido", "aomori", "iwate", "miyagi", "akita", "yamagata", "fukushima",
+        "niigata", "toyama", "ishikawa", "fukui", "yamanashi", "nagano",
+        "gifu", "shizuoka", "aichi", "mie",
+        "shiga", "kyoto", "osaka", "hyogo", "nara", "wakayama",
+        "tottori", "shimane", "okayama", "hiroshima", "yamaguchi",
+        "tokushima", "kagawa", "ehime", "kochi",
+        "fukuoka", "saga", "nagasaki", "kumamoto", "ohita", "miyazaki", "kagoshima", "okinawa",
+    )
     DETAIL_PATH_PATTERN = r"^(?:https?://(?:www\.)?century21\.jp)?/(?:mansion|kodate|tochi)/[^/]+/[^/]+/detail/[A-Za-z0-9_-]+"
 
     def getCharset(self) -> str:
@@ -79,8 +88,10 @@ class Century21BaseParser(ParserBase):
             if link.get("href")
         ]
         og = response.find("meta", property="og:url")
-        if og and og.get("content"):
-            candidates.append(str(og.get("content")))
+        if og is not None:
+            og_content = og.get("content")
+            if og_content:
+                candidates.append(str(og_content))
         for cur_url in candidates:
             for idx, pref in enumerate(self.PREF_ORDER[:-1]):
                 if cur_url.rstrip("/").endswith(f"/{self.CATEGORY_SLUG}/{pref}"):
@@ -102,15 +113,14 @@ class Century21BaseParser(ParserBase):
 
         specs: dict[str, str] = {}
         for tr in response.find_all("tr"):
-            th = tr.find("th")
-            td = tr.find("td")
-            if th is None or td is None:
-                continue
-            key = _clean_key(th.get_text(" ", strip=True))
-            if not key or len(key) > 30 or any(n in key for n in _NOISE_SPEC_KEYS):
-                continue
-            if key not in specs:
-                specs[key] = td.get_text(" ", strip=True)
+            ths = tr.find_all("th")
+            tds = tr.find_all("td")
+            for th, td in zip(ths, tds):
+                key = _clean_key(th.get_text(" ", strip=True))
+                if not key or len(key) > 30 or any(n in key for n in _NOISE_SPEC_KEYS):
+                    continue
+                if key not in specs:
+                    specs[key] = td.get_text(" ", strip=True)
 
         response._cached_specs = specs
         return specs
@@ -191,7 +201,7 @@ class Century21BaseParser(ParserBase):
 
     def _parseMaguchi(self, response: BeautifulSoup, specs=None) -> Decimal | None:
         raw = self._parseSetsudou(response, specs)
-        m = re.search(r"間口[：:\s]*([0-9]+(?:\.[0-9]+)?)\s*m", raw)
+        m = re.search(r"間口[：:\s]*(\d+(?:\.\d+)?)\s*m", raw)
         return Decimal(m.group(1)) if m else None
 
     def _parseChikunengetsuStr(self, response: BeautifulSoup, specs=None) -> str:
@@ -217,8 +227,7 @@ class Century21BaseParser(ParserBase):
         item.price = self._parsePrice(response, specs) or 0
         item.address = self._parseAddress(response, specs)
         item.traffic = self._parseTransport1(response, specs)
-        if hasattr(self, "_populate_transportation_fields"):
-            self._populate_transportation_fields(item, item.traffic)
+        self._populateTraffic(item, item.traffic)
 
 
 class Century21MansionParser(Century21BaseParser, MansionParserBase):

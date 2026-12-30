@@ -1194,10 +1194,16 @@ API_KEY_CENTURY21_TOCHI_DETAIL = '/api/century21/tochi/detail'
 
 # Fukuya Real Estate (福屋不動産販売 / Issue #2680)
 API_KEY_FUKUYA_MANSION_START = '/api/fukuya/mansion/start'
+API_KEY_FUKUYA_MANSION_AREA = '/api/fukuya/mansion/area'
+API_KEY_FUKUYA_MANSION_LIST = '/api/fukuya/mansion/list'
 API_KEY_FUKUYA_MANSION_DETAIL = '/api/fukuya/mansion/detail'
 API_KEY_FUKUYA_KODATE_START = '/api/fukuya/kodate/start'
+API_KEY_FUKUYA_KODATE_AREA = '/api/fukuya/kodate/area'
+API_KEY_FUKUYA_KODATE_LIST = '/api/fukuya/kodate/list'
 API_KEY_FUKUYA_KODATE_DETAIL = '/api/fukuya/kodate/detail'
 API_KEY_FUKUYA_TOCHI_START = '/api/fukuya/tochi/start'
+API_KEY_FUKUYA_TOCHI_AREA = '/api/fukuya/tochi/area'
+API_KEY_FUKUYA_TOCHI_LIST = '/api/fukuya/tochi/list'
 API_KEY_FUKUYA_TOCHI_DETAIL = '/api/fukuya/tochi/detail'
 
 # RE-Guide (リガイド)

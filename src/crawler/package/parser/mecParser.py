@@ -205,7 +205,7 @@ class MecBaseParser(ParserBase):
     def _parseMaguchi(self, response: BeautifulSoup, specs=None) -> Decimal | None:
         specs = specs or self._get_specs(response)
         raw = specs.get("間口", "") or self._parseSetsudou(response, specs)
-        m = re.search(r"間口[：:\s]*([0-9]+(?:\.[0-9]+)?)\s*m", raw)
+        m = re.search(r"間口[：:\s]*(\d+(?:\.\d+)?)\s*m", raw)
         if m:
             return Decimal(m.group(1))
         return None
@@ -232,8 +232,10 @@ class MecBaseParser(ParserBase):
         item.price = self._parsePrice(response, specs) or 0
         item.address = self._parseAddress(response, specs)
         item.traffic = self._parseTransport1(response, specs)
-        if hasattr(self, "_populate_transportation_fields"):
-            self._populate_transportation_fields(item, item.traffic)
+        self._populateTraffic(item, item.traffic)
+
+
+_SPEC_BALCONY_AREA = "バルコニー面積"
 
 
 class MecMansionParser(MecBaseParser, MansionParserBase):
@@ -273,8 +275,8 @@ class MecMansionParser(MecBaseParser, MansionParserBase):
 
     def _parseBalconyMenseki(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
-        raw = specs.get("バルコニー面積", "") or specs.get("その他面積", "")
-        if "バルコニー" in raw or specs.get("バルコニー面積"):
+        raw = specs.get(_SPEC_BALCONY_AREA, "") or specs.get("その他面積", "")
+        if "バルコニー" in raw or specs.get(_SPEC_BALCONY_AREA):
             return converter.parse_menseki(raw)
         return None
 
@@ -299,7 +301,7 @@ class MecMansionParser(MecBaseParser, MansionParserBase):
         item.syuzenTsumitateStr = specs.get("修繕積立金", "")
         item.syuzenTsumitate = self._parseReserveFund(response, specs)
         item.madori = self._parseMadori(response, specs)
-        item.balconyMensekiStr = specs.get("バルコニー面積", "") or specs.get("その他面積", "")
+        item.balconyMensekiStr = specs.get(_SPEC_BALCONY_AREA, "") or specs.get("その他面積", "")
         item.balconyMenseki = self._parseBalconyMenseki(response, specs)
         item.kaisu = self._parseFloor(response, specs)
         return item
@@ -357,7 +359,7 @@ class MecTochiParser(MecBaseParser, TochiParserBase):
 
     def _parseRoadWidth(self, response: BeautifulSoup, specs=None) -> Decimal | None:
         setsudou = self._parseSetsudou(response, specs)
-        m = re.search(r"幅員[：:\s]*([0-9]+(?:\.[0-9]+)?)\s*m", setsudou)
+        m = re.search(r"幅員[：:\s]*(\d+(?:\.\d+)?)\s*m", setsudou)
         return Decimal(m.group(1)) if m else None
 
     def _parseRoadDirection(self, response: BeautifulSoup, specs=None) -> str:
@@ -416,7 +418,7 @@ class MecInvestmentParser(MecBaseParser, InvestmentParserBase):
         for key in ("表面利回り", "想定利回り", "満室時表面利回り", "現行利回り"):
             raw = specs.get(key, "")
             if raw:
-                m = re.search(r"([0-9]+(?:\.[0-9]+)?)", raw)
+                m = re.search(r"(\d+(?:\.\d+)?)", raw)
                 if m:
                     return Decimal(m.group(1))
         return None

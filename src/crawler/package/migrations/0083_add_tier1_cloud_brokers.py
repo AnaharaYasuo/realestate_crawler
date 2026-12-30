@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("package", "0081_drop_redundant_viewer_boolean_indexes"),
+        ("package", "0082_add_property_evaluation_ssot_fields"),
     ]
 
     operations = [

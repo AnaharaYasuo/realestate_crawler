@@ -68,6 +68,7 @@ OHKURAYA_MODEL_MODULE = "package.models.ohkuraya"
 MEC_PARSER_MODULE = "package.parser.mecParser"
 MEC_MODEL_MODULE = "package.models.mec"
 POLUS_PARSER_MODULE = "package.parser.polusParser"
+_POLUS_DETAIL_PATTERN = re.compile(r"chuko\.polusnet\.com/detail\.php\?k=")
 POLUS_MODEL_MODULE = "package.models.polus"
 CENTURY21_PARSER_MODULE = "package.parser.century21Parser"
 CENTURY21_MODEL_MODULE = "package.models.century21"
@@ -1091,7 +1092,7 @@ class UrlRouter:
         },
         # ポラス・ポラスネット中古 (Polus)
         {
-            "pattern": re.compile(r"chuko\.polusnet\.com/detail\.php\?k="),
+            "pattern": _POLUS_DETAIL_PATTERN,
             "site": "polus",
             "property_type": "mansion",
             "parser_module": POLUS_PARSER_MODULE,
@@ -1100,7 +1101,7 @@ class UrlRouter:
             "model_cls": "PolusMansion",
         },
         {
-            "pattern": re.compile(r"chuko\.polusnet\.com/detail\.php\?k="),
+            "pattern": _POLUS_DETAIL_PATTERN,
             "site": "polus",
             "property_type": "kodate",
             "parser_module": POLUS_PARSER_MODULE,
@@ -1109,7 +1110,7 @@ class UrlRouter:
             "model_cls": "PolusKodate",
         },
         {
-            "pattern": re.compile(r"chuko\.polusnet\.com/detail\.php\?k="),
+            "pattern": _POLUS_DETAIL_PATTERN,
             "site": "polus",
             "property_type": "tochi",
             "parser_module": POLUS_PARSER_MODULE,
@@ -1147,7 +1148,7 @@ class UrlRouter:
         },
         # 福屋不動産販売 (Fukuya)
         {
-            "pattern": re.compile(r"fukuya-k\.co\.jp/(?:shutoken|kansai|chubu|kyushu)/mansion/"),
+            "pattern": re.compile(r"fukuya-k\.co\.jp/(?:shutoken|kansai|fukuoka|chubu|kyushu)/mansion/"),
             "site": "fukuya",
             "property_type": "mansion",
             "parser_module": FUKUYA_PARSER_MODULE,
@@ -1156,7 +1157,7 @@ class UrlRouter:
             "model_cls": "FukuyaMansion",
         },
         {
-            "pattern": re.compile(r"fukuya-k\.co\.jp/(?:shutoken|kansai|chubu|kyushu)/ikkodate/"),
+            "pattern": re.compile(r"fukuya-k\.co\.jp/(?:shutoken|kansai|fukuoka|chubu|kyushu)/ikkodate/"),
             "site": "fukuya",
             "property_type": "kodate",
             "parser_module": FUKUYA_PARSER_MODULE,
@@ -1165,7 +1166,7 @@ class UrlRouter:
             "model_cls": "FukuyaKodate",
         },
         {
-            "pattern": re.compile(r"fukuya-k\.co\.jp/(?:shutoken|kansai|chubu|kyushu)/land/"),
+            "pattern": re.compile(r"fukuya-k\.co\.jp/(?:shutoken|kansai|fukuoka|chubu|kyushu)/land/"),
             "site": "fukuya",
             "property_type": "tochi",
             "parser_module": FUKUYA_PARSER_MODULE,

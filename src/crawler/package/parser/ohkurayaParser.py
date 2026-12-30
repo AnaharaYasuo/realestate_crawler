@@ -243,8 +243,7 @@ class OhkurayaMansionParser(MansionParserBase):
         item.price = self._parsePrice(response, specs) or 0
         item.address = self._parseAddress(response, specs)
         item.traffic = self._parseTransport1(response, specs)
-        if hasattr(self, "_populate_transportation_fields"):
-            self._populate_transportation_fields(item, item.traffic)
+        self._populateTraffic(item, item.traffic)
 
         item.senyuMensekiStr = specs.get("専有面積", "")
         item.senyuMenseki = self._parseSenyuMenseki(response, specs)

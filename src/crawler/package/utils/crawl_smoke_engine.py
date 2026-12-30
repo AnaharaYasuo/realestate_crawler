@@ -562,6 +562,12 @@ def _looks_like_detail(url: str) -> bool:
         return True
     if re.search(r"/investment/\d{5,}/?", lowered):
         return True
+    if re.search(r"mec-h\.com/biz/[a-z][a-z0-9]{5,}", lowered):
+        return True
+    if re.search(r"fukuya-k\.co\.jp/[^/]+/(?:mansion|ikkodate|land)/[^/]+/[^/]+/\d{8,}", lowered):
+        return True
+    if "/category-" in lowered:
+        return False
     # Alphanumeric site IDs (tokyu C… / totate NFD…), not area/list hubs.
     return bool(
         re.search(

@@ -53,10 +53,36 @@ def _clean_fukuya_key(th_tag) -> str:
 class FukuyaBaseParser(ParserBase):
     BASE_URL = FUKUYA_BASE_URL
     CATEGORY_SLUG = "mansion"
-    DETAIL_PATH_PATTERN = r"^(?:https?://(?:www\.)?fukuya-k\.co\.jp)?/(?:shutoken|kansai|chubu|kyushu)/(?:mansion|ikkodate|land)/[^/]+/[^/]+/[0-9]{8,}$"
+    DETAIL_PATH_PATTERN = r"^(?:https?://(?:www\.)?fukuya-k\.co\.jp)?/(?:shutoken|kansai|fukuoka|chubu|kyushu)/(?:mansion|ikkodate|land)/[^/]+/[^/]+/\d{8,}$"
 
     def getCharset(self) -> str:
         return "utf-8"
+
+    async def parseRootPage(self, response: BeautifulSoup):
+        """Extract nationwide prefecture area URLs from /{category} top page."""
+        seen: set[str] = set()
+        pat = re.compile(rf"/(?:shutoken|kansai|fukuoka|chubu|kyushu)/{self.CATEGORY_SLUG}/[a-z]+/area(?:\?|$)")
+        for a in response.find_all("a", href=pat):
+            href = a.get("href")
+            if not href:
+                continue
+            full_url = urljoin(self.BASE_URL, str(href)).split("?")[0].split("#")[0]
+            if full_url not in seen:
+                seen.add(full_url)
+                yield full_url
+
+    async def parseAreaPage(self, response: BeautifulSoup):
+        """Extract municipality /search URLs from a prefecture /area page."""
+        seen: set[str] = set()
+        pat = re.compile(rf"/(?:shutoken|kansai|fukuoka|chubu|kyushu)/{self.CATEGORY_SLUG}/[^/]+/[^/]+/search(?:\?|$)")
+        for a in response.find_all("a", href=pat):
+            href = a.get("href")
+            if not href:
+                continue
+            full_url = urljoin(self.BASE_URL, str(href)).split("?")[0].split("#")[0]
+            if full_url not in seen:
+                seen.add(full_url)
+                yield full_url
 
     async def parsePropertyListPage(self, response: BeautifulSoup):
         detail_links: set[str] = set()
@@ -69,10 +95,6 @@ class FukuyaBaseParser(ParserBase):
                 detail_links.add(full_url)
                 price = self._extract_card_price(a)
                 yield ListItem(url=full_url, price=price)
-
-    async def parseRootPage(self, response: BeautifulSoup):
-        async for item in self.parsePropertyListPage(response):
-            yield item
 
     def _find_next_by_text(self, response: BeautifulSoup) -> str:
         for a in response.find_all("a", href=True):
@@ -188,7 +210,7 @@ class FukuyaBaseParser(ParserBase):
 
     def _parseMaguchi(self, response: BeautifulSoup, specs=None) -> Decimal | None:
         raw = self._parseSetsudou(response, specs)
-        m = re.search(r"間口[：:\s]*([0-9]+(?:\.[0-9]+)?)\s*m", raw)
+        m = re.search(r"間口[：:\s]*(\d+(?:\.\d+)?)\s*m", raw)
         return Decimal(m.group(1)) if m else None
 
     def _parseChikunengetsuStr(self, response: BeautifulSoup, specs=None) -> str:
@@ -205,7 +227,7 @@ class FukuyaBaseParser(ParserBase):
 
     def _parseKouzou(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
-        return (specs.get("構造", "") or specs.get("建物構造", "")).strip()
+        return (specs.get("(建物)構造", "") or specs.get("構造", "") or specs.get("建物構造", "")).strip()
 
     def _parseMadori(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
@@ -217,13 +239,12 @@ class FukuyaBaseParser(ParserBase):
         item.price = self._parsePrice(response, specs) or 0
         item.address = self._parseAddress(response, specs)
         item.traffic = self._parseTransport1(response, specs)
-        if hasattr(self, "_populate_transportation_fields"):
-            self._populate_transportation_fields(item, item.traffic)
+        self._populateTraffic(item, item.traffic)
 
 
 class FukuyaMansionParser(FukuyaBaseParser, MansionParserBase):
     CATEGORY_SLUG = "mansion"
-    DETAIL_PATH_PATTERN = r"^(?:https?://(?:www\.)?fukuya-k\.co\.jp)?/(?:shutoken|kansai|chubu|kyushu)/mansion/[^/]+/[^/]+/[0-9]{8,}$"
+    DETAIL_PATH_PATTERN = r"^(?:https?://(?:www\.)?fukuya-k\.co\.jp)?/(?:shutoken|kansai|fukuoka|chubu|kyushu)/mansion/[^/]+/[^/]+/\d{8,}$"
 
     def createEntity(self):
         return FukuyaMansion()
@@ -261,7 +282,7 @@ class FukuyaMansionParser(FukuyaBaseParser, MansionParserBase):
     def _reject_non_property_url(self, url: str) -> None:
         super()._reject_non_property_url(url)
         page_url = str(url or "")
-        if "/ikkodate/" in page_url or "/tochi/" in page_url:
+        if "/ikkodate/" in page_url or "/tochi/" in page_url or "/land/" in page_url:
             raise SkipPropertyException(f"FukuyaMansion: Non-mansion URL: {page_url}", permanent=True)
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
@@ -287,7 +308,7 @@ class FukuyaMansionParser(FukuyaBaseParser, MansionParserBase):
 
 class FukuyaKodateParser(FukuyaBaseParser, KodateParserBase):
     CATEGORY_SLUG = "ikkodate"
-    DETAIL_PATH_PATTERN = r"^(?:https?://(?:www\.)?fukuya-k\.co\.jp)?/(?:shutoken|kansai|chubu|kyushu)/ikkodate/[^/]+/[^/]+/[0-9]{8,}$"
+    DETAIL_PATH_PATTERN = r"^(?:https?://(?:www\.)?fukuya-k\.co\.jp)?/(?:shutoken|kansai|fukuoka|chubu|kyushu)/ikkodate/[^/]+/[^/]+/\d{8,}$"
 
     def createEntity(self):
         return FukuyaKodate()
@@ -305,7 +326,7 @@ class FukuyaKodateParser(FukuyaBaseParser, KodateParserBase):
     def _reject_non_property_url(self, url: str) -> None:
         super()._reject_non_property_url(url)
         page_url = str(url or "")
-        if "/mansion/" in page_url or "/tochi/" in page_url:
+        if "/mansion/" in page_url or "/tochi/" in page_url or "/land/" in page_url:
             raise SkipPropertyException(f"FukuyaKodate: Non-kodate URL: {page_url}", permanent=True)
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
@@ -327,7 +348,7 @@ class FukuyaKodateParser(FukuyaBaseParser, KodateParserBase):
 
 class FukuyaTochiParser(FukuyaBaseParser, TochiParserBase):
     CATEGORY_SLUG = "land"
-    DETAIL_PATH_PATTERN = r"^(?:https?://(?:www\.)?fukuya-k\.co\.jp)?/(?:shutoken|kansai|chubu|kyushu)/land/[^/]+/[^/]+/[0-9]{8,}$"
+    DETAIL_PATH_PATTERN = r"^(?:https?://(?:www\.)?fukuya-k\.co\.jp)?/(?:shutoken|kansai|fukuoka|chubu|kyushu)/land/[^/]+/[^/]+/\d{8,}$"
 
     def createEntity(self):
         return FukuyaTochi()

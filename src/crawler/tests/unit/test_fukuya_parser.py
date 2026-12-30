@@ -54,4 +54,30 @@ def test_fukuya_guards_and_router():
         mp._reject_non_property_url("https://www.fukuya-k.co.jp/shutoken/ikkodate/tokyo/shinjuku-ku/61247129000")
     assert UrlRouter.resolve("https://www.fukuya-k.co.jp/shutoken/mansion/tokyo/shinjuku-ku/61247129000")["site"] == "fukuya"
     assert UrlRouter.resolve("https://www.fukuya-k.co.jp/shutoken/ikkodate/tokyo/shinjuku-ku/61247129000")["property_type"] == "kodate"
-    assert UrlRouter.resolve("https://www.fukuya-k.co.jp/shutoken/land/tokyo/shinjuku-ku/61247129000")["property_type"] == "tochi"
+    assert UrlRouter.resolve("https://www.fukuya-k.co.jp/fukuoka/land/fukuoka/fukuoka-shi-chuo-ku/61247129000")["property_type"] == "tochi"
+
+
+@pytest.mark.asyncio
+async def test_fukuya_nationwide_3stage_hierarchy():
+    mp = FukuyaMansionParser()
+    root_html = """
+    <html><body>
+      <a href="/shutoken/mansion/tokyo/area">東京</a>
+      <a href="/kansai/mansion/osaka/area">大阪</a>
+      <a href="/fukuoka/mansion/fukuoka/area">福岡</a>
+    </body></html>
+    """
+    areas = [u async for u in mp.parseRootPage(BeautifulSoup(root_html, "html.parser"))]
+    assert areas == [
+        "https://www.fukuya-k.co.jp/shutoken/mansion/tokyo/area",
+        "https://www.fukuya-k.co.jp/kansai/mansion/osaka/area",
+        "https://www.fukuya-k.co.jp/fukuoka/mansion/fukuoka/area",
+    ]
+    area_html = """
+    <html><body>
+      <a href="/fukuoka/mansion/fukuoka/fukuoka-shi-chuo-ku/search">福岡市中央区</a>
+    </body></html>
+    """
+    lists = [u async for u in mp.parseAreaPage(BeautifulSoup(area_html, "html.parser"))]
+    assert lists == ["https://www.fukuya-k.co.jp/fukuoka/mansion/fukuoka/fukuoka-shi-chuo-ku/search"]
+

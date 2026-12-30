@@ -7,7 +7,7 @@
 - **レンダリング方式**: 静的 HTML（完全 SSR、`aiohttp` + `BeautifulSoup`）
 - **WAF / Cloud 接続性**: CloudFront 経由で Cloud VM（GCP IP 帯）から `200 OK` で直接取得可能
 - **文字コード**: `utf-8`
-- **対象エリア**: 首都圏4都県（`tokyo -> kanagawa -> saitama -> chiba`）
+- **対象エリア**: 全国47都道府県（`tokyo`〜`okinawa` を順次自動巡回）
 
 ## 2. 物件種別ごとのベースURL・詳細URL体系
 
