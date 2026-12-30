@@ -306,6 +306,8 @@ class AthomeParser(ParserBase):
     _ATHOME_MEM_RELAX_COOLDOWN_SEC_DEFAULT = 60.0
     _athome_pw_state: dict = {}
     _athome_pw_pool: Any = None
+    _athome_pppoe_lock: Any = None
+    _athome_last_rotate_ts: float = 0.0
 
     @classmethod
     def _athome_get_pw_concurrency(cls) -> int:
@@ -497,16 +499,68 @@ class AthomeParser(ParserBase):
             return False
 
     @classmethod
+    def _athome_get_proxy_url(cls) -> str:
+        return (os.getenv("ATHOME_PROXY") or "").strip()
+
+    @classmethod
     def _athome_get_pw_pool(cls):
         if AthomeParser._athome_pw_pool is None:
             from package.utils.playwright_utils import SharedPlaywrightBrowserPool
 
+            proxy_url = cls._athome_get_proxy_url()
             AthomeParser._athome_pw_pool = SharedPlaywrightBrowserPool(
                 name="athome-playwright-loop",
                 launch_args=_ATHOME_PLAYWRIGHT_ARGS,
                 headless=True,
+                proxy={"server": proxy_url} if proxy_url else None,
             )
         return AthomeParser._athome_pw_pool
+
+    @classmethod
+    async def _athome_rotate_pppoe_ip(cls, url: str) -> bool:
+        """Rotate router PPPoE interface (default wan_pp2) on athome WAF/challenge."""
+        import time as _time
+
+        if not cls._athome_get_proxy_url():
+            return False
+        if (os.getenv("ATHOME_PPPOE_ROTATE_ON_BUSY", "true") or "").strip().lower() in ("0", "false", "no"):
+            return False
+
+        if AthomeParser._athome_pppoe_lock is None:
+            AthomeParser._athome_pppoe_lock = asyncio.Lock()
+
+        async with AthomeParser._athome_pppoe_lock:
+            now = _time.monotonic()
+            cooldown = float(os.getenv("ATHOME_PPPOE_ROTATE_COOLDOWN_SEC", "15"))
+            if (now - AthomeParser._athome_last_rotate_ts) < cooldown:
+                logger.info(
+                    "[AthomePPPoERecovery] Recent IP rotation (%.1fs ago); retrying %s without re-rotating.",
+                    now - AthomeParser._athome_last_rotate_ts,
+                    url,
+                )
+                return True
+
+            iface = (os.getenv("GL_ROUTER_ATHOME_INTERFACE") or "wan_pp2").strip()
+            wait_sec = float(os.getenv("ATHOME_PPPOE_ROTATE_WAIT_SEC", "15"))
+            logger.warning(
+                "[AthomePPPoERecovery] Challenge/busy detected (%s); rotating %s (wait=%.1fs)...",
+                url,
+                iface,
+                wait_sec,
+            )
+            try:
+                from package.utils.router_controller import reconnect_router_pppoe
+
+                await asyncio.to_thread(
+                    reconnect_router_pppoe,
+                    interface=iface,
+                    wait_sec=wait_sec,
+                )
+                AthomeParser._athome_last_rotate_ts = _time.monotonic()
+                return True
+            except Exception as rot_err:
+                logger.warning("[AthomePPPoERecovery] Failed to rotate %s: %s", iface, rot_err)
+                return False
 
     @classmethod
     def _athome_shutdown_shared_browser(cls) -> None:
@@ -535,39 +589,56 @@ class AthomeParser(ParserBase):
         browser = await cls._athome_get_pw_pool().get_browser()
         return browser, entry["sem"]
 
+    async def _athome_fetch_once_in_browser(self, browser, url: str) -> str:
+        context = await browser.new_context(
+            user_agent=(
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                '(KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36'
+            ),
+            viewport={'width': 1920, 'height': 1080},
+            locale='ja-JP',
+            timezone_id='Asia/Tokyo',
+        )
+        try:
+            await context.add_init_script(_ATHOME_STEALTH_INIT)
+            page = await context.new_page()
+
+            async def _abort_heavy_assets(route):
+                if route.request.resource_type in self._ATHOME_BLOCKED_RESOURCE_TYPES:
+                    await route.abort()
+                else:
+                    await route.continue_()
+
+            await page.route("**/*", _abort_heavy_assets)
+            try:
+                await self._athome_settle_page(page, url)
+                content_str = await page.content()
+                return await self._athome_reload_if_challenge(page, url, content_str)
+            finally:
+                await page.close()
+        finally:
+            await context.close()
+
     async def _athome_fetch_on_shared_loop(self, url: str) -> bytes:
         logger.info("Playwright: fetching URL with stealth: %s...", url)
         entry = self._athome_get_pw_entry()
+        max_retries = max(0, int(os.getenv("ATHOME_CHALLENGE_MAX_RETRIES", "3")))
         async with entry["sem"]:
             browser, _ = await self._athome_get_shared_browser()
-            context = await browser.new_context(
-                user_agent=(
-                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-                    '(KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36'
-                ),
-                viewport={'width': 1920, 'height': 1080},
-                locale='ja-JP',
-                timezone_id='Asia/Tokyo',
-            )
-            try:
-                await context.add_init_script(_ATHOME_STEALTH_INIT)
-                page = await context.new_page()
-
-                async def _abort_heavy_assets(route):
-                    if route.request.resource_type in self._ATHOME_BLOCKED_RESOURCE_TYPES:
-                        await route.abort()
-                    else:
-                        await route.continue_()
-
-                await page.route("**/*", _abort_heavy_assets)
-                try:
-                    await self._athome_settle_page(page, url)
-                    content_str = await page.content()
-                    content_str = await self._athome_reload_if_challenge(page, url, content_str)
-                finally:
-                    await page.close()
-            finally:
-                await context.close()
+            content_str = await self._athome_fetch_once_in_browser(browser, url)
+            for attempt in range(max_retries):
+                if not any(m in content_str for m in _ATHOME_CHALLENGE_MARKERS):
+                    break
+                rotated = await self._athome_rotate_pppoe_ip(url)
+                if not rotated:
+                    break
+                logger.info(
+                    "[AthomePPPoERecovery] Retrying %s after IP rotation (attempt %d/%d)...",
+                    url,
+                    attempt + 1,
+                    max_retries,
+                )
+                content_str = await self._athome_fetch_once_in_browser(browser, url)
         content_bytes = content_str.encode('utf-8')
         logger.info(
             "Playwright stealth fetch success: %s bytes for URL: %s",
