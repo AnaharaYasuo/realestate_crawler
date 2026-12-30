@@ -569,11 +569,42 @@ def _serialize_item(
         "isDailyPick": bool(getattr(ev, "is_slack_notified", False)),
         "slackNotifiedAt": _to_iso_datetime(notified_dt),
         "recommendationReason": str(getattr(ev, "recommendation_reason", "") or ""),
+        "pickupTracks": _resolve_legacy_pickup_tracks(ev),
+        "primaryPickupTrack": _resolve_legacy_primary_track(ev),
         "aiReport": ai_report,
         "evaluation": _serialize_evaluation(ev),
         "municipalPotential": _serialize_municipal_potential(muni),
         "stationPotential": _serialize_station_potential(station),
     }
+
+
+_LEGACY_VALID_PICKUP_TRACKS: frozenset[str] = frozenset(
+    {"asset_bargain", "high_cf", "sekisan_over", "price_drop"}
+)
+
+
+def _resolve_legacy_pickup_tracks(ev: PropertyEvaluation) -> list[str]:
+    tracks: list[str] = []
+    raw = getattr(ev, "pickup_tracks", None)
+    if isinstance(raw, (list, tuple)):
+        for t in raw:
+            ts = str(t or "").strip()
+            if ts in _LEGACY_VALID_PICKUP_TRACKS and ts not in tracks:
+                tracks.append(ts)
+    primary = str(getattr(ev, "primary_pickup_track", "") or "").strip()
+    if primary in _LEGACY_VALID_PICKUP_TRACKS and primary not in tracks:
+        tracks.insert(0, primary)
+    if not tracks and bool(getattr(ev, "is_slack_notified", False)):
+        tracks = ["asset_bargain"]
+    return tracks
+
+
+def _resolve_legacy_primary_track(ev: PropertyEvaluation) -> str | None:
+    tracks = _resolve_legacy_pickup_tracks(ev)
+    primary = str(getattr(ev, "primary_pickup_track", "") or "").strip()
+    if primary in tracks:
+        return primary
+    return tracks[0] if tracks else None
 
 
 _VIEWER_DEFERRED_EVAL_FIELDS: tuple[str, ...] = (
@@ -638,13 +669,17 @@ def _fetch_viewer_properties(
     query_text: str,
     limit: int,
     recommended_only: bool = False,
+    pickup_track: str = "",
 ) -> list[dict[str, Any]]:
-    scan_limit = SEARCH_SCAN_LIMIT if query_text else limit
+    normalized_track = pickup_track.strip().lower() if pickup_track else ""
+    has_track = normalized_track in _LEGACY_VALID_PICKUP_TRACKS
+    effective_recommended = recommended_only or has_track
+    scan_limit = SEARCH_SCAN_LIMIT if (query_text or has_track) else limit
     evaluations = _query_evaluations(
         company,
         property_type,
         scan_limit,
-        recommended_only=recommended_only,
+        recommended_only=effective_recommended,
     )
     if not evaluations:
         return []
@@ -654,6 +689,8 @@ def _fetch_viewer_properties(
     needle = query_text.lower()
 
     for ev in evaluations:
+        if has_track and normalized_track not in _resolve_legacy_pickup_tracks(ev):
+            continue
         prop = props_by_eval_id.get(ev.id)
         if prop is None:
             continue
@@ -678,7 +715,7 @@ def _fetch_viewer_properties(
     muni_map = _batch_fetch_municipal_potentials(records)
     station_map = _batch_fetch_station_potentials(records)
     return [
-        _serialize_item(rec, muni_map, station_map, include_ai_report=recommended_only)
+        _serialize_item(rec, muni_map, station_map, include_ai_report=effective_recommended)
         for rec in records
     ]
 
@@ -693,6 +730,7 @@ def get_viewer_properties():
         query_text = (request.args.get("q") or "").strip()
         limit = _parse_limit(request.args.get("limit"))
         tab = (request.args.get("tab") or "all").strip().lower()
+        pickup_track = (request.args.get("pickup_track") or "").strip().lower()
         recommended_only = (request.args.get("recommended_only") or "").strip().lower() in (
             "true",
             "1",
@@ -719,6 +757,7 @@ def get_viewer_properties():
                 tab=tab,
                 profile_id=profile_id,
                 recommended_only=recommended_only,
+                pickup_track=pickup_track,
             )
             return jsonify(result), 200
 
@@ -728,6 +767,7 @@ def get_viewer_properties():
             query_text=query_text,
             limit=limit,
             recommended_only=recommended_only,
+            pickup_track=pickup_track,
         )
         synced_at = datetime.datetime.now(datetime.UTC).isoformat()
         return jsonify({"items": items, "syncedAt": synced_at}), 200

@@ -304,7 +304,18 @@ paths:
         schema:
           type: boolean
           default: false
-        description: true の場合、Slack日次割安ピックアップ配信済み物件（is_slack_notified=true）のみを配信日降順・AI多面鑑定レポート付きで返却
+        description: true の場合、Slack日次目玉ピックアップ配信済み物件（is_slack_notified=true）のみを配信日降順・AI多面鑑定レポート付きで返却
+      - name: pickup_track
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - asset_bargain
+          - high_cf
+          - sekisan_over
+          - price_drop
+        description: '4大投資家ペルソナ・マルチトラック絞り込み（asset_bargain: 資産割安 / high_cf: 高CF・高利回り / sekisan_over: 積算オーバー / price_drop: 値下げ・指値チャンス）'
       - name: profile_id
         in: query
         required: false
@@ -972,6 +983,35 @@ components:
           type: string
           format: date-time
           nullable: true
+        isDailyPick:
+          type: boolean
+          example: true
+        slackNotifiedAt:
+          type: string
+          format: date-time
+          nullable: true
+        recommendationReason:
+          type: string
+          example: '【💰高CF・高利回り: 実質利回り 8.6% / DSCR 1.45】'
+        pickupTracks:
+          type: array
+          items:
+            type: string
+            enum:
+            - asset_bargain
+            - high_cf
+            - sekisan_over
+            - price_drop
+          description: 該当した4大投資家ペルソナ・ピックアップトラック一覧（複数該当時はマルチバッジ表示）
+        primaryPickupTrack:
+          type: string
+          nullable: true
+          enum:
+          - asset_bargain
+          - high_cf
+          - sekisan_over
+          - price_drop
+          description: 最優先ピックアップトラックID
         isAnomaly:
           type: boolean
           example: false
@@ -1044,6 +1084,26 @@ components:
               type: integer
             quarantinedAnomalyCount:
               type: integer
+            dailyPicksCount:
+              type: integer
+            todayDailyPicksCount:
+              type: integer
+            latestSlackNotifiedAt:
+              type: string
+              format: date-time
+              nullable: true
+            pickupTrackCounts:
+              type: object
+              description: 4大戦略トラック別の日次ピックアップ件数集計
+              properties:
+                asset_bargain:
+                  type: integer
+                high_cf:
+                  type: integer
+                sekisan_over:
+                  type: integer
+                price_drop:
+                  type: integer
         syncedAt:
           type: string
           format: date-time
@@ -1305,7 +1365,7 @@ components:
       properties:
         config:
           type: object
-          description: 更新対象のフィルタ設定（common / categories）。reset=true でない場合は必須。
+          description: 更新対象のフィルタ設定（common / categories / tracks）。reset=true でない場合は必須。
         expected_version:
           type: integer
           nullable: true
@@ -1351,13 +1411,13 @@ components:
           nullable: true
         config:
           type: object
-          description: 現在有効なフィルタ設定（common / categories）
+          description: 現在有効なフィルタ設定（common / categories / tracks）
         defaults:
           type: object
           description: ビルトインデフォルト設定
         schema:
           type: object
-          description: 将来UIフォーム描画用メタデータ・スキーマ
+          description: 将来UIフォーム描画用メタデータ・スキーマ（common / categories / tracks / track_fields）
     RecommendationFilterConfigConflictResponse:
       type: object
       required:

@@ -19,12 +19,39 @@ DEFAULT_CONFIG_KEY = "default"
 _SOURCE_DEFAULT = "default"
 _SECTION_COMMON = "common"
 _SECTION_CATEGORIES = "categories"
+_SECTION_TRACKS = "tracks"
 
 _CAT_INVEST_APARTMENT = "invest_apartment"
 _CAT_INVEST_KODATE = "invest_kodate"
 _CAT_MANSION = "mansion"
 _CAT_KODATE = "kodate"
 _CAT_TOCHI = "tochi"
+
+TRACK_ASSET_BARGAIN = "asset_bargain"
+TRACK_HIGH_CF = "high_cf"
+TRACK_SEKISAN_OVER = "sekisan_over"
+TRACK_PRICE_DROP = "price_drop"
+
+TRACK_ORDER: tuple[str, ...] = (
+    TRACK_ASSET_BARGAIN,
+    TRACK_HIGH_CF,
+    TRACK_SEKISAN_OVER,
+    TRACK_PRICE_DROP,
+)
+
+TRACK_LABELS: dict[str, str] = {
+    TRACK_ASSET_BARGAIN: "資産割安",
+    TRACK_HIGH_CF: "高CF・高利回り",
+    TRACK_SEKISAN_OVER: "積算オーバー",
+    TRACK_PRICE_DROP: "値下げ・指値チャンス",
+}
+
+TRACK_DESCRIPTIONS: dict[str, str] = {
+    TRACK_ASSET_BARGAIN: "市場予測価格・P10下限予測に対して割安なキャピタルゲイン重視物件",
+    TRACK_HIGH_CF: "実質利回り・DSCR・年間CFまたはDCF収益還元が突出するインカム重視物件",
+    TRACK_SEKISAN_OVER: "推定積算比率100%超で担保余力・土地値防衛力が高い融資拡大向け物件",
+    TRACK_PRICE_DROP: "複数回/大幅値下げ済みで仮指値により割安・高CF準合格水準に達する交渉チャンス物件",
+}
 
 CATEGORY_ORDER: tuple[str, ...] = (
     _CAT_INVEST_APARTMENT,
@@ -107,6 +134,29 @@ _CATEGORY_KEYS: frozenset[str] = frozenset(
     }
 )
 
+_TRACK_KEYS: frozenset[str] = frozenset(
+    {
+        "enabled",
+        "stage1_quota",
+        "stage2_quota",
+        "min_net_yield_apartment_pct",
+        "min_net_yield_kodate_pct",
+        "max_realistic_net_yield_pct",
+        "min_dscr",
+        "min_dcf_discount_pct",
+        "min_sekisan_ratio_pct",
+        "exclude_flagpole",
+        "min_price_drop_count",
+        "min_latest_drop_pct",
+        "min_latest_drop_man",
+        "min_days_on_market",
+        "hypothetical_bid_discount_pct",
+        "min_hypothetical_discount_pct",
+        "min_hypothetical_net_yield_pct",
+        "min_hypothetical_dscr",
+    }
+)
+
 
 class ConfigVersionConflictError(RuntimeError):
     """楽観ロックの expected_version 不一致時に送出される例外。"""
@@ -172,14 +222,81 @@ class CategoryFilterSettings:
 
 
 @dataclass(frozen=True)
+class TrackFilterSettings:
+    enabled: bool = True
+    stage1_quota: int = 20
+    stage2_quota: int = 2
+    min_net_yield_apartment_pct: float | None = None
+    min_net_yield_kodate_pct: float | None = None
+    max_realistic_net_yield_pct: float | None = None
+    min_dscr: float | None = None
+    min_dcf_discount_pct: float | None = None
+    min_sekisan_ratio_pct: float | None = None
+    exclude_flagpole: bool = True
+    min_price_drop_count: int | None = None
+    min_latest_drop_pct: float | None = None
+    min_latest_drop_man: int | None = None
+    min_days_on_market: int | None = None
+    hypothetical_bid_discount_pct: float | None = None
+    min_hypothetical_discount_pct: float | None = None
+    min_hypothetical_net_yield_pct: float | None = None
+    min_hypothetical_dscr: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _default_tracks_map() -> dict[str, TrackFilterSettings]:
+    return {
+        TRACK_ASSET_BARGAIN: TrackFilterSettings(
+            enabled=True,
+            stage1_quota=170,
+            stage2_quota=13,
+        ),
+        TRACK_HIGH_CF: TrackFilterSettings(
+            enabled=True,
+            stage1_quota=20,
+            stage2_quota=2,
+            min_net_yield_apartment_pct=7.5,
+            min_net_yield_kodate_pct=9.0,
+            max_realistic_net_yield_pct=35.0,
+            min_dscr=1.30,
+            min_dcf_discount_pct=15.0,
+        ),
+        TRACK_SEKISAN_OVER: TrackFilterSettings(
+            enabled=True,
+            stage1_quota=20,
+            stage2_quota=2,
+            min_sekisan_ratio_pct=100.0,
+            exclude_flagpole=True,
+        ),
+        TRACK_PRICE_DROP: TrackFilterSettings(
+            enabled=True,
+            stage1_quota=20,
+            stage2_quota=2,
+            min_price_drop_count=2,
+            min_latest_drop_pct=5.0,
+            min_latest_drop_man=200,
+            min_days_on_market=0,
+            hypothetical_bid_discount_pct=10.0,
+            min_hypothetical_discount_pct=10.0,
+            min_hypothetical_net_yield_pct=6.5,
+            min_hypothetical_dscr=1.20,
+        ),
+    }
+
+
+@dataclass(frozen=True)
 class RecommendationFilterSettings:
     common: CommonFilterSettings = field(default_factory=CommonFilterSettings)
     categories: dict[str, CategoryFilterSettings] = field(default_factory=dict)
+    tracks: dict[str, TrackFilterSettings] = field(default_factory=_default_tracks_map)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             _SECTION_COMMON: self.common.to_dict(),
             _SECTION_CATEGORIES: {cat: self.categories[cat].to_dict() for cat in CATEGORY_ORDER if cat in self.categories},
+            _SECTION_TRACKS: {tid: self.tracks[tid].to_dict() for tid in TRACK_ORDER if tid in self.tracks},
         }
 
     def stage1_quotas(self) -> dict[str, int]:
@@ -199,9 +316,18 @@ class RecommendationFilterSettings:
     def get_category(self, category_key: str) -> CategoryFilterSettings | None:
         return self.categories.get(category_key)
 
+    def get_track(self, track_key: str) -> TrackFilterSettings | None:
+        return self.tracks.get(track_key)
+
+    def has_non_bargain_tracks_enabled(self) -> bool:
+        return any(
+            bool(self.tracks.get(tid) and self.tracks[tid].enabled)
+            for tid in (TRACK_HIGH_CF, TRACK_SEKISAN_OVER, TRACK_PRICE_DROP)
+        )
+
 
 def get_default_recommendation_filter_config() -> RecommendationFilterSettings:
-    """ビルトインのデフォルト割安物件フィルタ設定を返す（現行全仕様と一致）。"""
+    """ビルトインのデフォルト割安・マルチトラック物件フィルタ設定を返す（現行全仕様と一致）。"""
     return RecommendationFilterSettings(
         common=CommonFilterSettings(),
         categories={
@@ -224,6 +350,7 @@ def get_default_recommendation_filter_config() -> RecommendationFilterSettings:
             _CAT_KODATE: CategoryFilterSettings(enabled=True, stage1_quota=10, stage2_quota=1),
             _CAT_TOCHI: CategoryFilterSettings(enabled=True, stage1_quota=10, stage2_quota=1),
         },
+        tracks=_default_tracks_map(),
     )
 
 
@@ -294,6 +421,30 @@ def get_recommendation_filter_schema() -> dict[str, Any]:
             _field_meta("max_land_area_m2", "土地面積上限", _TYPE_FLOAT, unit="㎡", min_val=1.0, max_val=50000.0, nullable=True),
             _field_meta("max_monthly_fixed_cost_yen", "管理費＋修繕積立金上限", _TYPE_INT, unit="円/月", min_val=1000, max_val=500000, nullable=True),
             _field_meta("min_maguchi_m", "間口下限", _TYPE_FLOAT, unit="m", min_val=0.5, max_val=100.0, nullable=True),
+        ],
+        _SECTION_TRACKS: {
+            tid: {"label": TRACK_LABELS[tid], "description": TRACK_DESCRIPTIONS[tid]}
+            for tid in TRACK_ORDER
+        },
+        "track_fields": [
+            _field_meta("enabled", "トラック有効", _TYPE_BOOL),
+            _field_meta("stage1_quota", "Stage 1 一次選抜上限", _TYPE_INT, unit=_UNIT_KEN, min_val=0, max_val=500),
+            _field_meta("stage2_quota", "Stage 2 日次配信上限", _TYPE_INT, unit=_UNIT_KEN, min_val=0, max_val=100),
+            _field_meta("min_net_yield_apartment_pct", "一棟アパート実質利回り下限", _TYPE_FLOAT, unit="%", min_val=1.0, max_val=40.0, nullable=True),
+            _field_meta("min_net_yield_kodate_pct", "投資戸建実質利回り下限", _TYPE_FLOAT, unit="%", min_val=1.0, max_val=40.0, nullable=True),
+            _field_meta("max_realistic_net_yield_pct", "実質利回り上限（異常値安全弁）", _TYPE_FLOAT, unit="%", min_val=5.0, max_val=100.0, nullable=True),
+            _field_meta("min_dscr", "DSCR下限", _TYPE_FLOAT, unit="倍", min_val=0.5, max_val=10.0, nullable=True),
+            _field_meta("min_dcf_discount_pct", "DCF理論価格比割安率下限", _TYPE_FLOAT, unit="%", min_val=1.0, max_val=80.0, nullable=True),
+            _field_meta("min_sekisan_ratio_pct", "推定積算比率下限", _TYPE_FLOAT, unit="%", min_val=50.0, max_val=300.0, nullable=True),
+            _field_meta("exclude_flagpole", "旗竿地を除外", _TYPE_BOOL),
+            _field_meta("min_price_drop_count", "最小値下げ回数", _TYPE_INT, unit="回", min_val=1, max_val=20, nullable=True),
+            _field_meta("min_latest_drop_pct", "直近値下げ率下限", _TYPE_FLOAT, unit="%", min_val=0.5, max_val=50.0, nullable=True),
+            _field_meta("min_latest_drop_man", "直近値下げ額下限", _TYPE_INT, unit=_UNIT_MAN, min_val=10, max_val=50000, nullable=True),
+            _field_meta("min_days_on_market", "最小掲載日数", _TYPE_INT, unit="日", min_val=0, max_val=1095, nullable=True),
+            _field_meta("hypothetical_bid_discount_pct", "仮指値ディスカウント率", _TYPE_FLOAT, unit="%", min_val=1.0, max_val=40.0, nullable=True),
+            _field_meta("min_hypothetical_discount_pct", "仮指値後の相場割安率下限", _TYPE_FLOAT, unit="%", min_val=1.0, max_val=80.0, nullable=True),
+            _field_meta("min_hypothetical_net_yield_pct", "仮指値後の実質利回り下限", _TYPE_FLOAT, unit="%", min_val=1.0, max_val=40.0, nullable=True),
+            _field_meta("min_hypothetical_dscr", "仮指値後のDSCR下限", _TYPE_FLOAT, unit="倍", min_val=0.5, max_val=10.0, nullable=True),
         ],
     }
 
@@ -457,6 +608,45 @@ def _validate_single_category(cat_key: str, raw_cat: Any, base: CategoryFilterSe
     )
 
 
+def _validate_single_track(track_key: str, raw_track: Any, base: TrackFilterSettings) -> TrackFilterSettings:
+    if not isinstance(raw_track, dict):
+        raise FilterConfigValidationError(f"tracks.{track_key} must be an object")
+    unknown = set(raw_track.keys()) - _TRACK_KEYS
+    if unknown:
+        raise FilterConfigValidationError(f"Unknown keys in tracks.{track_key}: {sorted(unknown)}")
+
+    merged = base.to_dict()
+    merged.update(raw_track)
+
+    prefix = f"tracks.{track_key}"
+    min_apt = _check_float(merged["min_net_yield_apartment_pct"], f"{prefix}.min_net_yield_apartment_pct", min_val=1.0, max_val=40.0, nullable=True)
+    min_kod = _check_float(merged["min_net_yield_kodate_pct"], f"{prefix}.min_net_yield_kodate_pct", min_val=1.0, max_val=40.0, nullable=True)
+    max_ny = _check_float(merged["max_realistic_net_yield_pct"], f"{prefix}.max_realistic_net_yield_pct", min_val=5.0, max_val=100.0, nullable=True)
+    _check_range_order(min_apt, max_ny, f"{prefix}.min_net_yield_apartment_pct", f"{prefix}.max_realistic_net_yield_pct", strict=True)
+    _check_range_order(min_kod, max_ny, f"{prefix}.min_net_yield_kodate_pct", f"{prefix}.max_realistic_net_yield_pct", strict=True)
+
+    return TrackFilterSettings(
+        enabled=_check_bool(merged["enabled"], f"{prefix}.enabled"),
+        stage1_quota=int(_check_int(merged["stage1_quota"], f"{prefix}.stage1_quota", min_val=0, max_val=500)),
+        stage2_quota=int(_check_int(merged["stage2_quota"], f"{prefix}.stage2_quota", min_val=0, max_val=100)),
+        min_net_yield_apartment_pct=min_apt,
+        min_net_yield_kodate_pct=min_kod,
+        max_realistic_net_yield_pct=max_ny,
+        min_dscr=_check_float(merged["min_dscr"], f"{prefix}.min_dscr", min_val=0.5, max_val=10.0, nullable=True),
+        min_dcf_discount_pct=_check_float(merged["min_dcf_discount_pct"], f"{prefix}.min_dcf_discount_pct", min_val=1.0, max_val=80.0, nullable=True),
+        min_sekisan_ratio_pct=_check_float(merged["min_sekisan_ratio_pct"], f"{prefix}.min_sekisan_ratio_pct", min_val=50.0, max_val=300.0, nullable=True),
+        exclude_flagpole=_check_bool(merged["exclude_flagpole"], f"{prefix}.exclude_flagpole"),
+        min_price_drop_count=_check_int(merged["min_price_drop_count"], f"{prefix}.min_price_drop_count", min_val=1, max_val=20, nullable=True),
+        min_latest_drop_pct=_check_float(merged["min_latest_drop_pct"], f"{prefix}.min_latest_drop_pct", min_val=0.5, max_val=50.0, nullable=True),
+        min_latest_drop_man=_check_int(merged["min_latest_drop_man"], f"{prefix}.min_latest_drop_man", min_val=10, max_val=50000, nullable=True),
+        min_days_on_market=_check_int(merged["min_days_on_market"], f"{prefix}.min_days_on_market", min_val=0, max_val=1095, nullable=True),
+        hypothetical_bid_discount_pct=_check_float(merged["hypothetical_bid_discount_pct"], f"{prefix}.hypothetical_bid_discount_pct", min_val=1.0, max_val=40.0, nullable=True),
+        min_hypothetical_discount_pct=_check_float(merged["min_hypothetical_discount_pct"], f"{prefix}.min_hypothetical_discount_pct", min_val=1.0, max_val=80.0, nullable=True),
+        min_hypothetical_net_yield_pct=_check_float(merged["min_hypothetical_net_yield_pct"], f"{prefix}.min_hypothetical_net_yield_pct", min_val=1.0, max_val=40.0, nullable=True),
+        min_hypothetical_dscr=_check_float(merged["min_hypothetical_dscr"], f"{prefix}.min_hypothetical_dscr", min_val=0.5, max_val=10.0, nullable=True),
+    )
+
+
 def validate_and_build_filter_config(
     payload: dict[str, Any] | None,
     *,
@@ -469,7 +659,7 @@ def validate_and_build_filter_config(
     if not isinstance(payload, dict):
         raise FilterConfigValidationError("config payload must be an object")
 
-    unknown_top = set(payload.keys()) - {_SECTION_COMMON, _SECTION_CATEGORIES}
+    unknown_top = set(payload.keys()) - {_SECTION_COMMON, _SECTION_CATEGORIES, _SECTION_TRACKS}
     if unknown_top:
         raise FilterConfigValidationError(f"Unknown top-level config sections: {sorted(unknown_top)}")
 
@@ -487,7 +677,22 @@ def validate_and_build_filter_config(
         for cat_key, raw_cat in raw_categories.items():
             categories[cat_key] = _validate_single_category(cat_key, raw_cat, base.categories[cat_key])
 
-    return RecommendationFilterSettings(common=common, categories=categories)
+    raw_tracks = payload.get(_SECTION_TRACKS)
+    if raw_tracks is not None and not isinstance(raw_tracks, dict):
+        raise FilterConfigValidationError("tracks must be an object")
+
+    default_tracks = _default_tracks_map()
+    tracks: dict[str, TrackFilterSettings] = {
+        tid: copy.deepcopy(base.tracks.get(tid, default_tracks[tid])) for tid in TRACK_ORDER
+    }
+    if raw_tracks:
+        unknown_tracks = set(raw_tracks.keys()) - set(TRACK_ORDER)
+        if unknown_tracks:
+            raise FilterConfigValidationError(f"Unknown track keys: {sorted(unknown_tracks)}")
+        for track_key, raw_track in raw_tracks.items():
+            tracks[track_key] = _validate_single_track(track_key, raw_track, tracks[track_key])
+
+    return RecommendationFilterSettings(common=common, categories=categories, tracks=tracks)
 
 
 def _format_meta(

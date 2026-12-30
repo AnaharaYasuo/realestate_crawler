@@ -236,6 +236,22 @@ def _build_index_defaults(
         64,
     )
 
+    is_notified = bool(getattr(eval_rec, "is_slack_notified", False))
+    raw_tracks = getattr(eval_rec, "pickup_tracks", None)
+    normalized_tracks: list[str] = []
+    if isinstance(raw_tracks, (list, tuple)):
+        for t in raw_tracks:
+            ts = str(t or "").strip()
+            if ts and ts not in normalized_tracks:
+                normalized_tracks.append(ts)
+    primary_track = _to_str(getattr(eval_rec, "primary_pickup_track", ""), 32)
+    if primary_track and primary_track not in normalized_tracks:
+        normalized_tracks.insert(0, primary_track)
+    if not normalized_tracks and is_notified:
+        normalized_tracks = ["asset_bargain"]
+    if not primary_track and normalized_tracks:
+        primary_track = normalized_tracks[0]
+
     return {
         "company": _to_str(eval_rec.company, 50).lower(),
         "property_type": normalize_viewer_property_type(eval_rec.property_type, prop),
@@ -276,16 +292,18 @@ def _build_index_defaults(
         "latest_price_drop_man": latest_price_drop_man,
         "is_published": bool(eval_rec.is_published) and eval_rec.duplicate_of_id is None,
         "delisted_at": None if eval_rec.is_published else datetime.datetime.now(datetime.UTC),
-        "is_slack_notified": bool(getattr(eval_rec, "is_slack_notified", False)),
+        "is_slack_notified": is_notified,
         "slack_notified_at": (
             getattr(eval_rec, "slack_notified_at", None)
             or (
                 getattr(eval_rec, "analyzed_at", None)
-                if getattr(eval_rec, "is_slack_notified", False)
+                if is_notified
                 else None
             )
         ),
         "recommendation_reason": _to_str(getattr(eval_rec, "recommendation_reason", ""), 255),
+        "pickup_tracks": normalized_tracks,
+        "primary_pickup_track": primary_track,
         "is_anomaly": is_anomaly,
         "anomaly_reason": anomaly_reason or "",
         "has_major_risk": has_major_risk,

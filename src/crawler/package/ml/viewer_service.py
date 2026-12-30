@@ -420,6 +420,8 @@ def _serialize_indexed_item(
         "isDailyPick": bool(idx.is_slack_notified),
         "slackNotifiedAt": idx.slack_notified_at.isoformat() if idx.slack_notified_at else None,
         "recommendationReason": idx.recommendation_reason or "",
+        "pickupTracks": _resolve_pickup_tracks(idx.pickup_tracks, idx.primary_pickup_track, bool(idx.is_slack_notified)),
+        "primaryPickupTrack": _resolve_primary_pickup_track(idx.pickup_tracks, idx.primary_pickup_track, bool(idx.is_slack_notified)),
         "aiReport": ai_report,
         "isAnomaly": idx.is_anomaly,
         "anomalyReason": idx.anomaly_reason or None,
@@ -455,6 +457,33 @@ def _serialize_indexed_item(
         "triage": triage_payload,
         "briefStatus": triage_payload["briefStatus"],
     }
+
+
+_PICKUP_TRACK_ORDER: tuple[str, ...] = ("asset_bargain", "high_cf", "sekisan_over", "price_drop")
+_VALID_PICKUP_TRACKS: frozenset[str] = frozenset(_PICKUP_TRACK_ORDER)
+
+
+def _resolve_pickup_tracks(raw_tracks: Any, primary_track: str | None, is_notified: bool) -> list[str]:
+    tracks: list[str] = []
+    if isinstance(raw_tracks, (list, tuple)):
+        for t in raw_tracks:
+            ts = str(t or "").strip()
+            if ts in _VALID_PICKUP_TRACKS and ts not in tracks:
+                tracks.append(ts)
+    pt = str(primary_track or "").strip()
+    if pt in _VALID_PICKUP_TRACKS and pt not in tracks:
+        tracks.insert(0, pt)
+    if not tracks and is_notified:
+        tracks = ["asset_bargain"]
+    return tracks
+
+
+def _resolve_primary_pickup_track(raw_tracks: Any, primary_track: str | None, is_notified: bool) -> str | None:
+    tracks = _resolve_pickup_tracks(raw_tracks, primary_track, is_notified)
+    pt = str(primary_track or "").strip()
+    if pt in tracks:
+        return pt
+    return tracks[0] if tracks else None
 
 
 def _matches_tab(
@@ -550,6 +579,17 @@ def _compute_daily_picks_summary(
     return daily_count, today_count, latest_iso
 
 
+def _compute_pickup_track_counts(
+    base_published: QuerySet[ViewerPropertyIndex],
+) -> dict[str, int]:
+    track_counts: dict[str, int] = {tid: 0 for tid in _PICKUP_TRACK_ORDER}
+    daily_qs = base_published.filter(is_anomaly=False, is_slack_notified=True)
+    for raw_tracks, primary_track in daily_qs.values_list("pickup_tracks", "primary_pickup_track"):
+        for tid in _resolve_pickup_tracks(raw_tracks, primary_track, True):
+            track_counts[tid] = track_counts.get(tid, 0) + 1
+    return track_counts
+
+
 def _get_global_viewer_summary(
     base_published: QuerySet[ViewerPropertyIndex],
 ) -> dict[str, Any]:
@@ -571,12 +611,18 @@ def _get_global_viewer_summary(
     daily_picks_count, today_daily_picks_count, latest_notified_at = _compute_daily_picks_summary(
         base_published
     )
+    pickup_track_counts = (
+        _compute_pickup_track_counts(base_published)
+        if daily_picks_count > 0
+        else {tid: 0 for tid in _PICKUP_TRACK_ORDER}
+    )
 
     computed = {
         "quarantined_count": quarantined_count,
         "daily_picks_count": daily_picks_count,
         "today_daily_picks_count": today_daily_picks_count,
         "latest_notified_at": latest_notified_at,
+        "pickup_track_counts": pickup_track_counts,
     }
     if ttl > 0.0:
         with _SUMMARY_CACHE_LOCK:
@@ -594,6 +640,7 @@ def _collect_indexed_page(
     profile_dict: dict[str, Any] | None,
     tab: str,
     is_daily_picks_mode: bool,
+    pickup_track: str = "",
 ) -> tuple[list[dict[str, Any]], bool, ViewerPropertyIndex | None, int, int, int]:
     """ソート済み ViewerPropertyIndex から1ページ分を抽出し、ページ内カウントを返す。"""
     matched: list[dict[str, Any]] = []
@@ -602,6 +649,7 @@ def _collect_indexed_page(
     near_pass_count = 0
     unreviewed_count = 0
     price_dropped_count = 0
+    normalized_track = pickup_track.strip().lower() if pickup_track else ""
 
     for idx in ordered[:fetch_window]:
         triage = user_triages.get(idx.evaluation_id)
@@ -614,6 +662,8 @@ def _collect_indexed_page(
         if item["qualificationTier"] == TIER_NEAR_PASS:
             near_pass_count += 1
         if not _matches_tab(idx, triage, tab, item["qualificationTier"]):
+            continue
+        if normalized_track in _VALID_PICKUP_TRACKS and normalized_track not in item["pickupTracks"]:
             continue
         if len(matched) >= clamped_limit:
             has_more = True
@@ -640,6 +690,7 @@ def query_viewer_properties_indexed(
     tab: str = "all",
     profile_id: int | None = None,
     recommended_only: bool = False,
+    pickup_track: str = "",
 ) -> dict[str, Any]:
     """ViewerPropertyIndex を使った高速検索・異常値隔離・カーソルページネーション・仕分け統合取得。"""
     base_published = ViewerPropertyIndex.objects.filter(is_published=True)
@@ -649,7 +700,9 @@ def query_viewer_properties_indexed(
         for row in ViewerPropertyTriage.objects.filter(user_email=user_email)
     }
 
-    is_daily_picks_mode = recommended_only or tab == "daily_picks"
+    normalized_track = (pickup_track or "").strip().lower()
+    has_track_filter = normalized_track in _VALID_PICKUP_TRACKS
+    is_daily_picks_mode = recommended_only or tab == "daily_picks" or has_track_filter
     qs = _apply_basic_filters(
         base_published,
         company=company,
@@ -672,8 +725,12 @@ def query_viewer_properties_indexed(
 
     profile_dict = _load_profile_dict(user_email, profile_id)
     clamped_limit = max(MIN_VIEWER_LIMIT, min(MAX_VIEWER_LIMIT, limit))
-    needs_wide_window = tab not in ("", "all", "daily_picks") or profile_dict is not None
-    fetch_window = clamped_limit * 3 + 1 if needs_wide_window else clamped_limit + 1
+    needs_wide_window = (
+        tab not in ("", "all", "daily_picks") or profile_dict is not None or has_track_filter
+    )
+    fetch_window = clamped_limit * 4 + 1 if has_track_filter else (
+        clamped_limit * 3 + 1 if needs_wide_window else clamped_limit + 1
+    )
 
     (
         matched,
@@ -690,6 +747,7 @@ def query_viewer_properties_indexed(
         profile_dict=profile_dict,
         tab=tab,
         is_daily_picks_mode=is_daily_picks_mode,
+        pickup_track=normalized_track if has_track_filter else "",
     )
 
     next_cursor = (
@@ -709,6 +767,7 @@ def query_viewer_properties_indexed(
             "dailyPicksCount": global_summary["daily_picks_count"],
             "todayDailyPicksCount": global_summary["today_daily_picks_count"],
             "latestSlackNotifiedAt": global_summary["latest_notified_at"],
+            "pickupTrackCounts": dict(global_summary.get("pickup_track_counts") or {}),
         },
         "syncedAt": datetime.datetime.now(datetime.UTC).isoformat(),
     }
