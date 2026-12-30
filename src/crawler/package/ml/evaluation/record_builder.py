@@ -222,6 +222,10 @@ def build_or_update_eval_record(
     rec.estimated_annual_rent = dcf_res.estimated_annual_rent
     rec.dcf_theoretical_price = dcf_res.dcf_theoretical_price
 
+    from package.ml.evaluation_ssot import populate_evaluation_ssot_fields
+
+    populate_evaluation_ssot_fields(rec, item)
+
     if not is_new:
         rec._duplicate_of_changed = bool(_extract_current_dup_id(rec) != prev_dup_id)
         rec._identity_changed = bool(
