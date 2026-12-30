@@ -71,14 +71,17 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
 
 従来の「市場予測価格比の資産割安（`asset_bargain`）」単一軸を、日本の不動産投資家のボリュームゾーン 4 戦略に対応する **マルチトラック日次ピックアップ** へ拡張する。
 
-### 8.1 データモデル変更（Migration `0080_add_multi_track_pickup_fields`）
+### 8.1 データモデル変更（Migration `0080_add_multi_track_pickup_fields`, Issue #2653 / #2656）
 - `PropertyEvaluation`:
-  - `pickup_tracks`: `JSONField(default=list, blank=True)` — 該当ピックアップトラックID一覧（例: `["asset_bargain", "high_cf"]`）
+  - `pickup_tracks`: `JSONField(default=list, blank=True, null=True)` — 該当ピックアップトラックID一覧（例: `["asset_bargain", "high_cf"]`）。MySQL 8.0 の大規模テーブル（約 30 万行）で `ALGORITHM=INSTANT` を有効化するため `JSON NULL` とし、読み出し側で `None` を空配列へ正規化する。
   - `primary_pickup_track`: `CharField(max_length=32, blank=True, default="", db_index=True)` — 最優先トラックID
 - `ViewerPropertyIndex`:
-  - `pickup_tracks`: `JSONField(default=list, blank=True)`
+  - `pickup_tracks`: `JSONField(default=list, blank=True, null=True)`
   - `primary_pickup_track`: `CharField(max_length=32, blank=True, default="", db_index=True)`
   - 複合インデックス `vpi_daily_track_idx (is_published, is_anomaly, is_slack_notified, primary_pickup_track, slack_notified_at)`
+- マイグレーション冪等性・タイムアウト保護（Issue #2656）:
+  - `0080_add_multi_track_pickup_fields` は `SeparateDatabaseAndState` による既存カラム／インデックス存在確認付きの完全冪等 DDL として実装し、途中切断後の再実行でも安全に完走する。
+  - `manage.py migrate` 実行時は `realestateSettings.py` で MySQL `read_timeout` / `write_timeout` を `600` 秒（`DB_MIGRATE_QUERY_TIMEOUT_SEC`）へ引き上げ、通常ランタイムクエリは引き続き `120` 秒を維持する。
 
 ### 8.2 動的フィルタ設定 (`recommendation_filter_config.py` `tracks` セクション)
 - 既存 `common` / `categories` に並列で `tracks` セクションを追加（DB 既存レコードに `tracks` が未保存でもビルトインデフォルトへ安全マージする後方互換設計）。
