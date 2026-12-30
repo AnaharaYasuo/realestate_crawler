@@ -42,6 +42,34 @@ _INVESTMENT_PROPERTY_TYPES: frozenset[str] = frozenset(
 )
 _INVEST_KODATE_TYPES: frozenset[str] = frozenset({"invest_kodate", "investmentkodate"})
 _MAJOR_RETAINING_WALL_RISKS: frozenset[str] = frozenset({"rc_legal", "stone_masonry", "two_tier_illegal"})
+_SITE_PICKUP_ONLY_FIELDS: tuple[str, ...] = (
+    "evaluation_id",
+    "property_type",
+    "prefecture",
+    "price_man",
+    "predicted_price_man",
+    "p10_discount_pct",
+    "dcf_price_man",
+    "expected_net_yield_pct",
+    "sekisan_price_man",
+    "sekisan_ratio_pct",
+    "annual_cf_man",
+    "dscr",
+    "days_on_market",
+    "price_drop_count",
+    "latest_price_drop_man",
+    "is_anomaly",
+    "is_unbuildable",
+    "is_urbanization_control_area",
+    "is_leasehold",
+    "retaining_wall_risk",
+    "road_width_est_m",
+    "is_psychological_defect",
+    "is_sublease",
+    "is_slack_notified",
+    "pickup_tracks",
+    "primary_pickup_track",
+)
 
 
 def _to_float(val: Any) -> float | None:
@@ -54,6 +82,38 @@ def _to_float(val: Any) -> float | None:
         return None
 
 
+def _opt_float(val: float | None, default: float) -> float:
+    return default if val is None else float(val)
+
+
+def _opt_int(val: int | None, default: int) -> int:
+    return default if val is None else int(val)
+
+
+def _has_legal_or_wall_risk(row: Any, common: Any) -> bool:
+    if common.exclude_non_rebuildable and getattr(row, "is_unbuildable", False):
+        return True
+    if common.exclude_urbanization_control_area and getattr(row, "is_urbanization_control_area", False):
+        return True
+    if common.exclude_leasehold and getattr(row, "is_leasehold", False):
+        return True
+    if common.exclude_retaining_wall:
+        rw = str(getattr(row, "retaining_wall_risk", "") or "").lower()
+        if rw in _MAJOR_RETAINING_WALL_RISKS:
+            return True
+    return False
+
+
+def _has_narrow_road_risk(row: Any, common: Any) -> bool:
+    if not (common.exclude_narrow_road and common.min_road_width_m > 0):
+        return False
+    ptype = str(getattr(row, "property_type", "") or "").lower()
+    if ptype == "mansion":
+        return False
+    road_w = _to_float(getattr(row, "road_width_est_m", None))
+    return road_w is not None and 0 < road_w < common.min_road_width_m
+
+
 def _passes_common_site_guard(row: Any, cfg: RecommendationFilterSettings) -> bool:
     """全トラック共通の絶対品質ガード（異常値・重大リスク・除外都道府県・価格<=0 を除外）。"""
     if getattr(row, "is_anomaly", False):
@@ -61,27 +121,12 @@ def _passes_common_site_guard(row: Any, cfg: RecommendationFilterSettings) -> bo
     price_man = _to_float(getattr(row, "price_man", None))
     if price_man is None or price_man <= 0:
         return False
-
-    common = cfg.common
     pref = str(getattr(row, "prefecture", "") or "").strip()
-    if pref and pref in common.excluded_prefectures:
+    if pref and pref in cfg.common.excluded_prefectures:
         return False
-    if common.exclude_non_rebuildable and getattr(row, "is_unbuildable", False):
+    if _has_legal_or_wall_risk(row, cfg.common):
         return False
-    if common.exclude_urbanization_control_area and getattr(row, "is_urbanization_control_area", False):
-        return False
-    if common.exclude_leasehold and getattr(row, "is_leasehold", False):
-        return False
-    if common.exclude_retaining_wall:
-        rw = str(getattr(row, "retaining_wall_risk", "") or "").lower()
-        if rw in _MAJOR_RETAINING_WALL_RISKS:
-            return False
-    if common.exclude_narrow_road and common.min_road_width_m > 0:
-        ptype = str(getattr(row, "property_type", "") or "").lower()
-        road_w = _to_float(getattr(row, "road_width_est_m", None))
-        if ptype != "mansion" and road_w is not None and 0 < road_w < common.min_road_width_m:
-            return False
-    return True
+    return not _has_narrow_road_risk(row, cfg.common)
 
 
 def _score_asset_bargain(
@@ -100,6 +145,18 @@ def _score_asset_bargain(
     if disc < cfg.common.min_discount_pct or disc >= cfg.common.max_realistic_discount_pct:
         return None
     return disc
+
+
+def _resolve_min_net_yield(ptype: str, track_cfg: TrackFilterSettings) -> float:
+    if ptype in _INVEST_KODATE_TYPES:
+        return _opt_float(track_cfg.min_net_yield_kodate_pct, 9.0)
+    return _opt_float(track_cfg.min_net_yield_apartment_pct, 7.5)
+
+
+def _compute_dcf_discount_pct(dcf_man: float | None, price_man: float) -> float:
+    if dcf_man is None or price_man <= 0 or dcf_man <= price_man:
+        return 0.0
+    return (dcf_man - price_man) / dcf_man * 100.0
 
 
 def _score_high_cf(
@@ -122,20 +179,15 @@ def _score_high_cf(
     annual_cf = _to_float(getattr(row, "annual_cf_man", None))
     dcf_man = _to_float(getattr(row, "dcf_price_man", None))
 
-    max_ny = track_cfg.max_realistic_net_yield_pct if track_cfg.max_realistic_net_yield_pct is not None else 35.0
+    max_ny = _opt_float(track_cfg.max_realistic_net_yield_pct, 35.0)
     if net_yield is not None and net_yield > max_ny:
         return None
     if dcf_man is not None and price_man > 0 and dcf_man > price_man * cfg.common.max_realistic_valuation_ratio:
         return None
 
-    is_kodate = ptype in _INVEST_KODATE_TYPES
-    min_ny = (
-        (track_cfg.min_net_yield_kodate_pct if track_cfg.min_net_yield_kodate_pct is not None else 9.0)
-        if is_kodate
-        else (track_cfg.min_net_yield_apartment_pct if track_cfg.min_net_yield_apartment_pct is not None else 7.5)
-    )
-    min_dscr = track_cfg.min_dscr if track_cfg.min_dscr is not None else 1.30
-    min_dcf_disc = track_cfg.min_dcf_discount_pct if track_cfg.min_dcf_discount_pct is not None else 15.0
+    min_ny = _resolve_min_net_yield(ptype, track_cfg)
+    min_dscr = _opt_float(track_cfg.min_dscr, 1.30)
+    min_dcf_disc = _opt_float(track_cfg.min_dcf_discount_pct, 15.0)
 
     cf_pass = (
         net_yield is not None
@@ -144,7 +196,7 @@ def _score_high_cf(
         and dscr >= min_dscr
         and (annual_cf is None or annual_cf > 0.0)
     )
-    dcf_disc = ((dcf_man - price_man) / dcf_man * 100.0) if (dcf_man and dcf_man > price_man > 0) else 0.0
+    dcf_disc = _compute_dcf_discount_pct(dcf_man, price_man)
     dcf_pass = dcf_disc >= min_dcf_disc and (annual_cf is None or annual_cf >= 0.0)
     if not (cf_pass or dcf_pass):
         return None
@@ -172,13 +224,64 @@ def _score_sekisan_over(
     if sekisan_ratio is None:
         return None
 
-    max_ratio = cfg.common.max_realistic_valuation_ratio
-    if sekisan_ratio > max_ratio * 100.0:
+    if sekisan_ratio > cfg.common.max_realistic_valuation_ratio * 100.0:
         return None
-    min_ratio = track_cfg.min_sekisan_ratio_pct if track_cfg.min_sekisan_ratio_pct is not None else 100.0
-    if sekisan_ratio < min_ratio:
+    if sekisan_ratio < _opt_float(track_cfg.min_sekisan_ratio_pct, 100.0):
         return None
     return sekisan_ratio
+
+
+def _compute_latest_drop_pct(price_man: float, latest_drop_man: float) -> float:
+    prev_price = price_man + latest_drop_man
+    if prev_price <= 0 or latest_drop_man <= 0:
+        return 0.0
+    return latest_drop_man / prev_price * 100.0
+
+
+def _passes_price_drop_magnitude(
+    row: Any,
+    drop_count: int,
+    latest_drop_man: float,
+    latest_drop_pct: float,
+    track_cfg: TrackFilterSettings,
+) -> bool:
+    min_count = _opt_int(track_cfg.min_price_drop_count, 2)
+    min_drop_pct = _opt_float(track_cfg.min_latest_drop_pct, 5.0)
+    min_drop_man = _opt_int(track_cfg.min_latest_drop_man, 200)
+    if not (drop_count >= min_count or latest_drop_pct >= min_drop_pct or latest_drop_man >= min_drop_man):
+        return False
+    min_dom = _opt_int(track_cfg.min_days_on_market, 0)
+    if min_dom <= 0:
+        return True
+    dom = getattr(row, "days_on_market", None)
+    return dom is not None and int(dom) >= min_dom
+
+
+def _passes_hypothetical_bid(
+    row: Any,
+    price_man: float,
+    cfg: RecommendationFilterSettings,
+    track_cfg: TrackFilterSettings,
+) -> tuple[bool, float]:
+    hyp_bid_pct = _opt_float(track_cfg.hypothetical_bid_discount_pct, 10.0)
+    min_hyp_disc = _opt_float(track_cfg.min_hypothetical_discount_pct, 10.0)
+    min_hyp_ny = _opt_float(track_cfg.min_hypothetical_net_yield_pct, 6.5)
+    min_hyp_dscr = _opt_float(track_cfg.min_hypothetical_dscr, 1.20)
+
+    pred_man = _to_float(getattr(row, "predicted_price_man", None)) or 0.0
+    hyp_price = price_man * (1.0 - hyp_bid_pct / 100.0)
+    hyp_disc = ((pred_man - hyp_price) / pred_man * 100.0) if (pred_man > hyp_price > 0) else 0.0
+    asset_near_pass = min_hyp_disc <= hyp_disc < cfg.common.max_realistic_discount_pct
+
+    net_yield = _to_float(getattr(row, "expected_net_yield_pct", None))
+    dscr = _to_float(getattr(row, "dscr", None))
+    cf_near_pass = (
+        net_yield is not None
+        and min_hyp_ny <= net_yield <= 35.0
+        and dscr is not None
+        and dscr >= min_hyp_dscr
+    )
+    return (asset_near_pass or cf_near_pass), hyp_disc
 
 
 def _score_price_drop(
@@ -198,41 +301,13 @@ def _score_price_drop(
 
     price_man = _to_float(getattr(row, "price_man", None)) or 0.0
     latest_drop_man = abs(_to_float(getattr(row, "latest_price_drop_man", None)) or 0.0)
-    prev_price = price_man + latest_drop_man
-    latest_drop_pct = (latest_drop_man / prev_price * 100.0) if (prev_price > 0 and latest_drop_man > 0) else 0.0
-
-    min_count = track_cfg.min_price_drop_count if track_cfg.min_price_drop_count is not None else 2
-    min_drop_pct = track_cfg.min_latest_drop_pct if track_cfg.min_latest_drop_pct is not None else 5.0
-    min_drop_man = track_cfg.min_latest_drop_man if track_cfg.min_latest_drop_man is not None else 200
-    if not (drop_count >= min_count or latest_drop_pct >= min_drop_pct or latest_drop_man >= min_drop_man):
+    latest_drop_pct = _compute_latest_drop_pct(price_man, latest_drop_man)
+    if not _passes_price_drop_magnitude(row, drop_count, latest_drop_man, latest_drop_pct, track_cfg):
         return None
 
-    min_dom = track_cfg.min_days_on_market if track_cfg.min_days_on_market is not None else 0
-    dom = getattr(row, "days_on_market", None)
-    if min_dom > 0 and (dom is None or int(dom) < min_dom):
+    passed, hyp_disc = _passes_hypothetical_bid(row, price_man, cfg, track_cfg)
+    if not passed:
         return None
-
-    hyp_bid_pct = track_cfg.hypothetical_bid_discount_pct if track_cfg.hypothetical_bid_discount_pct is not None else 10.0
-    min_hyp_disc = track_cfg.min_hypothetical_discount_pct if track_cfg.min_hypothetical_discount_pct is not None else 10.0
-    min_hyp_ny = track_cfg.min_hypothetical_net_yield_pct if track_cfg.min_hypothetical_net_yield_pct is not None else 6.5
-    min_hyp_dscr = track_cfg.min_hypothetical_dscr if track_cfg.min_hypothetical_dscr is not None else 1.20
-
-    pred_man = _to_float(getattr(row, "predicted_price_man", None)) or 0.0
-    hyp_price = price_man * (1.0 - hyp_bid_pct / 100.0)
-    hyp_disc = ((pred_man - hyp_price) / pred_man * 100.0) if (pred_man > hyp_price > 0) else 0.0
-    asset_near_pass = min_hyp_disc <= hyp_disc < cfg.common.max_realistic_discount_pct
-
-    net_yield = _to_float(getattr(row, "expected_net_yield_pct", None))
-    dscr = _to_float(getattr(row, "dscr", None))
-    cf_near_pass = (
-        net_yield is not None
-        and min_hyp_ny <= net_yield <= 35.0
-        and dscr is not None
-        and dscr >= min_hyp_dscr
-    )
-    if not (asset_near_pass or cf_near_pass):
-        return None
-
     return drop_count * 6.0 + latest_drop_pct * 2.0 + hyp_disc * 0.8
 
 
@@ -295,6 +370,68 @@ def _merge_row_tracks(
     return final_tracks, primary
 
 
+_TRACK_SCORERS = {
+    TRACK_ASSET_BARGAIN: _score_asset_bargain,
+    TRACK_HIGH_CF: _score_high_cf,
+    TRACK_SEKISAN_OVER: _score_sekisan_over,
+    TRACK_PRICE_DROP: _score_price_drop,
+}
+
+
+def _collect_track_scores(
+    rows: list[Any],
+    cfg: RecommendationFilterSettings,
+) -> tuple[dict[str, list[tuple[int, float]]], dict[str, dict[int, float]]]:
+    scored_by_track: dict[str, list[tuple[int, float]]] = {tid: [] for tid in TRACK_ORDER}
+    scores_map: dict[str, dict[int, float]] = {tid: {} for tid in TRACK_ORDER}
+    for row in rows:
+        if not _passes_common_site_guard(row, cfg):
+            continue
+        for tid in TRACK_ORDER:
+            score = _TRACK_SCORERS[tid](row, cfg, cfg.get_track(tid))
+            if score is not None:
+                scored_by_track[tid].append((row.evaluation_id, score))
+                scores_map[tid][row.evaluation_id] = score
+    return scored_by_track, scores_map
+
+
+def _select_all_track_percentiles(
+    scored_by_track: dict[str, list[tuple[int, float]]],
+    cfg: RecommendationFilterSettings,
+) -> tuple[dict[str, set[int]], dict[str, dict[str, Any]]]:
+    selected_by_track: dict[str, set[int]] = {}
+    track_stats: dict[str, dict[str, Any]] = {}
+    for tid in TRACK_ORDER:
+        tcfg = cfg.get_track(tid)
+        pct = tcfg.site_top_percentile if tcfg is not None else 5.0
+        sel_ids, cutoff = select_top_percentile_ids(scored_by_track[tid], pct)
+        selected_by_track[tid] = sel_ids
+        track_stats[tid] = {
+            "qualified_count": len(scored_by_track[tid]),
+            "selected_count": len(sel_ids),
+            "site_top_percentile": pct,
+            "cutoff_score": cutoff,
+        }
+    return selected_by_track, track_stats
+
+
+def _build_rows_to_update(
+    rows: list[Any],
+    selected_by_track: dict[str, set[int]],
+    scores_map: dict[str, dict[int, float]],
+) -> list[Any]:
+    to_update: list[Any] = []
+    for row in rows:
+        new_tracks, new_primary = _merge_row_tracks(row, selected_by_track, scores_map)
+        cur_tracks = row.pickup_tracks if isinstance(row.pickup_tracks, list) else []
+        cur_primary = str(row.primary_pickup_track or "")
+        if cur_tracks != new_tracks or cur_primary != new_primary:
+            row.pickup_tracks = new_tracks
+            row.primary_pickup_track = new_primary
+            to_update.append(row)
+    return to_update
+
+
 def refresh_site_pickup_tracks(
     *,
     model_cls: type[ViewerActiveProperty] | type[ViewerPropertyIndex] = ViewerActiveProperty,
@@ -314,78 +451,10 @@ def refresh_site_pickup_tracks(
     if model_cls is ViewerPropertyIndex:
         qs = qs.filter(is_published=True)
 
-    rows = list(
-        qs.only(
-            "evaluation_id",
-            "property_type",
-            "prefecture",
-            "price_man",
-            "predicted_price_man",
-            "p10_discount_pct",
-            "dcf_price_man",
-            "expected_net_yield_pct",
-            "sekisan_price_man",
-            "sekisan_ratio_pct",
-            "annual_cf_man",
-            "dscr",
-            "days_on_market",
-            "price_drop_count",
-            "latest_price_drop_man",
-            "is_anomaly",
-            "is_unbuildable",
-            "is_urbanization_control_area",
-            "is_leasehold",
-            "retaining_wall_risk",
-            "road_width_est_m",
-            "is_psychological_defect",
-            "is_sublease",
-            "is_slack_notified",
-            "pickup_tracks",
-            "primary_pickup_track",
-        )
-    )
-
-    scorers = {
-        TRACK_ASSET_BARGAIN: _score_asset_bargain,
-        TRACK_HIGH_CF: _score_high_cf,
-        TRACK_SEKISAN_OVER: _score_sekisan_over,
-        TRACK_PRICE_DROP: _score_price_drop,
-    }
-    scored_by_track: dict[str, list[tuple[int, float]]] = {tid: [] for tid in TRACK_ORDER}
-    scores_map: dict[str, dict[int, float]] = {tid: {} for tid in TRACK_ORDER}
-
-    for row in rows:
-        if not _passes_common_site_guard(row, cfg):
-            continue
-        for tid in TRACK_ORDER:
-            score = scorers[tid](row, cfg, cfg.get_track(tid))
-            if score is not None:
-                scored_by_track[tid].append((row.evaluation_id, score))
-                scores_map[tid][row.evaluation_id] = score
-
-    selected_by_track: dict[str, set[int]] = {}
-    track_stats: dict[str, dict[str, Any]] = {}
-    for tid in TRACK_ORDER:
-        tcfg = cfg.get_track(tid)
-        pct = tcfg.site_top_percentile if tcfg is not None else 5.0
-        sel_ids, cutoff = select_top_percentile_ids(scored_by_track[tid], pct)
-        selected_by_track[tid] = sel_ids
-        track_stats[tid] = {
-            "qualified_count": len(scored_by_track[tid]),
-            "selected_count": len(sel_ids),
-            "site_top_percentile": pct,
-            "cutoff_score": cutoff,
-        }
-
-    to_update: list[Any] = []
-    for row in rows:
-        new_tracks, new_primary = _merge_row_tracks(row, selected_by_track, scores_map)
-        cur_tracks = row.pickup_tracks if isinstance(row.pickup_tracks, list) else []
-        cur_primary = str(row.primary_pickup_track or "")
-        if cur_tracks != new_tracks or cur_primary != new_primary:
-            row.pickup_tracks = new_tracks
-            row.primary_pickup_track = new_primary
-            to_update.append(row)
+    rows = list(qs.only(*_SITE_PICKUP_ONLY_FIELDS))
+    scored_by_track, scores_map = _collect_track_scores(rows, cfg)
+    selected_by_track, track_stats = _select_all_track_percentiles(scored_by_track, cfg)
+    to_update = _build_rows_to_update(rows, selected_by_track, scores_map)
 
     for offset in range(0, len(to_update), batch_size):
         model_cls.objects.bulk_update(
