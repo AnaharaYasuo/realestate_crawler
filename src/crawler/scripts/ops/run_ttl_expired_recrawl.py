@@ -106,7 +106,7 @@ SINGLE_CONCURRENCY_COMPANIES: frozenset[str] = frozenset(
     {"ietan"}
 )
 DEFAULT_LOCAL_ONLY_COMPANIES: frozenset[str] = frozenset({"kenbiya"})
-DEFAULT_WAF_BLOCKED_COMPANIES: frozenset[str] = frozenset({"homes", "reguide", "keikyu"})
+DEFAULT_WAF_BLOCKED_COMPANIES: frozenset[str] = frozenset({"homes", "reguide", "keikyu", "smtrc"})
 _EXCLUDED_NON_PROPERTY_URL_SEGMENTS: tuple[str, ...] = (
     "/jigyo/",
     "/buyers/business/",
@@ -2372,7 +2372,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--include-waf-blocked",
         action="store_true",
         default=False,
-        help="Include WAF-blocked companies (homes, reguide, keikyu) in full-company TTL recrawl (excluded by default per Issue #2571).",
+        help="Include WAF-blocked companies (homes, reguide, keikyu, smtrc) in full-company TTL recrawl (excluded by default per Issues #2571, #2659).",
     )
     parser.add_argument(
         "--skip-portals",
@@ -2487,7 +2487,7 @@ def _resolve_effective_exclude_company(
     include_kenbiya: bool = False,
     include_waf_blocked: bool = False,
 ) -> str | None:
-    """Exclude local-only (kenbiya) and WAF-blocked (homes, reguide, keikyu) companies by default unless explicitly targeted or opted in."""
+    """Exclude local-only (kenbiya) and WAF-blocked (homes, reguide, keikyu, smtrc) companies by default unless explicitly targeted or opted in."""
     if company:
         return exclude_company
     excluded = _parse_csv_company_set(exclude_company) or set()

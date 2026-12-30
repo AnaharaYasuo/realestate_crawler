@@ -65,3 +65,42 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
    - `increment_stale_days_on_market`: 当日 JST 未同期（`synced_at < start_of_today_jst`）の公開中レコードに対して冪等に `days_on_market` を +1 加算。
    - 日曜 JST は自動で `--mode full --batch-size 1000`（週次フルリコンサイル）を実行し、`StationPotential` マスタ更新・年またぎ `age_years`・手動メンテナンス変更を最終的に吸収する。
 
+---
+
+## 8. 4大投資家ペルソナ・マルチトラック日次目玉ピックアップ拡張仕様（Issue #2653）
+
+従来の「市場予測価格比の資産割安（`asset_bargain`）」単一軸を、日本の不動産投資家のボリュームゾーン 4 戦略に対応する **マルチトラック日次ピックアップ** へ拡張する。
+
+### 8.1 データモデル変更（Migration `0080_add_multi_track_pickup_fields`, Issue #2653 / #2656）
+- `PropertyEvaluation`:
+  - `pickup_tracks`: `JSONField(default=list, blank=True, null=True)` — 該当ピックアップトラックID一覧（例: `["asset_bargain", "high_cf"]`）。MySQL 8.0 の大規模テーブル（約 30 万行）で `ALGORITHM=INSTANT` を有効化するため `JSON NULL` とし、読み出し側で `None` を空配列へ正規化する。
+  - `primary_pickup_track`: `CharField(max_length=32, blank=True, default="", db_index=True)` — 最優先トラックID
+- `ViewerPropertyIndex`:
+  - `pickup_tracks`: `JSONField(default=list, blank=True, null=True)`
+  - `primary_pickup_track`: `CharField(max_length=32, blank=True, default="", db_index=True)`
+  - 複合インデックス `vpi_daily_track_idx (is_published, is_anomaly, is_slack_notified, primary_pickup_track, slack_notified_at)`
+- マイグレーション冪等性・タイムアウト保護（Issue #2656）:
+  - `0080_add_multi_track_pickup_fields` は `SeparateDatabaseAndState` による既存カラム／インデックス存在確認付きの完全冪等 DDL として実装し、途中切断後の再実行でも安全に完走する。
+  - `manage.py migrate` 実行時は `realestateSettings.py` で MySQL `read_timeout` / `write_timeout` を `600` 秒（`DB_MIGRATE_QUERY_TIMEOUT_SEC`）へ引き上げ、通常ランタイムクエリは引き続き `120` 秒を維持する。
+
+### 8.2 動的フィルタ設定 (`recommendation_filter_config.py` `tracks` セクション)
+- 既存 `common` / `categories` に並列で `tracks` セクションを追加（DB 既存レコードに `tracks` が未保存でもビルトインデフォルトへ安全マージする後方互換設計）。
+- 4 トラック定義（順序固定: `asset_bargain`, `high_cf`, `sekisan_over`, `price_drop`）:
+  - `asset_bargain`（💎 資産割安）: 現行のカテゴリ別 `stage1_quota` / `stage2_quota` および `common.min_discount_pct` を適用。
+  - `high_cf`（💰 高CF・高利回り）: 既定 `enabled=True, stage1_quota=20, stage2_quota=2`, `min_net_yield_apartment_pct=7.5`, `min_net_yield_kodate_pct=9.0`, `max_realistic_net_yield_pct=35.0`, `min_dscr=1.30`, `min_dcf_discount_pct=15.0`。投資用物件限定・サブリース/心理的瑕疵除外。
+  - `sekisan_over`（🏦 積算オーバー）: 既定 `enabled=True, stage1_quota=20, stage2_quota=2`, `min_sekisan_ratio_pct=100.0`, `exclude_flagpole=True`。区分マンション除外・法的/地形リスク除外。
+  - `price_drop`（📉 値下げ・指値チャンス）: 既定 `enabled=True, stage1_quota=20, stage2_quota=2`, `min_price_drop_count=2`, `min_latest_drop_pct=5.0`, `min_latest_drop_man=200`, `min_days_on_market=0`, `hypothetical_bid_discount_pct=10.0`, `min_hypothetical_discount_pct=10.0`, `min_hypothetical_net_yield_pct=6.5`, `min_hypothetical_dscr=1.20`。重大リスク除外。
+
+### 8.3 配信・重複統合・Viewer API 契約
+- `send_recommendations.py`:
+  - 候補 URL 群の `PropertyPriceHistory` 値下げ統計を 1 クエリでバッチプリフェッチ（N+1 回避）。
+  - 4 トラック並列評価後に URL 単位で重複統合し、複数トラック該当物件は `pickup_tracks` に全該当トラックを保持した上で 1 回だけ AI 多面鑑定＆Slack 配信する。
+  - Slack メッセージにトラックバッジ（例: `【💎資産割安】【💰高CF・高利回り】`）を明示し、DB 保存直後に `sync_viewer_index_for_evaluation` へ即時同期する。
+- `GET /api/viewer/properties`:
+  - クエリパラメータ `pickup_track`（`asset_bargain | high_cf | sekisan_over | price_drop`）で日次ピックアップを戦略トラック別に絞り込み可能（複数タグを持つ物件も該当トラック指定時にヒットする）。
+  - 各アイテムに `pickupTracks: string[]` と `primaryPickupTrack: string | null` を追加（`isDailyPick=true` かつ `pickup_tracks` 未設定の過去データは `["asset_bargain"]` へ自動フォールバック）。
+  - `summary` に `pickupTrackCounts: {"asset_bargain": int, "high_cf": int, "sekisan_over": int, "price_drop": int}` を追加。
+- `GET/PUT/PATCH /api/viewer/recommendation-filters`:
+  - `config.tracks` および `schema.tracks` / `schema.track_fields` を返却・保存対応する。
+
+

@@ -124,7 +124,17 @@ def _get_viewer_api_paths():
                         "in": IN_QUERY,
                         "required": False,
                         "schema": {"type": TYPE_BOOLEAN, "default": False},
-                        "description": "true の場合、Slack日次割安ピックアップ配信済み物件（is_slack_notified=true）のみを配信日降順・AI多面鑑定レポート付きで返却",
+                        "description": "true の場合、Slack日次目玉ピックアップ配信済み物件（is_slack_notified=true）のみを配信日降順・AI多面鑑定レポート付きで返却",
+                    },
+                    {
+                        "name": "pickup_track",
+                        "in": IN_QUERY,
+                        "required": False,
+                        "schema": {
+                            "type": TYPE_STRING,
+                            "enum": ["asset_bargain", "high_cf", "sekisan_over", "price_drop"],
+                        },
+                        "description": "4大投資家ペルソナ・マルチトラック絞り込み（asset_bargain: 資産割安 / high_cf: 高CF・高利回り / sekisan_over: 積算オーバー / price_drop: 値下げ・指値チャンス）",
                     },
                     {
                         "name": "profile_id",
@@ -696,6 +706,23 @@ def _get_viewer_api_schemas():
                 "latestPriceDropMan": {"type": TYPE_INTEGER, "nullable": True, "example": -500},
                 "isPublished": {"type": TYPE_BOOLEAN, "example": True},
                 "delistedAt": {"type": TYPE_STRING, "format": FORMAT_DATE_TIME, "nullable": True},
+                "isDailyPick": {"type": TYPE_BOOLEAN, "example": True},
+                "slackNotifiedAt": {"type": TYPE_STRING, "format": FORMAT_DATE_TIME, "nullable": True},
+                "recommendationReason": {"type": TYPE_STRING, "example": "【💰高CF・高利回り: 実質利回り 8.6% / DSCR 1.45】"},
+                "pickupTracks": {
+                    "type": TYPE_ARRAY,
+                    "items": {
+                        "type": TYPE_STRING,
+                        "enum": ["asset_bargain", "high_cf", "sekisan_over", "price_drop"],
+                    },
+                    "description": "該当した4大投資家ペルソナ・ピックアップトラック一覧（複数該当時はマルチバッジ表示）",
+                },
+                "primaryPickupTrack": {
+                    "type": TYPE_STRING,
+                    "nullable": True,
+                    "enum": ["asset_bargain", "high_cf", "sekisan_over", "price_drop"],
+                    "description": "最優先ピックアップトラックID",
+                },
                 "isAnomaly": {"type": TYPE_BOOLEAN, "example": False},
                 "anomalyReason": {"type": TYPE_STRING, "nullable": True},
                 "qualificationTier": {
@@ -733,6 +760,19 @@ def _get_viewer_api_schemas():
                         "priceDroppedCount": {"type": TYPE_INTEGER},
                         "nearPassCount": {"type": TYPE_INTEGER},
                         "quarantinedAnomalyCount": {"type": TYPE_INTEGER},
+                        "dailyPicksCount": {"type": TYPE_INTEGER},
+                        "todayDailyPicksCount": {"type": TYPE_INTEGER},
+                        "latestSlackNotifiedAt": {"type": TYPE_STRING, "format": FORMAT_DATE_TIME, "nullable": True},
+                        "pickupTrackCounts": {
+                            "type": TYPE_OBJECT,
+                            "description": "4大戦略トラック別の日次ピックアップ件数集計",
+                            "properties": {
+                                "asset_bargain": {"type": TYPE_INTEGER},
+                                "high_cf": {"type": TYPE_INTEGER},
+                                "sekisan_over": {"type": TYPE_INTEGER},
+                                "price_drop": {"type": TYPE_INTEGER},
+                            },
+                        },
                     },
                 },
                 "syncedAt": {"type": TYPE_STRING, "format": FORMAT_DATE_TIME},
@@ -886,7 +926,7 @@ def _get_viewer_api_schemas():
             "properties": {
                 "config": {
                     "type": TYPE_OBJECT,
-                    "description": "更新対象のフィルタ設定（common / categories）。reset=true でない場合は必須。",
+                    "description": "更新対象のフィルタ設定（common / categories / tracks）。reset=true でない場合は必須。",
                 },
                 "expected_version": {
                     "type": TYPE_INTEGER,
@@ -915,9 +955,9 @@ def _get_viewer_api_schemas():
                 "updated_by": {"type": TYPE_STRING, "nullable": True},
                 "updated_at": {"type": TYPE_STRING, "format": "date-time", "nullable": True},
                 "note": {"type": TYPE_STRING, "nullable": True},
-                "config": {"type": TYPE_OBJECT, "description": "現在有効なフィルタ設定（common / categories）"},
+                "config": {"type": TYPE_OBJECT, "description": "現在有効なフィルタ設定（common / categories / tracks）"},
                 "defaults": {"type": TYPE_OBJECT, "description": "ビルトインデフォルト設定"},
-                "schema": {"type": TYPE_OBJECT, "description": "将来UIフォーム描画用メタデータ・スキーマ"},
+                "schema": {"type": TYPE_OBJECT, "description": "将来UIフォーム描画用メタデータ・スキーマ（common / categories / tracks / track_fields）"},
             },
         },
         "RecommendationFilterConfigConflictResponse": {

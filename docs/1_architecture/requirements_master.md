@@ -926,3 +926,22 @@ task stop
 3. **アクティブ確認日付（updateDateTime）の一括更新**:
    - 詳細アクセスをスキップした物件は、掲載継続中（アクティブ）の事実を裏付けるため、`updateDateTime` を現在日時に一括バッチ更新（`_batch_update_cached`）すること。
   - 物件終了時は `ListingEndedException` をスローし、`INFO`/`DEBUG` として正常スキップすること（エラー扱いしない）。
+
+---
+
+#### FR-PICKUP-2653: 4大投資家ペルソナ・マルチトラック日次目玉ピックアップ基盤要件 (Issue #2653)
+不動産投資家の最大ボリュームゾーン（複数戦略ペルソナ）に対応するため、従来の「市場予測価格比の資産割安」単一ピックアップを **4大戦略トラックのマルチトラック・ピックアップ基盤** へ拡張し、以下の要件を満たすこと。
+
+1. **4大ボリュームゾーン戦略トラックの定義と並列評価**:
+   - **`asset_bargain`（💎 資産割安）**: 現行の市場予測価格比 `min_discount_pct` 以上割安（かつ異常値安全弁・積算/DCF倍率上限内）を満たす物件。従来のカテゴリ別 Stage 1 / Stage 2 クォータを維持すること。
+   - **`high_cf`（💰 高CF・高利回り）**: 投資用物件（`invest_apartment` / `invest_kodate`）を対象とし、「期待実質利回り下限（一棟アパート既定 `7.5%`・投資戸建既定 `9.0%`）かつ `dscr >= 1.30` かつ `cash_flow > 0`」または「DCF理論価格が売出価格を `min_dcf_discount_pct`（既定 `15.0%`）以上上回る」物件を選抜すること。過疎地・駅徒歩超過・法的瑕疵に加え、サブリース（`is_sublease`）・心理的瑕疵（`is_psychological_defect`）・非現実的な異常利回り（既定 `35.0%` 超）を除外すること。
+   - **`sekisan_over`（🏦 積算オーバー）**: 区分マンションを除く物件（一棟・戸建・土地）を対象とし、推定積算比率 `sekisan_ratio >= min_sekisan_ratio_pct`（既定 `100.0%`）かつ積算倍率安全弁内の物件を選抜すること。再建築不可・借地権・擁壁・市街化調整区域に加え、旗竿地（`plot_shape_type == 'flagpole'`）を除外できること。
+   - **`price_drop`（📉 値下げ・指値チャンス）**: `PropertyPriceHistory` 上で「値下げ回数 `>= min_price_drop_count`（既定 `2` 回）」または「直近値下げ率 `>= min_latest_drop_pct`（既定 `5.0%`）」または「直近値下げ額 `>= min_latest_drop_man`（既定 `200` 万円）」のいずれかを満たし、かつ重大リスク（再建築不可・調整区域・借地権・危険擁壁・心理的瑕疵）がなく、仮指値（既定 `-10.0%`）適用時に「市場予測価格比で準合格割安（既定 `10.0%` 以上）」または「`dscr >= 1.20` かつ期待実質利回り `>= 6.5%`」を満たす物件を選抜すること。
+2. **DB 候補抽出の単一割安バイアス解除**:
+   - `_build_candidate_exclude_q` / `_fetch_recommendation_candidates` において、新規トラック（`high_cf` / `sekisan_over` / `price_drop`）のいずれかが有効な場合は、`is_first_stage_passed=False`（資産割安未達）の物件であっても `first_stage_predicted_price > 0` 等の有効評価レコードであれば候補母集団に含めること。
+3. **重複統合（マルチバッジ）と独立クォータによるコスト制御**:
+   - 1物件が複数トラックに同時該当した場合、AI 多面鑑定・Slack 送信は 1 回のみ実行し、`pickup_tracks`（JSON配列）に全該当トラック、`primary_pickup_track` に最優先トラックを保存すること。
+   - `recommendation_filter_config.py` に `tracks` セクションを後方互換で追加し、トラック別の有効/無効・Stage 1 / Stage 2 クォータ（新規3トラックは既定 Stage 1: 20件 / Stage 2: 2件/日）・固有閾値を Cloud SQL で動的管理・フォーム自動生成スキーマ提供できること。
+4. **Viewer リードモデル同期・API・Swagger 契約同期**:
+   - `PropertyEvaluation` および `ViewerPropertyIndex` に `pickup_tracks` / `primary_pickup_track` を追加し、過去配信済み（`is_slack_notified=True` かつ `pickup_tracks` 空）は `["asset_bargain"]` へ後方互換フォールバックすること。
+   - `GET /api/viewer/properties` に `pickup_track` クエリ絞り込み、アイテム内 `pickupTracks` / `primaryPickupTrack`、サマリー内 `pickupTrackCounts` を追加し、`generate_swagger_spec.py` および `docs/api/openapi.yaml` を同期すること。

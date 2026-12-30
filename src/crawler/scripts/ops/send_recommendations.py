@@ -36,6 +36,12 @@ from package.utils.url_matcher import UrlMatcher
 from decimal import Decimal
 from package.ml.inference.ensemble import compute_risk_adjusted_bargain_score
 from package.ml.recommendation_filter_config import (
+    TRACK_ASSET_BARGAIN,
+    TRACK_HIGH_CF,
+    TRACK_LABELS,
+    TRACK_ORDER,
+    TRACK_PRICE_DROP,
+    TRACK_SEKISAN_OVER,
     RecommendationFilterSettings,
     get_default_recommendation_filter_config,
     load_recommendation_filter_config_with_meta,
@@ -1578,6 +1584,438 @@ def _evaluate_candidate(
     pred_price = float(eval_rec.second_stage_predicted_price or eval_rec.first_stage_predicted_price or 0.0)
     return _evaluate_residential_candidate(prop, asking_price_man, pred_price, eval_rec=eval_rec, filter_config=cfg)
 
+
+_TRACK_BADGE_MAP: dict[str, str] = {
+    TRACK_ASSET_BARGAIN: "💎資産割安",
+    TRACK_HIGH_CF: "💰高CF・高利回り",
+    TRACK_SEKISAN_OVER: "🏦積算オーバー",
+    TRACK_PRICE_DROP: "📉値下げ・指値チャンス",
+}
+
+
+def _safe_num(val: Any) -> float | None:
+    if val is None or isinstance(val, bool) or not isinstance(val, (int, float, Decimal, str)):
+        return None
+    try:
+        parsed = float(val)
+        return parsed if parsed == parsed else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _compute_prop_days_on_market(prop: Any) -> int | None:
+    raw = getattr(prop, "inputDate", None) or getattr(prop, "inputDateTime", None)
+    if raw is None:
+        return None
+    if isinstance(raw, datetime.datetime):
+        dt = raw.date()
+    elif isinstance(raw, datetime.date):
+        dt = raw
+    else:
+        return None
+    return max(0, (datetime.date.today() - dt).days)
+
+
+def _prefetch_price_drop_stats(urls: list[str]) -> dict[str, dict[str, Any]]:
+    """候補物件URL群の値下げ履歴（回数・直近値下げ額/率）をバッチ取得する (Issue #2653)。"""
+    if not urls:
+        return {}
+    try:
+        from package.models.evaluation import PropertyPriceHistory
+    except Exception:  # noqa: BLE001
+        return {}
+
+    stats: dict[str, dict[str, Any]] = {}
+    chunk_size = 500
+    for i in range(0, len(urls), chunk_size):
+        chunk = urls[i : i + chunk_size]
+        try:
+            rows = (
+                PropertyPriceHistory.objects.filter(property_url__in=chunk, price_diff__lt=0)
+                .order_by("-recorded_at", "-id")
+                .values_list("property_url", "old_price", "new_price", "price_diff")
+            )
+            for url, old_p, new_p, diff in rows:
+                entry = stats.get(url)
+                if entry is None:
+                    diff_man = int(round(float(diff) / 10_000.0)) if abs(float(diff)) >= 10_000 else int(diff)
+                    old_val = float(old_p or 0)
+                    drop_pct = (abs(float(diff)) / old_val * 100.0) if old_val > 0 else 0.0
+                    stats[url] = {
+                        "price_drop_count": 1,
+                        "latest_drop_man": diff_man,
+                        "latest_drop_pct": round(drop_pct, 2),
+                    }
+                else:
+                    entry["price_drop_count"] += 1
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to prefetch price drop stats chunk: %s", exc)
+    return stats
+
+
+def _evaluate_high_cf_track(
+    eval_rec,
+    prop,
+    asking_price_man: int,
+    cfg: RecommendationFilterSettings,
+) -> tuple[bool, str, float]:
+    """Track 2: 💰 高CF・高利回り（インカム・DCF収益還元）判定 (Issue #2653)。"""
+    track_cfg = cfg.get_track(TRACK_HIGH_CF)
+    if track_cfg is None or not track_cfg.enabled or asking_price_man <= 0:
+        return False, "", 0.0
+    if not (is_investment_type(getattr(eval_rec, "property_type", None)) or is_kenbiya_invest_kodate(eval_rec, prop)):
+        return False, "", 0.0
+    if bool(getattr(eval_rec, "is_sublease", False)) or bool(getattr(eval_rec, "is_psychological_defect", False)):
+        return False, "", 0.0
+
+    net_yield = _safe_num(getattr(eval_rec, "expected_net_yield", None))
+    dscr = _safe_num(getattr(eval_rec, "dscr", None))
+    cash_flow = _safe_num(getattr(eval_rec, "cash_flow", None))
+    dcf_val = _safe_num(getattr(eval_rec, "dcf_theoretical_price", None))
+
+    max_ny = track_cfg.max_realistic_net_yield_pct if track_cfg.max_realistic_net_yield_pct is not None else 35.0
+    if net_yield is not None and net_yield > max_ny:
+        return False, "", 0.0
+
+    max_ratio = cfg.common.max_realistic_valuation_ratio
+    if dcf_val is not None and dcf_val > asking_price_man * max_ratio:
+        return False, "", 0.0
+
+    subch = _classify_investment_subchannel(eval_rec, prop)
+    min_ny = (
+        track_cfg.min_net_yield_kodate_pct
+        if subch == "invest_kodate"
+        else track_cfg.min_net_yield_apartment_pct
+    )
+    min_ny = 9.0 if (min_ny is None and subch == "invest_kodate") else (7.5 if min_ny is None else min_ny)
+    min_dscr = track_cfg.min_dscr if track_cfg.min_dscr is not None else 1.30
+    min_dcf_disc = track_cfg.min_dcf_discount_pct if track_cfg.min_dcf_discount_pct is not None else 15.0
+
+    cf_pass = (
+        net_yield is not None
+        and net_yield >= min_ny
+        and dscr is not None
+        and dscr >= min_dscr
+        and cash_flow is not None
+        and cash_flow > 0.0
+    )
+    dcf_disc_pct = (
+        (dcf_val - asking_price_man) / dcf_val * 100.0
+        if (dcf_val is not None and dcf_val > asking_price_man)
+        else 0.0
+    )
+    dcf_pass = dcf_disc_pct >= min_dcf_disc and (cash_flow is None or cash_flow >= 0.0)
+
+    if not (cf_pass or dcf_pass):
+        return False, "", 0.0
+
+    parts: list[str] = []
+    if net_yield is not None:
+        parts.append(f"実質利回り {net_yield:.1f}%")
+    if dscr is not None:
+        parts.append(f"DSCR {dscr:.2f}")
+    if cash_flow is not None and cash_flow > 0:
+        parts.append(f"年間CF +{cash_flow:.0f}万円")
+    if dcf_pass:
+        parts.append(f"DCF比 {dcf_disc_pct:.1f}%割安")
+    reason = f"【💰高CF・高利回り: {' / '.join(parts)}】"
+    score = (
+        65.0
+        + (net_yield or 0.0) * 3.0
+        + max(0.0, (dscr or 1.0) - 1.0) * 20.0
+        + dcf_disc_pct * 0.5
+    )
+    return True, reason, float(score)
+
+
+def _evaluate_sekisan_over_track(
+    eval_rec,
+    prop,
+    asking_price_man: int,
+    cfg: RecommendationFilterSettings,
+) -> tuple[bool, str, float]:
+    """Track 3: 🏦 積算オーバー（融資伸び・土地値防衛）判定 (Issue #2653)。"""
+    track_cfg = cfg.get_track(TRACK_SEKISAN_OVER)
+    if track_cfg is None or not track_cfg.enabled or asking_price_man <= 0:
+        return False, "", 0.0
+    cat = _get_property_category(getattr(eval_rec, "property_type", None), eval_rec=eval_rec, prop=prop)
+    if cat == "mansion":
+        return False, "", 0.0
+    if bool(getattr(eval_rec, "is_psychological_defect", False)):
+        return False, "", 0.0
+    if track_cfg.exclude_flagpole and str(getattr(eval_rec, "plot_shape_type", "") or "").lower() == "flagpole":
+        return False, "", 0.0
+
+    sekisan_val = _safe_num(getattr(eval_rec, "estimated_sekisan_price", None))
+    sekisan_ratio = _safe_num(getattr(eval_rec, "sekisan_ratio", None))
+    if sekisan_ratio is None and sekisan_val is not None and sekisan_val > 0:
+        sekisan_ratio = sekisan_val / asking_price_man * 100.0
+    if sekisan_ratio is None:
+        return False, "", 0.0
+
+    max_ratio = cfg.common.max_realistic_valuation_ratio
+    if sekisan_val is not None and sekisan_val > asking_price_man * max_ratio:
+        return False, "", 0.0
+    if sekisan_ratio > max_ratio * 100.0:
+        return False, "", 0.0
+
+    min_ratio = track_cfg.min_sekisan_ratio_pct if track_cfg.min_sekisan_ratio_pct is not None else 100.0
+    if sekisan_ratio < min_ratio:
+        return False, "", 0.0
+
+    sekisan_str = f" / 推定積算 {sekisan_val:,.0f}万円" if sekisan_val else ""
+    reason = f"【🏦積算オーバー: 積算比率 {sekisan_ratio:.1f}%{sekisan_str}】"
+    score = 60.0 + min(120.0, sekisan_ratio - 80.0)
+    return True, reason, float(score)
+
+
+def _evaluate_price_drop_track(
+    eval_rec,
+    prop,
+    asking_price_man: int,
+    pred_price: float,
+    cfg: RecommendationFilterSettings,
+    price_drop_stats: dict[str, Any] | None,
+) -> tuple[bool, str, float]:
+    """Track 4: 📉 大幅値下げ・指値チャンス（売り急ぎ準合格）判定 (Issue #2653)。"""
+    track_cfg = cfg.get_track(TRACK_PRICE_DROP)
+    if track_cfg is None or not track_cfg.enabled or asking_price_man <= 0 or not price_drop_stats:
+        return False, "", 0.0
+    if (
+        bool(getattr(eval_rec, "is_psychological_defect", False))
+        or bool(getattr(eval_rec, "is_unbuildable", False))
+        or bool(getattr(eval_rec, "is_urbanization_control_area", False))
+    ):
+        return False, "", 0.0
+
+    drop_count = int(price_drop_stats.get("price_drop_count") or 0)
+    latest_drop_man = abs(int(price_drop_stats.get("latest_drop_man") or 0))
+    latest_drop_pct = float(price_drop_stats.get("latest_drop_pct") or 0.0)
+    if drop_count <= 0:
+        return False, "", 0.0
+
+    min_count = track_cfg.min_price_drop_count if track_cfg.min_price_drop_count is not None else 2
+    min_drop_pct = track_cfg.min_latest_drop_pct if track_cfg.min_latest_drop_pct is not None else 5.0
+    min_drop_man = track_cfg.min_latest_drop_man if track_cfg.min_latest_drop_man is not None else 200
+    drop_qualified = (
+        drop_count >= min_count
+        or latest_drop_pct >= min_drop_pct
+        or latest_drop_man >= min_drop_man
+    )
+    if not drop_qualified:
+        return False, "", 0.0
+
+    min_dom = track_cfg.min_days_on_market if track_cfg.min_days_on_market is not None else 0
+    if min_dom > 0:
+        dom = _compute_prop_days_on_market(prop)
+        if dom is None or dom < min_dom:
+            return False, "", 0.0
+
+    hyp_bid_pct = track_cfg.hypothetical_bid_discount_pct if track_cfg.hypothetical_bid_discount_pct is not None else 10.0
+    min_hyp_disc = track_cfg.min_hypothetical_discount_pct if track_cfg.min_hypothetical_discount_pct is not None else 10.0
+    min_hyp_ny = track_cfg.min_hypothetical_net_yield_pct if track_cfg.min_hypothetical_net_yield_pct is not None else 6.5
+    min_hyp_dscr = track_cfg.min_hypothetical_dscr if track_cfg.min_hypothetical_dscr is not None else 1.20
+
+    hyp_price = asking_price_man * (1.0 - hyp_bid_pct / 100.0)
+    hyp_disc_pct = (
+        (pred_price - hyp_price) / pred_price * 100.0
+        if (pred_price > hyp_price and pred_price > 0)
+        else 0.0
+    )
+    max_disc = cfg.common.max_realistic_discount_pct
+    asset_near_pass = min_hyp_disc <= hyp_disc_pct < max_disc
+
+    net_yield = _safe_num(getattr(eval_rec, "expected_net_yield", None))
+    dscr = _safe_num(getattr(eval_rec, "dscr", None))
+    cf_near_pass = (
+        net_yield is not None
+        and min_hyp_ny <= net_yield <= 35.0
+        and dscr is not None
+        and dscr >= min_hyp_dscr
+    )
+
+    if not (asset_near_pass or cf_near_pass):
+        return False, "", 0.0
+
+    reason = (
+        f"【📉値下げ・指値チャンス: 値下げ{drop_count}回"
+        f"（直近 -{latest_drop_man:,}万 / -{latest_drop_pct:.1f}%）・仮指値-{hyp_bid_pct:.0f}%で準合格】"
+    )
+    score = 55.0 + drop_count * 6.0 + latest_drop_pct * 2.0 + hyp_disc_pct * 0.8
+    return True, reason, float(score)
+
+
+def _evaluate_candidate_tracks(
+    eval_rec,
+    prop,
+    filter_config: RecommendationFilterSettings | None = None,
+    price_drop_stats: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """
+    4大投資家ペルソナ・マルチトラック（asset_bargain / high_cf / sekisan_over / price_drop）を
+    並列評価し、該当トラック一覧・主トラック・統合理由・優先度を返す (Issue #2653)。
+    """
+    empty: dict[str, Any] = {
+        "matched": False,
+        "matched_tracks": [],
+        "primary_track": "",
+        "track_scores": {},
+        "track_reasons": {},
+        "reason": "",
+        "priority": 0.0,
+    }
+    cfg = filter_config or get_default_recommendation_filter_config()
+    raw_asking_num = _safe_num(getattr(prop, "price", None))
+    asking_price_man = (
+        normalize_asking_price_man(raw_asking_num)
+        if (raw_asking_num is not None and raw_asking_num > 0)
+        else 0
+    )
+    pred_price = (
+        _safe_num(getattr(eval_rec, "second_stage_predicted_price", None))
+        or _safe_num(getattr(eval_rec, "first_stage_predicted_price", None))
+        or 0.0
+    )
+    matched_tracks: list[str] = []
+    track_scores: dict[str, float] = {}
+    track_reasons: dict[str, str] = {}
+
+    # Track 1: 資産割安（現行軸 — _evaluate_candidate 経由でモック互換を維持）
+    bargain_cfg = cfg.get_track(TRACK_ASSET_BARGAIN)
+    if bargain_cfg is None or bargain_cfg.enabled:
+        ok_b, reason_b, prio_b = _evaluate_candidate(eval_rec, prop, filter_config=cfg)
+        if ok_b:
+            matched_tracks.append(TRACK_ASSET_BARGAIN)
+            track_scores[TRACK_ASSET_BARGAIN] = float(prio_b)
+            track_reasons[TRACK_ASSET_BARGAIN] = reason_b
+
+    # 以降のトラックは共通ハードフィルタ通過物件のみ評価する
+    if cfg.common.exclude_already_reported and is_report_generated(eval_rec):
+        if not matched_tracks:
+            return empty
+    elif asking_price_man > 0 and not _check_category_filter_exclusion(eval_rec, prop, cfg) and not _check_common_hard_filter_exclusion(eval_rec, prop, cfg):
+        # Track 2: 高CF・高利回り
+        ok_cf, reason_cf, prio_cf = _evaluate_high_cf_track(eval_rec, prop, asking_price_man, cfg)
+        if ok_cf:
+            matched_tracks.append(TRACK_HIGH_CF)
+            track_scores[TRACK_HIGH_CF] = float(prio_cf)
+            track_reasons[TRACK_HIGH_CF] = reason_cf
+
+        # Track 3: 積算オーバー
+        ok_sk, reason_sk, prio_sk = _evaluate_sekisan_over_track(eval_rec, prop, asking_price_man, cfg)
+        if ok_sk:
+            matched_tracks.append(TRACK_SEKISAN_OVER)
+            track_scores[TRACK_SEKISAN_OVER] = float(prio_sk)
+            track_reasons[TRACK_SEKISAN_OVER] = reason_sk
+
+        # Track 4: 値下げ・指値チャンス
+        ok_pd, reason_pd, prio_pd = _evaluate_price_drop_track(
+            eval_rec, prop, asking_price_man, pred_price, cfg, price_drop_stats
+        )
+        if ok_pd:
+            matched_tracks.append(TRACK_PRICE_DROP)
+            track_scores[TRACK_PRICE_DROP] = float(prio_pd)
+            track_reasons[TRACK_PRICE_DROP] = reason_pd
+
+    if not matched_tracks:
+        return empty
+
+    primary_track = (
+        TRACK_ASSET_BARGAIN
+        if TRACK_ASSET_BARGAIN in matched_tracks
+        else max(matched_tracks, key=lambda tid: track_scores.get(tid, 0.0))
+    )
+    if len(matched_tracks) == 1:
+        combined_reason = track_reasons[primary_track]
+    else:
+        badges = " × ".join(_TRACK_BADGE_MAP.get(tid, TRACK_LABELS.get(tid, tid)) for tid in matched_tracks)
+        combined_reason = f"【{badges}】{track_reasons[primary_track]}"
+    max_priority = max(track_scores.values()) + (len(matched_tracks) - 1) * 8.0
+
+    return {
+        "matched": True,
+        "matched_tracks": matched_tracks,
+        "primary_track": primary_track,
+        "track_scores": track_scores,
+        "track_reasons": track_reasons,
+        "reason": combined_reason[:255],
+        "priority": float(max_priority),
+    }
+
+
+def _select_multi_track_recommendations(
+    track_entries: list[tuple],
+    *,
+    filter_config: RecommendationFilterSettings | None = None,
+    stage1_category_quotas: dict[str, int] | None = None,
+    stage2_category_quotas: dict[str, int] | None = None,
+) -> list[tuple]:
+    """
+    4大戦略トラックごとに独立クォータで選抜し、同一物件URLを重複統合（全トラックタグ保持）して返す (Issue #2653)。
+    入力要素: (priority, eval_rec, prop, reason, track_info)
+    """
+    cfg = filter_config or get_default_recommendation_filter_config()
+    eff_s1 = stage1_category_quotas if stage1_category_quotas is not None else cfg.stage1_quotas()
+    eff_s2 = stage2_category_quotas if stage2_category_quotas is not None else cfg.stage2_quotas()
+
+    selected_by_url: dict[str, tuple] = {}
+    ordered_urls: list[str] = []
+
+    def _register(entry: tuple) -> None:
+        url = getattr(entry[1], "property_url", None) or getattr(entry[2], "pageUrl", "")
+        if url not in selected_by_url:
+            selected_by_url[url] = entry
+            ordered_urls.append(url)
+            return
+        prev = selected_by_url[url]
+        merged_tracks = list(prev[4].get("matched_tracks") or [])
+        for tid in entry[4].get("matched_tracks") or []:
+            if tid not in merged_tracks:
+                merged_tracks.append(tid)
+        prev[4]["matched_tracks"] = merged_tracks
+
+    # 1. Track 1 (asset_bargain): 現行の種別別2段階クォータ選抜
+    bargain_entries = [
+        (
+            entry[4]["track_scores"].get(TRACK_ASSET_BARGAIN, entry[0]),
+            entry[1],
+            entry[2],
+            entry[3],
+            entry[4],
+        )
+        for entry in track_entries
+        if TRACK_ASSET_BARGAIN in (entry[4].get("matched_tracks") or [])
+    ]
+    if bargain_entries:
+        s1_by_cat = _select_stage1_candidates(bargain_entries, category_quotas=eff_s1)
+        s2_bargain = _select_two_stage_recommendations(s1_by_cat, category_quotas=eff_s2)
+        for entry in s2_bargain:
+            _register(entry)
+
+    # 2. Track 2-4 (high_cf / sekisan_over / price_drop): 各トラック独立クォータ選抜
+    for tid in (TRACK_HIGH_CF, TRACK_SEKISAN_OVER, TRACK_PRICE_DROP):
+        t_cfg = cfg.get_track(tid)
+        if t_cfg is None or not t_cfg.enabled or t_cfg.stage2_quota <= 0 or t_cfg.stage1_quota <= 0:
+            continue
+        t_cands = [
+            entry
+            for entry in track_entries
+            if tid in (entry[4].get("matched_tracks") or []) and not is_report_generated(entry[1])
+        ]
+        t_cands.sort(key=lambda e: e[4]["track_scores"].get(tid, e[0]), reverse=True)
+        s1_slice = t_cands[: t_cfg.stage1_quota]
+        added_for_track = 0
+        for entry in s1_slice:
+            if added_for_track >= t_cfg.stage2_quota:
+                break
+            url = getattr(entry[1], "property_url", None) or getattr(entry[2], "pageUrl", "")
+            is_new = url not in selected_by_url
+            _register(entry)
+            if is_new:
+                added_for_track += 1
+
+    return [selected_by_url[u] for u in ordered_urls]
+
 def _get_target_slack_channel(eval_rec, prop, p_name: str) -> str:
     if is_kenbiya_invest_kodate(eval_rec, prop) or (
         is_investment_type(getattr(eval_rec, "property_type", None)) and _is_invest_kodate_name(prop, p_name)
@@ -1976,17 +2414,32 @@ def _dispatch_single_recommendation(eval_rec, prop, reason: str, report_data: di
     if success:
         notified_at = timezone.now()
         reason_str = str(reason or "").strip()[:255]
+        raw_tracks = getattr(eval_rec, "pickup_tracks", None)
+        resolved_tracks = (
+            [str(t) for t in raw_tracks if str(t) in TRACK_ORDER]
+            if isinstance(raw_tracks, (list, tuple))
+            else []
+        )
+        if not resolved_tracks:
+            resolved_tracks = [TRACK_ASSET_BARGAIN]
+        primary_track = str(getattr(eval_rec, "primary_pickup_track", "") or "").strip()
+        if primary_track not in resolved_tracks:
+            primary_track = resolved_tracks[0]
         for attempt in range(3):
             try:
                 with transaction.atomic():
                     eval_rec.is_slack_notified = True
                     eval_rec.slack_notified_at = notified_at
                     eval_rec.recommendation_reason = reason_str
+                    eval_rec.pickup_tracks = resolved_tracks
+                    eval_rec.primary_pickup_track = primary_track
                     eval_rec.save(
                         update_fields=[
                             "is_slack_notified",
                             "slack_notified_at",
                             "recommendation_reason",
+                            "pickup_tracks",
+                            "primary_pickup_track",
                         ]
                     )
                 break
@@ -2051,13 +2504,12 @@ def _execute_candidate_query_with_retry(qs_factory, label: str, max_attempts: in
 
 
 def _build_candidate_exclude_q(cfg: RecommendationFilterSettings):
-    """動的フィルタ設定に基づき DB 事前除外 Q 条件を組み立てる (Issue #2495)。"""
+    """動的フィルタ設定に基づき DB 事前除外 Q 条件を組み立てる (Issue #2495, #2653)。"""
     from django.db.models import Q
 
     common = cfg.common
     exclude_q = (
-        Q(is_first_stage_passed=False)
-        | Q(first_stage_predicted_price=0)
+        Q(first_stage_predicted_price=0)
         | Q(
             heal_status__in=[
                 "detected",
@@ -2068,6 +2520,9 @@ def _build_candidate_exclude_q(cfg: RecommendationFilterSettings):
             ]
         )
     )
+    # 資産割安以外のトラック（高CF・積算オーバー・値下げ指値）が無効な場合のみ一次割安未達を事前除外する
+    if not cfg.has_non_bargain_tracks_enabled():
+        exclude_q |= Q(is_first_stage_passed=False)
     if common.exclude_already_reported:
         exclude_q |= Q(ai_evaluation_summary__gt="") | Q(investment_rating__gt="")
     if common.exclude_non_rebuildable:
@@ -2083,22 +2538,79 @@ def _build_candidate_exclude_q(cfg: RecommendationFilterSettings):
     return exclude_q
 
 
+def _build_high_cf_include_q(high_cf_cfg):
+    from django.db.models import Q
+
+    cf_q = Q()
+    ny_bounds = [
+        v
+        for v in (high_cf_cfg.min_net_yield_apartment_pct, high_cf_cfg.min_net_yield_kodate_pct)
+        if v is not None
+    ]
+    if ny_bounds:
+        cf_q |= Q(expected_net_yield__gte=min(ny_bounds))
+    if high_cf_cfg.min_dscr is not None:
+        cf_q |= Q(dscr__gte=high_cf_cfg.min_dscr)
+    if high_cf_cfg.min_dcf_discount_pct is not None:
+        cf_q |= Q(dcf_theoretical_price__gt=0)
+    return cf_q
+
+
+def _build_candidate_track_include_q(cfg: RecommendationFilterSettings):
+    """有効な戦略トラックのいずれかに該当する候補のみを DB 事前抽出する Q 条件を構築する (Issue #2653)。"""
+    from django.db.models import Exists, F, OuterRef, Q
+    from package.models.evaluation import PropertyPriceHistory
+
+    clauses = []
+    bargain_cfg = cfg.get_track(TRACK_ASSET_BARGAIN)
+    if bargain_cfg.enabled:
+        clauses.append(Q(is_first_stage_passed=True))
+
+    high_cf_cfg = cfg.get_track(TRACK_HIGH_CF)
+    if high_cf_cfg.enabled:
+        cf_q = _build_high_cf_include_q(high_cf_cfg)
+        if cf_q:
+            clauses.append(cf_q)
+
+    sekisan_cfg = cfg.get_track(TRACK_SEKISAN_OVER)
+    if sekisan_cfg.enabled:
+        min_sekisan = sekisan_cfg.min_sekisan_ratio_pct or 100.0
+        clauses.append(Q(sekisan_ratio__gte=min_sekisan))
+
+    drop_cfg = cfg.get_track(TRACK_PRICE_DROP)
+    if drop_cfg.enabled:
+        price_drop_subq = PropertyPriceHistory.objects.filter(
+            property_url=OuterRef("property_url"),
+            new_price__lt=F("old_price"),
+        )
+        clauses.append(Q(Exists(price_drop_subq)))
+
+    if not clauses:
+        return Q(is_first_stage_passed=True)
+    combined = clauses[0]
+    for clause in clauses[1:]:
+        combined |= clause
+    return combined
+
+
 def _fetch_recommendation_candidates(
     limit: int = 8000,
     filter_config: RecommendationFilterSettings | None = None,
 ):
     """
-    全種別の候補をバランスよく取得する (Issue #1087, #1343, #1887, #2316, #2495)
+    全種別の候補をバランスよく取得する (Issue #1087, #1343, #1887, #2316, #2495, #2653)
     住居系（マンション、戸建て、土地）と投資系（区分、一棟、戸建て）のそれぞれについて
-    一次スクリーニング合格済み・非重複・DB事前ハードフィルタ通過済みの最新公開物件をロードし、
+    有効な戦略トラックの事前条件・非重複・DB事前ハードフィルタ通過済みの最新公開物件をロードし、
     不適格レコードによる取得枠の圧迫を防ぐ。
     """
     cfg = filter_config or get_default_recommendation_filter_config()
     lookback_cutoff = timezone.now() - datetime.timedelta(days=cfg.common.lookback_days)
     exclude_q = _build_candidate_exclude_q(cfg)
+    track_include_q = _build_candidate_track_include_q(cfg)
 
     def _build_base_qs():
         return PropertyEvaluation.objects.filter(
+            track_include_q,
             is_slack_notified=False,
             is_published=True,
             needs_recrawl=False,
@@ -2251,6 +2763,11 @@ def send_recommendations(
     matched_candidates = []
 
     prop_lookup = batch_resolve_properties(candidates)
+    price_drop_lookup = (
+        _prefetch_price_drop_stats([c.property_url for c in candidates if getattr(c, "property_url", None)])
+        if active_cfg.get_track(TRACK_PRICE_DROP) and active_cfg.get_track(TRACK_PRICE_DROP).enabled
+        else {}
+    )
 
     for eval_rec in candidates:
         prop = prop_lookup.get(eval_rec.property_url) or get_property_record(eval_rec)
@@ -2258,9 +2775,16 @@ def send_recommendations(
             continue
         if target_categories and not _matches_target_categories(eval_rec, prop, target_categories):
             continue
-        is_rec, reason, priority = _evaluate_candidate(eval_rec, prop, filter_config=active_cfg)
-        if is_rec:
-            matched_candidates.append((priority, eval_rec, prop, reason))
+        track_res = _evaluate_candidate_tracks(
+            eval_rec,
+            prop,
+            filter_config=active_cfg,
+            price_drop_stats=price_drop_lookup.get(eval_rec.property_url),
+        )
+        if track_res["matched"]:
+            matched_candidates.append(
+                (track_res["priority"], eval_rec, prop, track_res["reason"], track_res)
+            )
 
     if not matched_candidates:
         metrics.finish()
@@ -2284,6 +2808,7 @@ def send_recommendations(
                 "sent_count": 0,
                 "failed_count": 0,
                 "channel_counts": {},
+                "track_counts": {},
             }
         )
         banner = metrics.build_log_banner(
@@ -2308,31 +2833,30 @@ def send_recommendations(
         else base_stage2_quotas
     )
 
-    # Stage 1: レポート作成済み物件を除外し、種別別ピックアップ上限で抽出 (Issue #1311, #1327, #1343, #2279, #2302, #2495)
-    candidates_by_category = _select_stage1_candidates(
+    # 4大投資家ペルソナ・マルチトラック独立クォータ選抜 ＆ 重複統合 (Issue #1311, #2279, #2495, #2653)
+    top_candidates = _select_multi_track_recommendations(
         matched_candidates,
-        category_quotas=effective_stage1_quotas,
+        filter_config=active_cfg,
+        stage1_category_quotas=effective_stage1_quotas,
+        stage2_category_quotas=effective_stage2_quotas,
     )
-
-    stage1_total = sum(len(v) for v in candidates_by_category.values())
-    stage1_summary = ", ".join(f"{k}: {len(v)}件" for k, v in candidates_by_category.items())
-    logger.info(f"Stage 1 screening: Picked {stage1_total} properties ({stage1_summary})")
+    track_hit_summary = ", ".join(
+        f"{TRACK_LABELS.get(tid, tid)}: {sum(1 for e in matched_candidates if tid in (e[4].get('matched_tracks') or []))}件"
+        for tid in TRACK_ORDER
+    )
+    logger.info(
+        "Multi-track screening: Matched %d properties (%s) -> Selected final %d properties.",
+        len(matched_candidates),
+        track_hit_summary,
+        len(top_candidates),
+    )
     _notify_status(
-        f"🎯 【お宝物件検出】 {len(matched_candidates)} 件の候補物件を検出しました。優先度上位 {stage1_total} 件を一次選抜しました。"
-    )
-
-    # 二次スクリーニング：種別別配信枠で選抜 (Issue #1327, #2279, #2495)
-    top_candidates = _select_two_stage_recommendations(
-        candidates_by_category,
-        category_quotas=effective_stage2_quotas,
-    )
-    logger.info(f"Stage 2 screening: Selected final {len(top_candidates)} recommendation properties.")
-    _notify_status(
-        f"✨ 【選抜完了】 一次選抜 {stage1_total} 件から最終配信対象 {len(top_candidates)} 件を選抜しました。\n"
+        f"✨ 【お宝物件検出】 {len(top_candidates)} 件の候補物件を検出しました"
+        f"（マルチトラック基準合致 {len(matched_candidates)} 件 / {track_hit_summary}）。\n"
         f"未生成の対象物件に対してAI定性評価（多面プロ鑑定・団長講評・レーティング）を生成して各Slackチャンネルへ配信します..."
     )
 
-    # Stage 2: 最終選抜された上位物件（最大20件）に対してのみAI定性評価・レポート生成と永続化（遅延生成）
+    # Stage 2: 最終選抜された上位物件に対してのみAI定性評価・レポート生成と永続化（遅延生成）
     # レートリミット対策インターバルおよび全体タイムアウトガードを適用
     report_cache: dict[str, dict] = {}
     stage2_start_time = time.time()
@@ -2340,7 +2864,8 @@ def send_recommendations(
 
     from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 
-    for idx, (priority, eval_rec, prop, reason) in enumerate(top_candidates, 1):
+    for entry in top_candidates:
+        _, eval_rec, prop, _ = entry[:4]
         elapsed = time.time() - stage2_start_time
         remaining_budget = MAX_STAGE2_DURATION_SEC - elapsed
         if remaining_budget <= 0:
@@ -2384,7 +2909,10 @@ def send_recommendations(
     sent_count = 0
     ai_excluded_count = 0
     channel_counts: dict[str, int] = {}
-    for _, eval_rec, prop, reason in top_candidates:
+    track_counts: dict[str, int] = {}
+    for entry in top_candidates:
+        _, eval_rec, prop, reason = entry[:4]
+        track_info = entry[4] if len(entry) >= 5 and isinstance(entry[4], dict) else {}
         cached_rep = report_cache.get(eval_rec.property_url)
         if isinstance(cached_rep, dict) and cached_rep.get("exclude_from_pickup"):
             ai_excluded_count += 1
@@ -2404,9 +2932,14 @@ def send_recommendations(
                     eval_rec.property_url,
                 )
                 continue
+        matched_tracks = list(track_info.get("matched_tracks") or [TRACK_ASSET_BARGAIN])
+        eval_rec.pickup_tracks = matched_tracks
+        eval_rec.primary_pickup_track = str(track_info.get("primary_track") or matched_tracks[0])
         if _dispatch_single_recommendation(eval_rec, prop, reason, report_data=cached_rep):
             sent_count += 1
             metrics.record_processed(1)
+            for tid in matched_tracks:
+                track_counts[tid] = track_counts.get(tid, 0) + 1
             if is_investment_type(eval_rec.property_type) or is_kenbiya_invest_kodate(eval_rec, prop):
                 ptype_key = _classify_investment_subchannel(eval_rec, prop)
             else:
@@ -2436,6 +2969,7 @@ def send_recommendations(
             "sent_count": sent_count,
             "failed_count": eligible_dispatch_count - sent_count,
             "channel_counts": channel_counts,
+            "track_counts": track_counts,
         }
     )
     if dispatch_all_failed:

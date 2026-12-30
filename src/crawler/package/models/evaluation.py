@@ -270,6 +270,10 @@ class PropertyEvaluation(models.Model):
     is_slack_notified = models.BooleanField(default=False, db_index=True, verbose_name="Slack通知済みフラグ")
     slack_notified_at = models.DateTimeField(null=True, blank=True, db_index=True, verbose_name="Slack日次配信日時")
     recommendation_reason = models.CharField(max_length=255, blank=True, default="", verbose_name="日次ピックアップ理由")
+    pickup_tracks = models.JSONField(default=list, blank=True, null=True, verbose_name="該当ピックアップトラック一覧")
+    primary_pickup_track = models.CharField(
+        max_length=32, blank=True, default="", db_index=True, verbose_name="主ピックアップトラック"
+    )
     duplicate_of = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL, related_name='duplicates', verbose_name="名寄せ先親評価レコード")
 
     # 公開ステータス管理 (Issue #665)
