@@ -65,6 +65,14 @@ ADCAST_PARSER_MODULE = "package.parser.adcastParser"
 TOHO_PARSER_MODULE = "package.parser.tohoParser"
 OHKURAYA_PARSER_MODULE = "package.parser.ohkurayaParser"
 OHKURAYA_MODEL_MODULE = "package.models.ohkuraya"
+MEC_PARSER_MODULE = "package.parser.mecParser"
+MEC_MODEL_MODULE = "package.models.mec"
+POLUS_PARSER_MODULE = "package.parser.polusParser"
+POLUS_MODEL_MODULE = "package.models.polus"
+CENTURY21_PARSER_MODULE = "package.parser.century21Parser"
+CENTURY21_MODEL_MODULE = "package.models.century21"
+FUKUYA_PARSER_MODULE = "package.parser.fukuyaParser"
+FUKUYA_MODEL_MODULE = "package.models.fukuya"
 
 
 HEIM_DETAIL_PATTERN = re.compile(
@@ -1043,6 +1051,127 @@ class UrlRouter:
             "parser_cls": "OhkurayaMansionParser",
             "model_module": OHKURAYA_MODEL_MODULE,
             "model_cls": "OhkurayaMansion",
+        },
+        # 三菱地所ハウスネット (Mec)
+        {
+            "pattern": re.compile(r"mec-h\.com/mansion/detail/"),
+            "site": "mec",
+            "property_type": "mansion",
+            "parser_module": MEC_PARSER_MODULE,
+            "parser_cls": "MecMansionParser",
+            "model_module": MEC_MODEL_MODULE,
+            "model_cls": "MecMansion",
+        },
+        {
+            "pattern": re.compile(r"mec-h\.com/house/detail/"),
+            "site": "mec",
+            "property_type": "kodate",
+            "parser_module": MEC_PARSER_MODULE,
+            "parser_cls": "MecKodateParser",
+            "model_module": MEC_MODEL_MODULE,
+            "model_cls": "MecKodate",
+        },
+        {
+            "pattern": re.compile(r"mec-h\.com/land/detail/"),
+            "site": "mec",
+            "property_type": "tochi",
+            "parser_module": MEC_PARSER_MODULE,
+            "parser_cls": "MecTochiParser",
+            "model_module": MEC_MODEL_MODULE,
+            "model_cls": "MecTochi",
+        },
+        {
+            "pattern": re.compile(r"mec-h\.com/biz/[A-Z][A-Za-z0-9]{5,}"),
+            "site": "mec",
+            "property_type": "apartment",
+            "parser_module": MEC_PARSER_MODULE,
+            "parser_cls": "MecInvestmentParser",
+            "model_module": MEC_MODEL_MODULE,
+            "model_cls": "MecInvestment",
+        },
+        # ポラス・ポラスネット中古 (Polus)
+        {
+            "pattern": re.compile(r"chuko\.polusnet\.com/detail\.php\?k="),
+            "site": "polus",
+            "property_type": "mansion",
+            "parser_module": POLUS_PARSER_MODULE,
+            "parser_cls": "PolusMansionParser",
+            "model_module": POLUS_MODEL_MODULE,
+            "model_cls": "PolusMansion",
+        },
+        {
+            "pattern": re.compile(r"chuko\.polusnet\.com/detail\.php\?k="),
+            "site": "polus",
+            "property_type": "kodate",
+            "parser_module": POLUS_PARSER_MODULE,
+            "parser_cls": "PolusKodateParser",
+            "model_module": POLUS_MODEL_MODULE,
+            "model_cls": "PolusKodate",
+        },
+        {
+            "pattern": re.compile(r"chuko\.polusnet\.com/detail\.php\?k="),
+            "site": "polus",
+            "property_type": "tochi",
+            "parser_module": POLUS_PARSER_MODULE,
+            "parser_cls": "PolusTochiParser",
+            "model_module": POLUS_MODEL_MODULE,
+            "model_cls": "PolusTochi",
+        },
+        # センチュリー21 (Century21)
+        {
+            "pattern": re.compile(r"century21\.jp/mansion/[^/]+/[^/]+/detail/"),
+            "site": "century21",
+            "property_type": "mansion",
+            "parser_module": CENTURY21_PARSER_MODULE,
+            "parser_cls": "Century21MansionParser",
+            "model_module": CENTURY21_MODEL_MODULE,
+            "model_cls": "Century21Mansion",
+        },
+        {
+            "pattern": re.compile(r"century21\.jp/kodate/[^/]+/[^/]+/detail/"),
+            "site": "century21",
+            "property_type": "kodate",
+            "parser_module": CENTURY21_PARSER_MODULE,
+            "parser_cls": "Century21KodateParser",
+            "model_module": CENTURY21_MODEL_MODULE,
+            "model_cls": "Century21Kodate",
+        },
+        {
+            "pattern": re.compile(r"century21\.jp/tochi/[^/]+/[^/]+/detail/"),
+            "site": "century21",
+            "property_type": "tochi",
+            "parser_module": CENTURY21_PARSER_MODULE,
+            "parser_cls": "Century21TochiParser",
+            "model_module": CENTURY21_MODEL_MODULE,
+            "model_cls": "Century21Tochi",
+        },
+        # 福屋不動産販売 (Fukuya)
+        {
+            "pattern": re.compile(r"fukuya-k\.co\.jp/(?:shutoken|kansai|chubu|kyushu)/mansion/"),
+            "site": "fukuya",
+            "property_type": "mansion",
+            "parser_module": FUKUYA_PARSER_MODULE,
+            "parser_cls": "FukuyaMansionParser",
+            "model_module": FUKUYA_MODEL_MODULE,
+            "model_cls": "FukuyaMansion",
+        },
+        {
+            "pattern": re.compile(r"fukuya-k\.co\.jp/(?:shutoken|kansai|chubu|kyushu)/ikkodate/"),
+            "site": "fukuya",
+            "property_type": "kodate",
+            "parser_module": FUKUYA_PARSER_MODULE,
+            "parser_cls": "FukuyaKodateParser",
+            "model_module": FUKUYA_MODEL_MODULE,
+            "model_cls": "FukuyaKodate",
+        },
+        {
+            "pattern": re.compile(r"fukuya-k\.co\.jp/(?:shutoken|kansai|chubu|kyushu)/land/"),
+            "site": "fukuya",
+            "property_type": "tochi",
+            "parser_module": FUKUYA_PARSER_MODULE,
+            "parser_cls": "FukuyaTochiParser",
+            "model_module": FUKUYA_MODEL_MODULE,
+            "model_cls": "FukuyaTochi",
         },
         # RE-Guide (Reguide)
         {

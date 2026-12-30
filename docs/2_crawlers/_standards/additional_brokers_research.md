@@ -128,13 +128,13 @@
 
 | 優先順 | 会社名 / ブランド | 2025年度規模感 | 確認済み一覧URL例 | Cloud疎通 / WAF | レンダリング / 確認結果 | `robots.txt` 全面拒否 |
 | :---: | :--- | :--- | :--- | :--- | :--- | :---: |
-| **1** | **三菱地所ハウスネット** (`mec`) | 3,816件 / 8,016億円 (13位) | `https://www.mec-h.com/mansion/area/13/list` | `200 OK` (CloudFront通過) | **完全SSR**（価格38件・面積157箇所/頁） | なし |
-| **2** | **オークラヤ住宅** (`ohkuraya`) | 累計12万件超・買取再販上位 | `https://www.ohkuraya.co.jp/search/area/tokyo23` | `200 OK` (WAFなし) | **完全SSR**（価格30件・面積32箇所/頁） | なし |
-| **3** | **ポラス（ポラスネット中古）** (`polus`) | 3,359件 / 954億円 (16位) | `https://www.chuko.polusnet.com/mansion/area/tokyo/` | `200 OK` (WAFなし) | **完全SSR**（価格34件/頁） | なし |
-| **4** | **JR東日本・伊藤忠の仲介** (`jichukai`) | 1,670件 / 1,141億円 (23位) | `https://www.ji-chukai.com/sale/search/area/pref_13/` | `200 OK` (WAFなし) | **完全SSR**（価格36件・面積70箇所/頁） | なし |
-| **5** | **福屋不動産販売** (`fukuya`) | 7,929件 / 1,497億円 (7位) | `https://www.fukuya-k.co.jp/mansion` | `200 OK` (WAFなし) | **完全SSR**（価格32件/頁） | なし |
-| **6** | **オープンハウス** (`openhouse`) | 取扱高上位常連 | `https://oh.openhouse-group.com/c-kodate/tokyo/area/` | `200 OK` (Akamai通過) | **Next.js SSR**（価格36件/頁・レート配慮） | なし |
-| **7** | **センチュリー21** (`century21`) | FC合計 30,028件 | `https://www.century21.jp/mansion/tokyo` | `200 OK` (CloudFront通過) | **完全SSR**（価格22件/頁・ポータル重複考慮） | なし |
+| **1** | **三菱地所ハウスネット** (`mec`) | 3,816件 / 8,016億円 (13位) | `https://www.mec-h.com/mansion/area/13/list` | `200 OK` (CloudFront通過) | **完全SSR・実装済み**（MS/戸建/土地/投資 4種別） | なし |
+| **2** | **オークラヤ住宅** (`ohkuraya`) | 累計12万件超・買取再販上位 | `https://www.ohkuraya.co.jp/search` | `200 OK` (WAFなし) | **完全SSR・実装済み**（全35頁/695件 100%検証済） | なし |
+| **3** | **ポラス（ポラスネット中古）** (`polus`) | 3,359件 / 954億円 (16位) | `https://www.chuko.polusnet.com/mansion/area/tokyo/` | `200 OK` (WAFなし) | **完全SSR・実装済み**（全3都県/266件 100%検証済） | なし |
+| **4** | **JR東日本・伊藤忠の仲介** (`jichukai`) | 1,670件 / 1,141億円 (23位) | `https://www.ji-chukai.com/sale/search/area/pref_13/` | `200 OK` (WAFなし) | **JS非同期描画 (`es_adv_list_skeleton`) のため見送り** | なし |
+| **5** | **福屋不動産販売** (`fukuya`) | 7,929件 / 1,497億円 (7位) | `https://www.fukuya-k.co.jp/shutoken/mansion/tokyo/shinjuku-ku/search` | `200 OK` (WAFなし) | **完全SSR・実装済み**（MS/戸建/土地 3種別 100%検証済） | なし |
+| **6** | **オープンハウス** (`openhouse`) | 取扱高上位常連 | `https://oh.openhouse-group.com/c-kodate/tokyo/area/` | `200 OK` (Akamai通過) | **会員ログイン必須 Paywall (`.is-paywall-*`) のため見送り** | なし |
+| **7** | **センチュリー21** (`century21`) | FC合計 30,028件 | `https://www.century21.jp/mansion/tokyo` | `200 OK` (CloudFront通過) | **完全SSR・実装済み**（首都圏4都県/121件 100%検証済） | なし |
 
 ### 8.2 Tier 2: Cloud 直接接続 OK（地方・買取再販・検索構造要追加確認）（8社）
 
