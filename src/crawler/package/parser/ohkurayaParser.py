@@ -81,9 +81,32 @@ class OhkurayaMansionParser(MansionParserBase):
         next_tag = response.select_one(
             'a.c-pagination__next, a[rel="next"], li.next a, a.next, .pagination a.next'
         )
-        if next_tag is not None and next_tag.get("href"):
-            return urljoin(self.BASE_URL, str(next_tag["href"]))
+        if next_tag is not None:
+            href = next_tag.get("href")
+            if href:
+                return urljoin(self.BASE_URL, str(href))
         return self._find_next_by_text(response)
+
+    @staticmethod
+    def _extract_dl_specs(response: BeautifulSoup, specs: dict[str, str]) -> None:
+        for dt in response.find_all("dt"):
+            dd = dt.find_next_sibling("dd")
+            if dd is None:
+                continue
+            key = _clean_key(dt.get_text(" ", strip=True))
+            if key and key not in specs:
+                specs[key] = dd.get_text(" ", strip=True)
+
+    @staticmethod
+    def _extract_table_specs(response: BeautifulSoup, specs: dict[str, str]) -> None:
+        for tr in response.find_all("tr"):
+            th = tr.find("th")
+            td = tr.find("td")
+            if th is None or td is None:
+                continue
+            key = _clean_key(th.get_text(" ", strip=True))
+            if key and key not in specs:
+                specs[key] = td.get_text(" ", strip=True)
 
     def _get_specs(self, response: BeautifulSoup) -> dict[str, str]:
         cached = getattr(response, "_cached_specs", None)
@@ -91,23 +114,8 @@ class OhkurayaMansionParser(MansionParserBase):
             return cached
 
         specs: dict[str, str] = {}
-        for dt in response.find_all("dt"):
-            dd = dt.find_next_sibling("dd")
-            if dd:
-                key = _clean_key(dt.get_text(" ", strip=True))
-                val = dd.get_text(" ", strip=True)
-                if key and key not in specs:
-                    specs[key] = val
-
-        for tr in response.find_all("tr"):
-            th = tr.find("th")
-            td = tr.find("td")
-            if th and td:
-                key = _clean_key(th.get_text(" ", strip=True))
-                val = td.get_text(" ", strip=True)
-                if key and key not in specs:
-                    specs[key] = val
-
+        self._extract_dl_specs(response, specs)
+        self._extract_table_specs(response, specs)
         response._cached_specs = specs
         return specs
 
@@ -117,7 +125,9 @@ class OhkurayaMansionParser(MansionParserBase):
             if specs.get(key):
                 return specs[key].strip()
         h1 = response.find("h1")
-        return h1.get_text(" ", strip=True) if h1 else ""
+        if h1 is not None:
+            return h1.get_text(" ", strip=True)
+        return ""
 
     def _parsePriceStr(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
