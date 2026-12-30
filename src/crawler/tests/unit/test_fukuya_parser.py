@@ -58,7 +58,7 @@ def test_fukuya_guards_and_router():
 
 
 @pytest.mark.asyncio
-async def test_fukuya_nationwide_3stage_hierarchy():
+async def test_fukuya_nationwide_hierarchy_and_pagenavi():
     mp = FukuyaMansionParser()
     root_html = """
     <html><body>
@@ -69,15 +69,18 @@ async def test_fukuya_nationwide_3stage_hierarchy():
     """
     areas = [u async for u in mp.parseRootPage(BeautifulSoup(root_html, "html.parser"))]
     assert areas == [
-        "https://www.fukuya-k.co.jp/shutoken/mansion/tokyo/area",
-        "https://www.fukuya-k.co.jp/kansai/mansion/osaka/area",
-        "https://www.fukuya-k.co.jp/fukuoka/mansion/fukuoka/area",
+        "https://www.fukuya-k.co.jp/shutoken/mansion/tokyo/area/all",
+        "https://www.fukuya-k.co.jp/kansai/mansion/osaka/area/all",
+        "https://www.fukuya-k.co.jp/fukuoka/mansion/fukuoka/area/all",
     ]
-    area_html = """
+    navi_html = """
     <html><body>
-      <a href="/fukuoka/mansion/fukuoka/fukuoka-shi-chuo-ku/search">福岡市中央区</a>
+      <ul class="pageNaviItem">
+        <li class="pageNaviList"><a class="pageNaviItemBtn act" href="https://www.fukuya-k.co.jp/kansai/mansion/osaka/area/all?page=1">1</a></li>
+        <li class="pageNaviList"><a class="pageNaviItemBtn" href="https://www.fukuya-k.co.jp/kansai/mansion/osaka/area/all?page=2">2</a></li>
+      </ul>
     </body></html>
     """
-    lists = [u async for u in mp.parseAreaPage(BeautifulSoup(area_html, "html.parser"))]
-    assert lists == ["https://www.fukuya-k.co.jp/fukuoka/mansion/fukuoka/fukuoka-shi-chuo-ku/search"]
+    nxt = await mp.parseNextPage(BeautifulSoup(navi_html, "html.parser"))
+    assert nxt == "https://www.fukuya-k.co.jp/kansai/mansion/osaka/area/all?page=2"
 

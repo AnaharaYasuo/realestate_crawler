@@ -9,9 +9,9 @@
 - **文字コード**: `utf-8`
 - **対象エリア**: 全国展開エリア 14 都府県（`shutoken` / `kansai` / `fukuoka`: 東京・埼玉・千葉・神奈川・大阪・兵庫・京都・奈良・滋賀・三重・和歌山・岡山・福岡・佐賀）
 
-## 2. 物件種別ごとの全国 3 段階クロール構造
+## 2. 物件種別ごとの全国 2 段階クロール構造
 
-`/{category}`（`parseRootPage` → 全国 14 都府県 `/area`）➔ `/{region}/{category}/{pref}/area`（`parseAreaPage` → 市区町村 `/search`）➔ `/{region}/{category}/{pref}/{city}/search`（`parsePropertyListPage` + `parseNextPage` → 詳細URL）の 3 段階構成。
+`/{category}`（`parseRootPage` → 全国 14 都府県 `/{region}/{category}/{pref}/area/all`）➔ `/{region}/{category}/{pref}/area/all`（`parsePropertyListPage` + `parseNextPage`（`ul.pageNaviItem a.act` の次兄弟 `li > a`）→ 全ページ詳細URL）の 2 段階構成。
 
 | 物件種別 (`property_type`) | モデルクラス | 全国開始URL | 詳細URLパターン |
 | :--- | :--- | :--- | :--- |

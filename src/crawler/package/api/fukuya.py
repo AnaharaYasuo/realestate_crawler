@@ -43,7 +43,7 @@ class ParseFukuyaMansionStartAsync(ParseMiddlePageAsyncBase):
     def _getLocalPararellLimit(self): return MIDDLE_PARALLEL_LIMIT
     def _getCloudPararellLimit(self): return MIDDLE_PARALLEL_LIMIT
     def _getTimeOutSecond(self): return 600
-    def _getApiKey(self): return API_KEY_FUKUYA_MANSION_AREA
+    def _getApiKey(self): return API_KEY_FUKUYA_MANSION_LIST
 
 
 class ParseFukuyaMansionAreaAsync(ParseMiddlePageAsyncBase):
@@ -85,7 +85,7 @@ class ParseFukuyaKodateStartAsync(ParseMiddlePageAsyncBase):
     def _getLocalPararellLimit(self): return MIDDLE_PARALLEL_LIMIT
     def _getCloudPararellLimit(self): return MIDDLE_PARALLEL_LIMIT
     def _getTimeOutSecond(self): return 600
-    def _getApiKey(self): return API_KEY_FUKUYA_KODATE_AREA
+    def _getApiKey(self): return API_KEY_FUKUYA_KODATE_LIST
 
 
 class ParseFukuyaKodateAreaAsync(ParseMiddlePageAsyncBase):
@@ -127,7 +127,7 @@ class ParseFukuyaTochiStartAsync(ParseMiddlePageAsyncBase):
     def _getLocalPararellLimit(self): return MIDDLE_PARALLEL_LIMIT
     def _getCloudPararellLimit(self): return MIDDLE_PARALLEL_LIMIT
     def _getTimeOutSecond(self): return 600
-    def _getApiKey(self): return API_KEY_FUKUYA_TOCHI_AREA
+    def _getApiKey(self): return API_KEY_FUKUYA_TOCHI_LIST
 
 
 class ParseFukuyaTochiAreaAsync(ParseMiddlePageAsyncBase):

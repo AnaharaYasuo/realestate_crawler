@@ -373,7 +373,7 @@ class PolusTochiParser(PolusBaseParser, TochiParserBase):
         item.youseki = self._parseYouseki(response, specs)
         setsudou = self._parseSetsudou(response, specs)
         item.roadStructure = setsudou
-        m_w = re.search(r"(?<!\d)(\d+(?:\.\d+)?)\s*m", setsudou)
+        m_w = re.search(r"(\d+(?:\.\d+)?)m", "".join(setsudou.split()))
         if m_w:
             item.roadWidth = Decimal(m_w.group(1))
             item.roadWidthStr = f"{m_w.group(1)}m"

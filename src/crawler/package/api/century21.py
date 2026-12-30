@@ -17,8 +17,8 @@ from package.parser.century21Parser import (
     Century21TochiParser,
 )
 
-DETAIL_PARALLEL_LIMIT = 3
-MIDDLE_PARALLEL_LIMIT = 3
+DETAIL_PARALLEL_LIMIT = 2
+MIDDLE_PARALLEL_LIMIT = 1
 
 
 class ParseCentury21MansionDetailFuncAsync(ParseDetailPageAsyncBase):

@@ -59,20 +59,21 @@ class FukuyaBaseParser(ParserBase):
         return "utf-8"
 
     async def parseRootPage(self, response: BeautifulSoup):
-        """Extract nationwide prefecture area URLs from /{category} top page."""
+        """Extract nationwide prefecture-wide /area/all listing URLs from /{category} top page."""
         seen: set[str] = set()
         pat = re.compile(rf"/(?:shutoken|kansai|fukuoka|chubu|kyushu)/{self.CATEGORY_SLUG}/[a-z]+/area(?:\?|$)")
         for a in response.find_all("a", href=pat):
             href = a.get("href")
             if not href:
                 continue
-            full_url = urljoin(self.BASE_URL, str(href)).split("?")[0].split("#")[0]
-            if full_url not in seen:
-                seen.add(full_url)
-                yield full_url
+            area_url = urljoin(self.BASE_URL, str(href)).split("?")[0].split("#")[0].rstrip("/")
+            all_url = f"{area_url}/all"
+            if all_url not in seen:
+                seen.add(all_url)
+                yield all_url
 
     async def parseAreaPage(self, response: BeautifulSoup):
-        """Extract municipality /search URLs from a prefecture /area page."""
+        """Extract municipality /search URLs from a prefecture /area page (compat helper)."""
         seen: set[str] = set()
         pat = re.compile(rf"/(?:shutoken|kansai|fukuoka|chubu|kyushu)/{self.CATEGORY_SLUG}/[^/]+/[^/]+/search(?:\?|$)")
         for a in response.find_all("a", href=pat):
@@ -96,6 +97,20 @@ class FukuyaBaseParser(ParserBase):
                 price = self._extract_card_price(a)
                 yield ListItem(url=full_url, price=price)
 
+    def _find_next_by_pagenavi(self, response: BeautifulSoup) -> str:
+        act = response.select_one("ul.pageNaviItem a.act")
+        if act is None or act.parent is None:
+            return ""
+        nxt_li = act.parent.find_next_sibling("li")
+        if nxt_li is None:
+            return ""
+        nxt_a = nxt_li.find("a")
+        if nxt_a is not None:
+            href = nxt_a.get("href")
+            if href and not str(href).startswith(("#", "javascript:")):
+                return urljoin(self.BASE_URL, str(href))
+        return ""
+
     def _find_next_by_text(self, response: BeautifulSoup) -> str:
         for a in response.find_all("a", href=True):
             text = a.get_text(strip=True)
@@ -106,6 +121,9 @@ class FukuyaBaseParser(ParserBase):
         return ""
 
     async def parseNextPage(self, response: BeautifulSoup) -> str:
+        navi_next = self._find_next_by_pagenavi(response)
+        if navi_next:
+            return navi_next
         next_tag = response.select_one('a[rel="next"], li.next a, a.next, .pagination a.next')
         if next_tag is not None:
             href = next_tag.get("href")
