@@ -187,6 +187,32 @@ def _compute_annual_cf_man(eval_rec: PropertyEvaluation) -> float | None:
     return round(raw / 10_000.0, 2) if abs(raw) >= 100_000.0 else round(raw, 2)
 
 
+def _extract_pickup_tracks(
+    eval_rec: PropertyEvaluation,
+    is_notified: bool,
+) -> tuple[list[str], str]:
+    raw_tracks = getattr(eval_rec, "pickup_tracks", None)
+    cleaned = (
+        [str(t).strip() for t in raw_tracks if str(t or "").strip()]
+        if isinstance(raw_tracks, (list, tuple))
+        else []
+    )
+    primary_track = _to_str(getattr(eval_rec, "primary_pickup_track", ""), 32)
+    ordered = [primary_track, *cleaned] if primary_track else cleaned
+    normalized_tracks = list(dict.fromkeys(ordered))
+    if not normalized_tracks and is_notified:
+        normalized_tracks = ["asset_bargain"]
+    resolved_primary = primary_track or (normalized_tracks[0] if normalized_tracks else "")
+    return normalized_tracks, resolved_primary
+
+
+def _resolve_slack_notified_at(eval_rec: PropertyEvaluation, is_notified: bool) -> Any:
+    notified_at = getattr(eval_rec, "slack_notified_at", None)
+    if notified_at is not None:
+        return notified_at
+    return getattr(eval_rec, "analyzed_at", None) if is_notified else None
+
+
 def _build_index_defaults(
     eval_rec: PropertyEvaluation,
     prop: Any,
@@ -237,20 +263,7 @@ def _build_index_defaults(
     )
 
     is_notified = bool(getattr(eval_rec, "is_slack_notified", False))
-    raw_tracks = getattr(eval_rec, "pickup_tracks", None)
-    normalized_tracks: list[str] = []
-    if isinstance(raw_tracks, (list, tuple)):
-        for t in raw_tracks:
-            ts = str(t or "").strip()
-            if ts and ts not in normalized_tracks:
-                normalized_tracks.append(ts)
-    primary_track = _to_str(getattr(eval_rec, "primary_pickup_track", ""), 32)
-    if primary_track and primary_track not in normalized_tracks:
-        normalized_tracks.insert(0, primary_track)
-    if not normalized_tracks and is_notified:
-        normalized_tracks = ["asset_bargain"]
-    if not primary_track and normalized_tracks:
-        primary_track = normalized_tracks[0]
+    normalized_tracks, primary_track = _extract_pickup_tracks(eval_rec, is_notified)
 
     return {
         "company": _to_str(eval_rec.company, 50).lower(),
@@ -293,14 +306,7 @@ def _build_index_defaults(
         "is_published": bool(eval_rec.is_published) and eval_rec.duplicate_of_id is None,
         "delisted_at": None if eval_rec.is_published else datetime.datetime.now(datetime.UTC),
         "is_slack_notified": is_notified,
-        "slack_notified_at": (
-            getattr(eval_rec, "slack_notified_at", None)
-            or (
-                getattr(eval_rec, "analyzed_at", None)
-                if is_notified
-                else None
-            )
-        ),
+        "slack_notified_at": _resolve_slack_notified_at(eval_rec, is_notified),
         "recommendation_reason": _to_str(getattr(eval_rec, "recommendation_reason", ""), 255),
         "pickup_tracks": normalized_tracks,
         "primary_pickup_track": primary_track,

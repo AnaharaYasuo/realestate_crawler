@@ -647,6 +647,47 @@ def _validate_single_track(track_key: str, raw_track: Any, base: TrackFilterSett
     )
 
 
+def _validate_categories_section(
+    raw_categories: Any,
+    base_categories: dict[str, CategoryFilterSettings],
+) -> dict[str, CategoryFilterSettings]:
+    if raw_categories is not None and not isinstance(raw_categories, dict):
+        raise FilterConfigValidationError("categories must be an object")
+
+    categories: dict[str, CategoryFilterSettings] = copy.deepcopy(base_categories)
+    if not raw_categories:
+        return categories
+
+    unknown_cats = set(raw_categories.keys()) - set(CATEGORY_ORDER)
+    if unknown_cats:
+        raise FilterConfigValidationError(f"Unknown category keys: {sorted(unknown_cats)}")
+    for cat_key, raw_cat in raw_categories.items():
+        categories[cat_key] = _validate_single_category(cat_key, raw_cat, base_categories[cat_key])
+    return categories
+
+
+def _validate_tracks_section(
+    raw_tracks: Any,
+    base_tracks: dict[str, TrackFilterSettings],
+) -> dict[str, TrackFilterSettings]:
+    if raw_tracks is not None and not isinstance(raw_tracks, dict):
+        raise FilterConfigValidationError("tracks must be an object")
+
+    default_tracks = _default_tracks_map()
+    tracks: dict[str, TrackFilterSettings] = {
+        tid: copy.deepcopy(base_tracks.get(tid, default_tracks[tid])) for tid in TRACK_ORDER
+    }
+    if not raw_tracks:
+        return tracks
+
+    unknown_tracks = set(raw_tracks.keys()) - set(TRACK_ORDER)
+    if unknown_tracks:
+        raise FilterConfigValidationError(f"Unknown track keys: {sorted(unknown_tracks)}")
+    for track_key, raw_track in raw_tracks.items():
+        tracks[track_key] = _validate_single_track(track_key, raw_track, tracks[track_key])
+    return tracks
+
+
 def validate_and_build_filter_config(
     payload: dict[str, Any] | None,
     *,
@@ -664,33 +705,8 @@ def validate_and_build_filter_config(
         raise FilterConfigValidationError(f"Unknown top-level config sections: {sorted(unknown_top)}")
 
     common = _validate_common_section(payload.get(_SECTION_COMMON), base.common)
-
-    raw_categories = payload.get(_SECTION_CATEGORIES)
-    if raw_categories is not None and not isinstance(raw_categories, dict):
-        raise FilterConfigValidationError("categories must be an object")
-
-    categories: dict[str, CategoryFilterSettings] = copy.deepcopy(base.categories)
-    if raw_categories:
-        unknown_cats = set(raw_categories.keys()) - set(CATEGORY_ORDER)
-        if unknown_cats:
-            raise FilterConfigValidationError(f"Unknown category keys: {sorted(unknown_cats)}")
-        for cat_key, raw_cat in raw_categories.items():
-            categories[cat_key] = _validate_single_category(cat_key, raw_cat, base.categories[cat_key])
-
-    raw_tracks = payload.get(_SECTION_TRACKS)
-    if raw_tracks is not None and not isinstance(raw_tracks, dict):
-        raise FilterConfigValidationError("tracks must be an object")
-
-    default_tracks = _default_tracks_map()
-    tracks: dict[str, TrackFilterSettings] = {
-        tid: copy.deepcopy(base.tracks.get(tid, default_tracks[tid])) for tid in TRACK_ORDER
-    }
-    if raw_tracks:
-        unknown_tracks = set(raw_tracks.keys()) - set(TRACK_ORDER)
-        if unknown_tracks:
-            raise FilterConfigValidationError(f"Unknown track keys: {sorted(unknown_tracks)}")
-        for track_key, raw_track in raw_tracks.items():
-            tracks[track_key] = _validate_single_track(track_key, raw_track, tracks[track_key])
+    categories = _validate_categories_section(payload.get(_SECTION_CATEGORIES), base.categories)
+    tracks = _validate_tracks_section(payload.get(_SECTION_TRACKS), base.tracks)
 
     return RecommendationFilterSettings(common=common, categories=categories, tracks=tracks)
 

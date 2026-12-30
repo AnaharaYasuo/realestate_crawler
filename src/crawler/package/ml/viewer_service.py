@@ -582,7 +582,7 @@ def _compute_daily_picks_summary(
 def _compute_pickup_track_counts(
     base_published: QuerySet[ViewerPropertyIndex],
 ) -> dict[str, int]:
-    track_counts: dict[str, int] = {tid: 0 for tid in _PICKUP_TRACK_ORDER}
+    track_counts: dict[str, int] = dict.fromkeys(_PICKUP_TRACK_ORDER, 0)
     daily_qs = base_published.filter(is_anomaly=False, is_slack_notified=True)
     for raw_tracks, primary_track in daily_qs.values_list("pickup_tracks", "primary_pickup_track"):
         for tid in _resolve_pickup_tracks(raw_tracks, primary_track, True):
@@ -614,7 +614,7 @@ def _get_global_viewer_summary(
     pickup_track_counts = (
         _compute_pickup_track_counts(base_published)
         if daily_picks_count > 0
-        else {tid: 0 for tid in _PICKUP_TRACK_ORDER}
+        else dict.fromkeys(_PICKUP_TRACK_ORDER, 0)
     )
 
     computed = {
@@ -629,6 +629,28 @@ def _get_global_viewer_summary(
             _SUMMARY_CACHE_DATA = dict(computed)
             _SUMMARY_CACHE_TS = time.monotonic()
     return computed
+
+
+def _matches_page_filters(
+    idx: ViewerPropertyIndex,
+    triage: ViewerPropertyTriage | None,
+    tab: str,
+    item: dict[str, Any],
+    normalized_track: str,
+) -> bool:
+    if not _matches_tab(idx, triage, tab, item["qualificationTier"]):
+        return False
+    return normalized_track not in _VALID_PICKUP_TRACKS or normalized_track in item["pickupTracks"]
+
+
+def _compute_item_status_increments(
+    idx: ViewerPropertyIndex,
+    triage: ViewerPropertyTriage | None,
+) -> tuple[int, int]:
+    if idx.is_anomaly:
+        return 0, 0
+    triage_status = triage.status if triage else STATUS_UNREVIEWED
+    return int(triage_status == STATUS_UNREVIEWED), int((idx.price_drop_count or 0) > 0)
 
 
 def _collect_indexed_page(
@@ -659,21 +681,17 @@ def _collect_indexed_page(
             profile_dict,
             include_ai_report=is_daily_picks_mode,
         )
-        if item["qualificationTier"] == TIER_NEAR_PASS:
-            near_pass_count += 1
-        if not _matches_tab(idx, triage, tab, item["qualificationTier"]):
-            continue
-        if normalized_track in _VALID_PICKUP_TRACKS and normalized_track not in item["pickupTracks"]:
+        near_pass_count += int(item["qualificationTier"] == TIER_NEAR_PASS)
+        if not _matches_page_filters(idx, triage, tab, item, normalized_track):
             continue
         if len(matched) >= clamped_limit:
             has_more = True
             break
         matched.append(item)
         last_idx = idx
-        if not idx.is_anomaly:
-            triage_status = triage.status if triage else STATUS_UNREVIEWED
-            unreviewed_count += int(triage_status == STATUS_UNREVIEWED)
-            price_dropped_count += int((idx.price_drop_count or 0) > 0)
+        unrev_inc, drop_inc = _compute_item_status_increments(idx, triage)
+        unreviewed_count += unrev_inc
+        price_dropped_count += drop_inc
 
     return matched, has_more, last_idx, near_pass_count, unreviewed_count, price_dropped_count
 
@@ -728,9 +746,12 @@ def query_viewer_properties_indexed(
     needs_wide_window = (
         tab not in ("", "all", "daily_picks") or profile_dict is not None or has_track_filter
     )
-    fetch_window = clamped_limit * 4 + 1 if has_track_filter else (
-        clamped_limit * 3 + 1 if needs_wide_window else clamped_limit + 1
-    )
+    if has_track_filter:
+        fetch_window = clamped_limit * 4 + 1
+    elif needs_wide_window:
+        fetch_window = clamped_limit * 3 + 1
+    else:
+        fetch_window = clamped_limit + 1
 
     (
         matched,

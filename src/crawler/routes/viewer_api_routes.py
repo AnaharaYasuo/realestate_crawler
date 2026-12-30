@@ -662,6 +662,32 @@ def _query_evaluations(
     return [fetched[eid] for eid in eval_ids if eid in fetched]
 
 
+def _build_matching_legacy_record(
+    ev: PropertyEvaluation,
+    props_by_eval_id: dict[int, Any],
+    *,
+    has_track: bool,
+    normalized_track: str,
+    needle: str,
+) -> _ResolvedRecord | None:
+    if has_track and normalized_track not in _resolve_legacy_pickup_tracks(ev):
+        return None
+    prop = props_by_eval_id.get(ev.id)
+    if prop is None:
+        return None
+    pref, city = _extract_prefecture_and_city(prop)
+    rec = _ResolvedRecord(
+        evaluation=ev,
+        prop=prop,
+        prefecture=pref,
+        city=city,
+        routes=_extract_routes(prop),
+    )
+    if needle and not _matches_search_query(rec, needle):
+        return None
+    return rec
+
+
 def _fetch_viewer_properties(
     *,
     company: str,
@@ -689,21 +715,14 @@ def _fetch_viewer_properties(
     needle = query_text.lower()
 
     for ev in evaluations:
-        if has_track and normalized_track not in _resolve_legacy_pickup_tracks(ev):
-            continue
-        prop = props_by_eval_id.get(ev.id)
-        if prop is None:
-            continue
-        pref, city = _extract_prefecture_and_city(prop)
-        routes = _extract_routes(prop)
-        rec = _ResolvedRecord(
-            evaluation=ev,
-            prop=prop,
-            prefecture=pref,
-            city=city,
-            routes=routes,
+        rec = _build_matching_legacy_record(
+            ev,
+            props_by_eval_id,
+            has_track=has_track,
+            normalized_track=normalized_track,
+            needle=needle,
         )
-        if needle and not _matches_search_query(rec, needle):
+        if rec is None:
             continue
         records.append(rec)
         if len(records) >= limit:

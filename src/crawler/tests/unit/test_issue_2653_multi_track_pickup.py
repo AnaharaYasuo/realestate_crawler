@@ -411,6 +411,83 @@ def test_build_candidate_exclude_q_relaxes_first_stage_gate_when_non_bargain_tra
     assert "is_first_stage_passed" in str(q_only)
 
 
+def test_fetch_recommendation_candidates_includes_non_bargain_track_candidates_only():
+    from package.models.evaluation import PropertyPriceHistory
+
+    now = datetime.datetime.now(datetime.UTC)
+    PropertyEvaluation.objects.filter(property_url__startswith="https://example.com/fetch2653/").delete()
+    PropertyPriceHistory.objects.filter(property_url__startswith="https://example.com/fetch2653/").delete()
+    try:
+        ev_unqualified = PropertyEvaluation.objects.create(
+            company="homes",
+            property_type="investmentapartment",
+            property_id=9101,
+            property_url="https://example.com/fetch2653/unqualified",
+            is_published=True,
+            is_slack_notified=False,
+            needs_recrawl=False,
+            is_first_stage_passed=False,
+            first_stage_predicted_price=4000,
+            analyzed_at=now,
+        )
+        ev_high_cf = PropertyEvaluation.objects.create(
+            company="kenbiya",
+            property_type="investmentapartment",
+            property_id=9102,
+            property_url="https://example.com/fetch2653/high-cf",
+            is_published=True,
+            is_slack_notified=False,
+            needs_recrawl=False,
+            is_first_stage_passed=False,
+            first_stage_predicted_price=5000,
+            expected_net_yield=9.2,
+            dscr=1.55,
+            analyzed_at=now,
+        )
+        ev_sekisan = PropertyEvaluation.objects.create(
+            company="rakumachi",
+            property_type="investmentapartment",
+            property_id=9103,
+            property_url="https://example.com/fetch2653/sekisan",
+            is_published=True,
+            is_slack_notified=False,
+            needs_recrawl=False,
+            is_first_stage_passed=False,
+            first_stage_predicted_price=6000,
+            sekisan_ratio=128.0,
+            analyzed_at=now,
+        )
+        ev_drop = PropertyEvaluation.objects.create(
+            company="homes",
+            property_type="mansion",
+            property_id=9104,
+            property_url="https://example.com/fetch2653/price-drop",
+            is_published=True,
+            is_slack_notified=False,
+            needs_recrawl=False,
+            is_first_stage_passed=False,
+            first_stage_predicted_price=4800,
+            analyzed_at=now,
+        )
+        PropertyPriceHistory.objects.create(
+            property_url=ev_drop.property_url,
+            company="homes",
+            property_type="mansion",
+            old_price=5200,
+            new_price=4800,
+            price_diff=-400,
+        )
+        cands = sr._fetch_recommendation_candidates(limit=500)
+        urls = {c.property_url for c in cands}
+        assert ev_unqualified.property_url not in urls
+        assert ev_high_cf.property_url in urls
+        assert ev_sekisan.property_url in urls
+        assert ev_drop.property_url in urls
+    finally:
+        PropertyPriceHistory.objects.filter(property_url__startswith="https://example.com/fetch2653/").delete()
+        PropertyEvaluation.objects.filter(property_url__startswith="https://example.com/fetch2653/").delete()
+
+
 # ---------------------------------------------------------------------------
 # 3. DB 永続化・ViewerPropertyIndex 同期・Viewer API 絞り込み＆集計
 # ---------------------------------------------------------------------------

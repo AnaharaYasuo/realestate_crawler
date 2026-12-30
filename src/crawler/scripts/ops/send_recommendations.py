@@ -1594,7 +1594,7 @@ _TRACK_BADGE_MAP: dict[str, str] = {
 
 
 def _safe_num(val: Any) -> float | None:
-    if val is None or isinstance(val, bool):
+    if val is None or isinstance(val, bool) or not isinstance(val, (int, float, Decimal, str)):
         return None
     try:
         parsed = float(val)
@@ -1865,11 +1865,15 @@ def _evaluate_candidate_tracks(
         "priority": 0.0,
     }
     cfg = filter_config or get_default_recommendation_filter_config()
-    asking_price = getattr(prop, "price", 0)
-    asking_price_man = normalize_asking_price_man(asking_price) if (asking_price and asking_price > 0) else 0
-    pred_price = float(
-        getattr(eval_rec, "second_stage_predicted_price", None)
-        or getattr(eval_rec, "first_stage_predicted_price", None)
+    raw_asking_num = _safe_num(getattr(prop, "price", None))
+    asking_price_man = (
+        normalize_asking_price_man(raw_asking_num)
+        if (raw_asking_num is not None and raw_asking_num > 0)
+        else 0
+    )
+    pred_price = (
+        _safe_num(getattr(eval_rec, "second_stage_predicted_price", None))
+        or _safe_num(getattr(eval_rec, "first_stage_predicted_price", None))
         or 0.0
     )
     matched_tracks: list[str] = []
@@ -1889,7 +1893,7 @@ def _evaluate_candidate_tracks(
     if cfg.common.exclude_already_reported and is_report_generated(eval_rec):
         if not matched_tracks:
             return empty
-    elif asking_price and asking_price > 0 and not _check_category_filter_exclusion(eval_rec, prop, cfg) and not _check_common_hard_filter_exclusion(eval_rec, prop, cfg):
+    elif asking_price_man > 0 and not _check_category_filter_exclusion(eval_rec, prop, cfg) and not _check_common_hard_filter_exclusion(eval_rec, prop, cfg):
         # Track 2: 高CF・高利回り
         ok_cf, reason_cf, prio_cf = _evaluate_high_cf_track(eval_rec, prop, asking_price_man, cfg)
         if ok_cf:
@@ -2534,22 +2538,79 @@ def _build_candidate_exclude_q(cfg: RecommendationFilterSettings):
     return exclude_q
 
 
+def _build_high_cf_include_q(high_cf_cfg):
+    from django.db.models import Q
+
+    cf_q = Q()
+    ny_bounds = [
+        v
+        for v in (high_cf_cfg.min_net_yield_apartment_pct, high_cf_cfg.min_net_yield_kodate_pct)
+        if v is not None
+    ]
+    if ny_bounds:
+        cf_q |= Q(expected_net_yield__gte=min(ny_bounds))
+    if high_cf_cfg.min_dscr is not None:
+        cf_q |= Q(dscr__gte=high_cf_cfg.min_dscr)
+    if high_cf_cfg.min_dcf_discount_pct is not None:
+        cf_q |= Q(dcf_theoretical_price__gt=0)
+    return cf_q
+
+
+def _build_candidate_track_include_q(cfg: RecommendationFilterSettings):
+    """有効な戦略トラックのいずれかに該当する候補のみを DB 事前抽出する Q 条件を構築する (Issue #2653)。"""
+    from django.db.models import Exists, F, OuterRef, Q
+    from package.models.evaluation import PropertyPriceHistory
+
+    clauses = []
+    bargain_cfg = cfg.get_track(TRACK_ASSET_BARGAIN)
+    if bargain_cfg.enabled:
+        clauses.append(Q(is_first_stage_passed=True))
+
+    high_cf_cfg = cfg.get_track(TRACK_HIGH_CF)
+    if high_cf_cfg.enabled:
+        cf_q = _build_high_cf_include_q(high_cf_cfg)
+        if cf_q:
+            clauses.append(cf_q)
+
+    sekisan_cfg = cfg.get_track(TRACK_SEKISAN_OVER)
+    if sekisan_cfg.enabled:
+        min_sekisan = sekisan_cfg.min_sekisan_ratio_pct or 100.0
+        clauses.append(Q(sekisan_ratio__gte=min_sekisan))
+
+    drop_cfg = cfg.get_track(TRACK_PRICE_DROP)
+    if drop_cfg.enabled:
+        price_drop_subq = PropertyPriceHistory.objects.filter(
+            property_url=OuterRef("property_url"),
+            new_price__lt=F("old_price"),
+        )
+        clauses.append(Q(Exists(price_drop_subq)))
+
+    if not clauses:
+        return Q(is_first_stage_passed=True)
+    combined = clauses[0]
+    for clause in clauses[1:]:
+        combined |= clause
+    return combined
+
+
 def _fetch_recommendation_candidates(
     limit: int = 8000,
     filter_config: RecommendationFilterSettings | None = None,
 ):
     """
-    全種別の候補をバランスよく取得する (Issue #1087, #1343, #1887, #2316, #2495)
+    全種別の候補をバランスよく取得する (Issue #1087, #1343, #1887, #2316, #2495, #2653)
     住居系（マンション、戸建て、土地）と投資系（区分、一棟、戸建て）のそれぞれについて
-    一次スクリーニング合格済み・非重複・DB事前ハードフィルタ通過済みの最新公開物件をロードし、
+    有効な戦略トラックの事前条件・非重複・DB事前ハードフィルタ通過済みの最新公開物件をロードし、
     不適格レコードによる取得枠の圧迫を防ぐ。
     """
     cfg = filter_config or get_default_recommendation_filter_config()
     lookback_cutoff = timezone.now() - datetime.timedelta(days=cfg.common.lookback_days)
     exclude_q = _build_candidate_exclude_q(cfg)
+    track_include_q = _build_candidate_track_include_q(cfg)
 
     def _build_base_qs():
         return PropertyEvaluation.objects.filter(
+            track_include_q,
             is_slack_notified=False,
             is_published=True,
             needs_recrawl=False,
@@ -2790,7 +2851,8 @@ def send_recommendations(
         len(top_candidates),
     )
     _notify_status(
-        f"✨ 【マルチトラック選抜完了】 基準合致 {len(matched_candidates)} 件（{track_hit_summary}）から最終配信対象 {len(top_candidates)} 件を選抜しました。\n"
+        f"✨ 【お宝物件検出】 {len(top_candidates)} 件の候補物件を検出しました"
+        f"（マルチトラック基準合致 {len(matched_candidates)} 件 / {track_hit_summary}）。\n"
         f"未生成の対象物件に対してAI定性評価（多面プロ鑑定・団長講評・レーティング）を生成して各Slackチャンネルへ配信します..."
     )
 
@@ -2802,7 +2864,8 @@ def send_recommendations(
 
     from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 
-    for idx, (priority, eval_rec, prop, reason, _track_info) in enumerate(top_candidates, 1):
+    for entry in top_candidates:
+        _, eval_rec, prop, _ = entry[:4]
         elapsed = time.time() - stage2_start_time
         remaining_budget = MAX_STAGE2_DURATION_SEC - elapsed
         if remaining_budget <= 0:
@@ -2847,7 +2910,9 @@ def send_recommendations(
     ai_excluded_count = 0
     channel_counts: dict[str, int] = {}
     track_counts: dict[str, int] = {}
-    for _, eval_rec, prop, reason, track_info in top_candidates:
+    for entry in top_candidates:
+        _, eval_rec, prop, reason = entry[:4]
+        track_info = entry[4] if len(entry) >= 5 and isinstance(entry[4], dict) else {}
         cached_rep = report_cache.get(eval_rec.property_url)
         if isinstance(cached_rep, dict) and cached_rep.get("exclude_from_pickup"):
             ai_excluded_count += 1
