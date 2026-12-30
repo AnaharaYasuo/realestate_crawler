@@ -1162,6 +1162,53 @@ API_KEY_KENBIYA_INVEST_APARTMENT_DETAIL = '/api/kenbiya/invest_apartment/detail'
 API_KEY_KENBIYA_INVEST_BUILDING_START = '/api/kenbiya/invest_building/start'
 API_KEY_KENBIYA_INVEST_BUILDING_DETAIL = '/api/kenbiya/invest_building/detail'
 
+# Okuraya Jutaku (オークラヤ住宅 / Issue #2677)
+API_KEY_OHKURAYA_MANSION_START = '/api/ohkuraya/mansion/start'
+API_KEY_OHKURAYA_MANSION_DETAIL = '/api/ohkuraya/mansion/detail'
+
+# Mitsubishi Estate House Net (三菱地所ハウスネット / Issue #2675)
+API_KEY_MEC_MANSION_START = '/api/mec/mansion/start'
+API_KEY_MEC_MANSION_DETAIL = '/api/mec/mansion/detail'
+API_KEY_MEC_KODATE_START = '/api/mec/kodate/start'
+API_KEY_MEC_KODATE_DETAIL = '/api/mec/kodate/detail'
+API_KEY_MEC_TOCHI_START = '/api/mec/tochi/start'
+API_KEY_MEC_TOCHI_DETAIL = '/api/mec/tochi/detail'
+API_KEY_MEC_INVESTMENT_START = '/api/mec/investment/start'
+API_KEY_MEC_INVESTMENT_DETAIL = '/api/mec/investment/detail'
+
+# Polus (ポラス・ポラスネット中古 / Issue #2678)
+API_KEY_POLUS_MANSION_START = '/api/polus/mansion/start'
+API_KEY_POLUS_MANSION_DETAIL = '/api/polus/mansion/detail'
+API_KEY_POLUS_KODATE_START = '/api/polus/kodate/start'
+API_KEY_POLUS_KODATE_DETAIL = '/api/polus/kodate/detail'
+API_KEY_POLUS_TOCHI_START = '/api/polus/tochi/start'
+API_KEY_POLUS_TOCHI_DETAIL = '/api/polus/tochi/detail'
+
+# Century 21 (センチュリー21 / Issue #2682)
+API_KEY_CENTURY21_MANSION_START = '/api/century21/mansion/start'
+API_KEY_CENTURY21_MANSION_LIST = '/api/century21/mansion/list'
+API_KEY_CENTURY21_MANSION_DETAIL = '/api/century21/mansion/detail'
+API_KEY_CENTURY21_KODATE_START = '/api/century21/kodate/start'
+API_KEY_CENTURY21_KODATE_LIST = '/api/century21/kodate/list'
+API_KEY_CENTURY21_KODATE_DETAIL = '/api/century21/kodate/detail'
+API_KEY_CENTURY21_TOCHI_START = '/api/century21/tochi/start'
+API_KEY_CENTURY21_TOCHI_LIST = '/api/century21/tochi/list'
+API_KEY_CENTURY21_TOCHI_DETAIL = '/api/century21/tochi/detail'
+
+# Fukuya Real Estate (福屋不動産販売 / Issue #2680)
+API_KEY_FUKUYA_MANSION_START = '/api/fukuya/mansion/start'
+API_KEY_FUKUYA_MANSION_AREA = '/api/fukuya/mansion/area'
+API_KEY_FUKUYA_MANSION_LIST = '/api/fukuya/mansion/list'
+API_KEY_FUKUYA_MANSION_DETAIL = '/api/fukuya/mansion/detail'
+API_KEY_FUKUYA_KODATE_START = '/api/fukuya/kodate/start'
+API_KEY_FUKUYA_KODATE_AREA = '/api/fukuya/kodate/area'
+API_KEY_FUKUYA_KODATE_LIST = '/api/fukuya/kodate/list'
+API_KEY_FUKUYA_KODATE_DETAIL = '/api/fukuya/kodate/detail'
+API_KEY_FUKUYA_TOCHI_START = '/api/fukuya/tochi/start'
+API_KEY_FUKUYA_TOCHI_AREA = '/api/fukuya/tochi/area'
+API_KEY_FUKUYA_TOCHI_LIST = '/api/fukuya/tochi/list'
+API_KEY_FUKUYA_TOCHI_DETAIL = '/api/fukuya/tochi/detail'
+
 # RE-Guide (リガイド)
 API_KEY_REGUIDE_INVESTMENT_START = '/api/reguide/investment/start'
 API_KEY_REGUIDE_INVESTMENT_DETAIL = '/api/reguide/investment/detail'
@@ -1738,7 +1785,7 @@ class ApiAsyncProcBase(metaclass=ABCMeta):
             if p_comp:
                 return str(p_comp).lower()
         cls_name = self.__class__.__name__.lower()
-        for c in ["mitsui", "sumifu", "tokyu", "nomura", "misawa", "smtrc", "sumai1", "mizuho", "odakyu", "afr", "sekisui", "daiwa", "totate", "athome", "homes", "seibu", "keikyu", "sotetsu", "keisei", "daikyo", "rearie", "heim", "sumirin", "keio", "kenbiya", "ietan", "haseko", "adcast", "toho", "reguide"]:
+        for c in ["mitsui", "sumifu", "tokyu", "nomura", "misawa", "smtrc", "sumai1", "mizuho", "odakyu", "afr", "sekisui", "daiwa", "totate", "athome", "homes", "seibu", "keikyu", "sotetsu", "keisei", "daikyo", "rearie", "heim", "sumirin", "keio", "kenbiya", "ietan", "haseko", "adcast", "toho", "reguide", "ohkuraya", "mec", "polus", "century21", "fukuya"]:
             if c in cls_name:
                 return c
         return None
@@ -3001,7 +3048,9 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
             "sumai1": "三菱UFJ不動産販売", "mizuho": "みずほ不動産販売", "odakyu": "小田急不動産", "afr": "旭化成不動産レジデンス",
             "sekisui": "積水ハウス", "daiwa": "大和ハウス", "totate": "東京建物", "seibu": "西武不動産",
             "keikyu": "京急不動産", "sotetsu": "相鉄不動産販売", "keisei": "京成不動産", "daikyo": "大京穴吹不動産",
-            "rearie": "パナソニック ホームズ不動産", "heim": "セキスイハイム不動産", "sumirin": "住友林業ホームサービス", "keio": "京王不動産"
+            "rearie": "パナソニック ホームズ不動産", "heim": "セキスイハイム不動産", "sumirin": "住友林業ホームサービス", "keio": "京王不動産",
+            "ohkuraya": "オークラヤ住宅", "mec": "三菱地所ハウスネット", "polus": "ポラス（ポラスネット）",
+            "century21": "センチュリー21", "fukuya": "福屋不動産販売",
         }
         type_names = {"mansion": "中古マンション", "kodate": "戸建て", "tochi": "土地", "investment": "投資用物件"}
         plot_shape_labels = {

@@ -498,6 +498,17 @@ async def _collect_async(agen: AsyncIterator[Any], limit: int) -> list[Any]:
     return items
 
 
+def _looks_like_tier1_broker_detail(lowered: str) -> bool:
+    if "/category-" in lowered:
+        return False
+    return bool(
+        re.search(r"/investment/\d{5,}/?", lowered)
+        or re.search(r"/(mansion|kodate|tochi|toushi|bldg|building|buy_other)/\d{6,}/?", lowered)
+        or re.search(r"mec-h\.com/biz/[a-z][a-z0-9]{5,}", lowered)
+        or re.search(r"fukuya-k\.co\.jp/[^/]+/(?:mansion|ikkodate|land)/[^/]+/[^/]+/\d{8,}", lowered)
+    )
+
+
 def _looks_like_detail(url: str) -> bool:
     lowered = url.lower()
     # Odakyu invest: site //detail/V* links 404; production uses list/?focus=ID cards.
@@ -558,14 +569,12 @@ def _looks_like_detail(url: str) -> bool:
         return True
     if re.search(r"/buy/(house|kodate|mansion|land)/[a-z0-9_-]*\d[a-z0-9_-]*/?", lowered):
         return True
-    if re.search(r"/(mansion|kodate|tochi|toushi|bldg|building|buy_other)/\d{6,}/?", lowered):
-        return True
-    if re.search(r"/investment/\d{5,}/?", lowered):
+    if _looks_like_tier1_broker_detail(lowered):
         return True
     # Alphanumeric site IDs (tokyu C… / totate NFD…), not area/list hubs.
     return bool(
         re.search(
-            r"/(mansion|kodate|tochi)/(?!area|list|search|select)[a-z0-9_-]*\d[a-z0-9_-]{3,}/?",
+            r"/(mansion|kodate|tochi)/(?!area|list|search|select|category)[a-z0-9_-]*\d[a-z0-9_-]{3,}/?",
             lowered,
         )
     )

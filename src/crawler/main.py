@@ -137,6 +137,32 @@ from routes.mid_brokers_routes import (
     tohoTochiStart,
 )
 from routes.reguide_routes import reguide_bp, reguideInvestmentStart
+from routes.ohkuraya_routes import ohkuraya_bp, ohkurayaMansionStart
+from routes.mec_routes import (
+    mec_bp,
+    mecInvestmentStart,
+    mecKodateStart,
+    mecMansionStart,
+    mecTochiStart,
+)
+from routes.polus_routes import (
+    polus_bp,
+    polusKodateStart,
+    polusMansionStart,
+    polusTochiStart,
+)
+from routes.century21_routes import (
+    century21_bp,
+    century21KodateStart,
+    century21MansionStart,
+    century21TochiStart,
+)
+from routes.fukuya_routes import (
+    fukuya_bp,
+    fukuyaKodateStart,
+    fukuyaMansionStart,
+    fukuyaTochiStart,
+)
 
 
 app = Flask(__name__)  # NOSONAR
@@ -174,6 +200,11 @@ app.register_blueprint(daikyo_bp)
 app.register_blueprint(kenbiya_bp)
 app.register_blueprint(mid_brokers_bp)
 app.register_blueprint(reguide_bp)
+app.register_blueprint(ohkuraya_bp)
+app.register_blueprint(mec_bp)
+app.register_blueprint(polus_bp)
+app.register_blueprint(century21_bp)
+app.register_blueprint(fukuya_bp)
 app.register_blueprint(evaluation_bp)
 app.register_blueprint(swagger_bp)
 app.register_blueprint(viewer_api_bp)
@@ -437,6 +468,21 @@ def get_dispatch_map():
         ("toho", "kodate"): tohoKodateStart,
         ("toho", "tochi"): tohoTochiStart,
         ("reguide", "investment"): reguideInvestmentStart,
+        ("ohkuraya", "mansion"): ohkurayaMansionStart,
+        ("mec", "mansion"): mecMansionStart,
+        ("mec", "kodate"): mecKodateStart,
+        ("mec", "tochi"): mecTochiStart,
+        ("mec", "investment"): mecInvestmentStart,
+        ("mec", "invest_apartment"): mecInvestmentStart,
+        ("polus", "mansion"): polusMansionStart,
+        ("polus", "kodate"): polusKodateStart,
+        ("polus", "tochi"): polusTochiStart,
+        ("century21", "mansion"): century21MansionStart,
+        ("century21", "kodate"): century21KodateStart,
+        ("century21", "tochi"): century21TochiStart,
+        ("fukuya", "mansion"): fukuyaMansionStart,
+        ("fukuya", "kodate"): fukuyaKodateStart,
+        ("fukuya", "tochi"): fukuyaTochiStart,
     }
 
 

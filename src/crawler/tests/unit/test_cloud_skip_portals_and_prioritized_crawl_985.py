@@ -39,29 +39,29 @@ def test_is_cloud_environment():
 
 def test_filter_crawl_jobs_with_cloud_env():
     """Cloud環境下では skip_portals が明示されなくても自動で除外されること"""
-    # 1. ローカル環境 (IS_CLOUD 未定義): デフォルトで full 104 jobs
+    # 1. ローカル環境 (IS_CLOUD 未定義): デフォルトで full 118 jobs
     with patch.dict(os.environ, {}, clear=True):
         jobs = filter_crawl_jobs()
-        assert len(jobs) == 104
+        assert len(jobs) == 118
         assert any(c.lower() in PORTAL_COMPANIES for c, _ in jobs)
 
-    # 2. Cloud環境 (IS_CLOUD=true): デフォルトで portal 8 jobs が除外され 96 jobs
+    # 2. Cloud環境 (IS_CLOUD=true): デフォルトで portal 8 jobs が除外され 110 jobs
     with patch.dict(os.environ, {"IS_CLOUD": "true"}, clear=True):
         jobs = filter_crawl_jobs()
-        assert len(jobs) == 96
+        assert len(jobs) == 110
         assert not any(c.lower() in PORTAL_COMPANIES for c, _ in jobs)
 
-    # 3. Cloud環境 + skip_uncrawled=True: 82 jobs
+    # 3. Cloud環境 + skip_uncrawled=True: 96 jobs
     with patch.dict(os.environ, {"IS_CLOUD": "true"}, clear=True):
         jobs = filter_crawl_jobs(skip_uncrawled=True)
-        assert len(jobs) == 82
+        assert len(jobs) == 96
         assert not any(c.lower() in PORTAL_COMPANIES for c, _ in jobs)
         assert not any(c.lower() in UNCRAWLED_COMPANIES for c, _ in jobs)
 
-    # 4. Cloud環境でも明示的に skip_portals=False を渡せば 104 jobs を返せる
+    # 4. Cloud環境でも明示的に skip_portals=False を渡せば 118 jobs を返せる
     with patch.dict(os.environ, {"IS_CLOUD": "true"}, clear=True):
         jobs = filter_crawl_jobs(skip_portals=False)
-        assert len(jobs) == 104
+        assert len(jobs) == 118
         assert any(c.lower() in PORTAL_COMPANIES for c, _ in jobs)
 
 
@@ -114,14 +114,14 @@ def test_sort_jobs_by_priority():
 def test_distribute_3_tasks():
     """三大仲介（三井・住友・東急）軸の3タスク決定論的分散検証"""
     jobs = filter_crawl_jobs(skip_portals=True, skip_uncrawled=True)
-    assert len(jobs) == 82
+    assert len(jobs) == 96
 
     t0_jobs = distribute_jobs(jobs, task_index=0, task_count=3)
     t1_jobs = distribute_jobs(jobs, task_index=1, task_count=3)
     t2_jobs = distribute_jobs(jobs, task_index=2, task_count=3)
 
     # 合計件数が全ジョブと完全一致
-    assert len(t0_jobs) + len(t1_jobs) + len(t2_jobs) == 82
+    assert len(t0_jobs) + len(t1_jobs) + len(t2_jobs) == 96
     assert set(t0_jobs + t1_jobs + t2_jobs) == set(jobs)
 
     # 各タスクに三井、住友、東急が専任で割り当てられていること
