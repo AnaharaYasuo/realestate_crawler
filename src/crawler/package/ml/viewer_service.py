@@ -481,7 +481,8 @@ def _serialize_indexed_item(
         "latestPriceDropMan": idx.latest_price_drop_man,
         "isPublished": idx.is_published,
         "delistedAt": idx.delisted_at.isoformat() if idx.delisted_at else None,
-        "isDailyPick": bool(idx.is_slack_notified),
+        "isDailyPick": bool(idx.is_slack_notified) or bool(getattr(idx, "primary_pickup_track", "")) or bool(idx.pickup_tracks),
+        "isSlackNotified": bool(idx.is_slack_notified),
         "slackNotifiedAt": idx.slack_notified_at.isoformat() if idx.slack_notified_at else None,
         "recommendationReason": idx.recommendation_reason or "",
         "pickupTracks": _resolve_pickup_tracks(idx.pickup_tracks, idx.primary_pickup_track, bool(idx.is_slack_notified)),
@@ -560,7 +561,7 @@ def _matches_tab(
     if tab == "all" or not tab:
         return True
     if tab == "daily_picks":
-        return bool(idx.is_slack_notified)
+        return bool(idx.is_slack_notified) or bool(getattr(idx, "primary_pickup_track", ""))
     if tab == STATUS_UNREVIEWED:
         if status == STATUS_PASSED and triage is not None and triage.reappear_price_man:
             return idx.price_man <= triage.reappear_price_man
@@ -627,7 +628,10 @@ def _order_by_desc_nulls_last(
 def _compute_daily_picks_summary(
     base_published: QuerySet[Any],
 ) -> tuple[int, int, str | None]:
-    daily_qs = base_published.filter(is_anomaly=False, is_slack_notified=True)
+    daily_qs = base_published.filter(
+        Q(is_slack_notified=True) | ~Q(primary_pickup_track=""),
+        is_anomaly=False,
+    )
     daily_count = daily_qs.count()
     if daily_count == 0:
         return 0, 0, None
@@ -802,12 +806,13 @@ def query_viewer_properties_indexed(
         include_anomalies=include_anomalies,
     )
     if is_daily_picks_mode:
-        daily_qs = qs.filter(is_slack_notified=True)
+        daily_qs = qs.filter(Q(is_slack_notified=True) | ~Q(primary_pickup_track=""))
         if not use_active:
             daily_qs = daily_qs.select_related("evaluation")
-        ordered = _order_by_desc_nulls_last(
-            daily_qs,
-            "slack_notified_at",
+        ordered = daily_qs.order_by(
+            "-is_slack_notified",
+            "-slack_notified_at",
+            "-total_investment_score",
             "-evaluation_id",
         )
     else:

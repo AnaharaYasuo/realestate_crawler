@@ -706,7 +706,8 @@ def _get_viewer_api_schemas():
                 "latestPriceDropMan": {"type": TYPE_INTEGER, "nullable": True, "example": -500},
                 "isPublished": {"type": TYPE_BOOLEAN, "example": True},
                 "delistedAt": {"type": TYPE_STRING, "format": FORMAT_DATE_TIME, "nullable": True},
-                "isDailyPick": {"type": TYPE_BOOLEAN, "example": True},
+                "isDailyPick": {"type": TYPE_BOOLEAN, "example": True, "description": "サイト用ピックアップ（Slack厳選またはトラック内上位P%該当）"},
+                "isSlackNotified": {"type": TYPE_BOOLEAN, "example": True, "description": "Slack日次厳選・AI多面鑑定済みフラグ"},
                 "slackNotifiedAt": {"type": TYPE_STRING, "format": FORMAT_DATE_TIME, "nullable": True},
                 "recommendationReason": {"type": TYPE_STRING, "example": "【💰高CF・高利回り: 実質利回り 8.6% / DSCR 1.45】"},
                 "pickupTracks": {

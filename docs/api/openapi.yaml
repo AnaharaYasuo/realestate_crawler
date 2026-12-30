@@ -986,6 +986,11 @@ components:
         isDailyPick:
           type: boolean
           example: true
+          description: サイト用ピックアップ（Slack厳選またはトラック内上位P%該当）
+        isSlackNotified:
+          type: boolean
+          example: true
+          description: Slack日次厳選・AI多面鑑定済みフラグ
         slackNotifiedAt:
           type: string
           format: date-time

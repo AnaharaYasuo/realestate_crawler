@@ -354,6 +354,7 @@ def sync_viewer_active_properties(
     with_dcf_breakdown: bool = True,
     now_utc: datetime.datetime | None = None,
     progress_state: dict[str, int] | None = None,
+    refresh_site_pickups: bool = True,
 ) -> dict[str, int]:
     """
     PropertyEvaluation (SSOT) から 1 ヶ月アクティブ物件を viewer_active_property へ全量同期し、
@@ -401,11 +402,22 @@ def sync_viewer_active_properties(
     if progress_state is not None:
         progress_state["purged"] = purged
 
+    site_pickup_updated = 0
+    if refresh_site_pickups and active_ids:
+        try:
+            from package.ml.site_pickup_selector import refresh_site_pickup_tracks
+
+            pickup_res = refresh_site_pickup_tracks(model_cls=ViewerActiveProperty)
+            site_pickup_updated = int(pickup_res.get("updated_rows", 0))
+        except Exception as exc:
+            logger.warning("Site pickup tracks refresh skipped after active sync: %s", exc)
+
     stats = {
         "active_count": len(active_ids),
         "upserted": upserted,
         "dcf_computed": dcf_computed,
         "purged": purged,
+        "site_pickup_updated": site_pickup_updated,
     }
     logger.info("ViewerActiveProperty sync completed (window=%dd): %s", window_days, stats)
     return stats

@@ -98,10 +98,11 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
   - Slack メッセージにトラックバッジ（例: `【💎資産割安】【💰高CF・高利回り】`）を明示し、DB 保存直後に `sync_viewer_index_for_evaluation` へ即時同期する。
 - `GET /api/viewer/properties`:
   - クエリパラメータ `pickup_track`（`asset_bargain | high_cf | sekisan_over | price_drop`）で日次ピックアップを戦略トラック別に絞り込み可能（複数タグを持つ物件も該当トラック指定時にヒットする）。
-  - 各アイテムに `pickupTracks: string[]` と `primaryPickupTrack: string | null` を追加（`isDailyPick=true` かつ `pickup_tracks` 未設定の過去データは `["asset_bargain"]` へ自動フォールバック）。
+  - **2層分離母集団（Issue #2696）**: `tab=daily_picks` / `pickup_track` 指定時は `is_slack_notified=True`（Slack 厳選・AI鑑定済）だけでなく、`site_pickup_selector.py` が付与したサイト用ピックアップ（`primary_pickup_track != ""`、絶対品質ライン × トラック内上位 `site_top_percentile`%・件数上限なし）も全件対象とする。
+  - 各アイテムに `pickupTracks: string[]`、`primaryPickupTrack: string | null`、`isSlackNotified: boolean` を返却する（`isDailyPick` は `is_slack_notified || pickupTracks.length > 0`、`is_slack_notified=true` かつ `pickup_tracks` 未設定の過去データは `["asset_bargain"]` へ自動フォールバック）。
   - トラック別件数バッジはフロントエンド側で取得済みページ配列から直接算出するため、`summary.pickupTrackCounts`（全件集計）は Issue #2665 で廃止。
 - `GET/PUT/PATCH /api/viewer/recommendation-filters`:
-  - `config.tracks` および `schema.tracks` / `schema.track_fields` を返却・保存対応する。
+  - `config.tracks`（各トラックに `site_top_percentile` 既定 `5.0%` を含む）および `schema.tracks` / `schema.track_fields` を返却・保存対応する。
 
 ---
 
