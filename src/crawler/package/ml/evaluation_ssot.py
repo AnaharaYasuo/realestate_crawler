@@ -259,9 +259,11 @@ def touch_evaluations_price_changed(
         new_p, diff_p, ts = by_url[ev.property_url]
         _apply_price_revision_to_eval(ev, new_p, diff_p, ts)
 
+    from package.ml.constants import EVAL_DB_WRITE_BATCH_SIZE
+
     PropertyEvaluation.objects.bulk_update(
         evals,
         fields=["latest_price_changed_at", "price_man", "price_drop_count", "latest_price_drop_man"],
-        batch_size=500,
+        batch_size=EVAL_DB_WRITE_BATCH_SIZE,
     )
     return len(evals)

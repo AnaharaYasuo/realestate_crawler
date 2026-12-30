@@ -190,7 +190,7 @@ def import_hazard_map(csv_path: str | None = None) -> int:
                 "liquefaction_risk_level",
             ],
             unique_fields=unique_fields,
-            batch_size=2000,
+            batch_size=100,
         )
     else:
         sql = """

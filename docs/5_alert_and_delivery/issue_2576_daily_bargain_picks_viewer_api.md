@@ -161,6 +161,8 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
   - バッチ CLI: `scripts/maintenance/sync_viewer_active_properties.py`（30 分間隔 `PeriodicProgressReporter` 準拠）
   - `run_ml_pipeline.py`（Step 4.5 並行実行）および `send_recommendations.py`（日次ピックアップ配信直後の即時同期）へ配線。Phase 2 時点では旧 `viewer_property_index` および現行 API 参照先には一切影響を与えない。
 
+  - **DB 書き込みバッチサイズ統一規約（Issue #2691）**: `db-f1-micro`（RAM 614 MB / Buffer Pool 51 MB）上での過大な 1 SQL パケットおよびロック競合を防ぐため、`viewer_active_property` 同期・SSOT バックフィル・各種マスタ取込・メンテナンススクリプトの DB 一括書き込み（`bulk_create` / `bulk_update` / チャンク削除）は全ファイル共通で **`EVAL_DB_WRITE_BATCH_SIZE = 100`** を既定値とする。
+
 ### 10.3 Phase 3: フロント API の参照先切替 ＆ 即時ロールバック安全弁（Issue #2685 / `VIEWER_READ_SOURCE`）
 - **参照先解決（`resolve_viewer_read_source()`）**:
   - `VIEWER_READ_SOURCE=auto`（既定）: `viewer_active_property` に 1 件以上存在すれば自動的に新テーブルを参照し、初回同期前の空状態の間だけ旧 `viewer_property_index` へ無停止フォールバックする。
