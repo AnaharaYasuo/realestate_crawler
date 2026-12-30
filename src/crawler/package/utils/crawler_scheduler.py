@@ -85,6 +85,9 @@ MAJOR_BROKER_COMPANIES: set[str] = {
     "sumai1",
     "mizuho",
     "daikyo",
+    "century21",
+    "fukuya",
+    "mec",
 }
 
 

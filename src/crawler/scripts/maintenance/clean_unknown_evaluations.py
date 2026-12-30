@@ -24,7 +24,8 @@ def main():
     total_count = unknown_records.count()
     print(f"Found {total_count} records with company='unknown'. Starting cleansing...")
     
-    companies = ["mitsui", "sumifu", "tokyu", "nomura", "misawa", "smtrc", "sumai1", "mizuho", "odakyu", "afr", "sekisui", "daiwa", "totate", "athome", "homes", "seibu", "keikyu", "sotetsu", "keisei", "daikyo", "rearie", "heim", "sumirin", "keio"]
+    from package.site_registry import SiteRegistry
+    companies = sorted(SiteRegistry.get_all_sites().keys(), key=len, reverse=True)
     
     updated_count = 0
     skipped_count = 0
