@@ -97,17 +97,22 @@ class FukuyaBaseParser(ParserBase):
                 price = self._extract_card_price(a)
                 yield ListItem(url=full_url, price=price)
 
+    _INVALID_HREF_PREFIXES = ("#", "javascript:")
+
     def _find_next_by_pagenavi(self, response: BeautifulSoup) -> str:
         act = response.select_one("ul.pageNaviItem a.act")
-        if act is None or act.parent is None:
+        if act is None:
             return ""
-        nxt_li = act.parent.find_next_sibling("li")
+        parent = act.parent
+        if parent is None:
+            return ""
+        nxt_li = parent.find_next_sibling("li")
         if nxt_li is None:
             return ""
         nxt_a = nxt_li.find("a")
         if nxt_a is not None:
             href = nxt_a.get("href")
-            if href and not str(href).startswith(("#", "javascript:")):
+            if href and not str(href).startswith(self._INVALID_HREF_PREFIXES):
                 return urljoin(self.BASE_URL, str(href))
         return ""
 
@@ -116,7 +121,7 @@ class FukuyaBaseParser(ParserBase):
             text = a.get_text(strip=True)
             if text in ("次へ", "次のページ", ">", "＞") or "次へ" in text:
                 href = str(a["href"])
-                if href and not href.startswith(("#", "javascript:")):
+                if href and not href.startswith(self._INVALID_HREF_PREFIXES):
                     return urljoin(self.BASE_URL, href)
         return ""
 
@@ -127,7 +132,7 @@ class FukuyaBaseParser(ParserBase):
         next_tag = response.select_one('a[rel="next"], li.next a, a.next, .pagination a.next')
         if next_tag is not None:
             href = next_tag.get("href")
-            if href and not str(href).startswith(("#", "javascript:")):
+            if href and not str(href).startswith(self._INVALID_HREF_PREFIXES):
                 return urljoin(self.BASE_URL, str(href))
         return self._find_next_by_text(response)
 

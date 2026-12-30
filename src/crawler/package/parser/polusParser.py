@@ -360,6 +360,20 @@ class PolusTochiParser(PolusBaseParser, TochiParserBase):
         raw = specs.get("土地面積", "") or specs.get(_SPEC_LAND_SIZE, "")
         return converter.parse_menseki(raw) if raw else None
 
+    @staticmethod
+    def _extract_road_width_str(setsudou: str) -> str:
+        compact = "".join(setsudou.split())
+        idx = compact.find("m")
+        while idx > 0:
+            j = idx - 1
+            while j >= 0 and (compact[j].isdigit() or compact[j] == "."):
+                j -= 1
+            token = compact[j + 1 : idx].strip(".")
+            if token and token.count(".") <= 1:
+                return token
+            idx = compact.find("m", idx + 1)
+        return ""
+
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         page_url = str(getattr(item, "pageUrl", "") or "")
         check_polus_listing_ended(response, page_url)
@@ -373,10 +387,10 @@ class PolusTochiParser(PolusBaseParser, TochiParserBase):
         item.youseki = self._parseYouseki(response, specs)
         setsudou = self._parseSetsudou(response, specs)
         item.roadStructure = setsudou
-        m_w = re.search(r"(\d+(?:\.\d+)?)m", "".join(setsudou.split()))
-        if m_w:
-            item.roadWidth = Decimal(m_w.group(1))
-            item.roadWidthStr = f"{m_w.group(1)}m"
+        width_str = self._extract_road_width_str(setsudou)
+        if width_str:
+            item.roadWidth = Decimal(width_str)
+            item.roadWidthStr = f"{width_str}m"
         if "公道" in setsudou:
             item.roadType = "公道"
         elif "私道" in setsudou:
