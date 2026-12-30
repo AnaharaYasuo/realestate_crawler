@@ -944,4 +944,4 @@ task stop
    - `recommendation_filter_config.py` に `tracks` セクションを後方互換で追加し、トラック別の有効/無効・Stage 1 / Stage 2 クォータ（新規3トラックは既定 Stage 1: 20件 / Stage 2: 2件/日）・固有閾値を Cloud SQL で動的管理・フォーム自動生成スキーマ提供できること。
 4. **Viewer リードモデル同期・API・Swagger 契約同期**:
    - `PropertyEvaluation` および `ViewerPropertyIndex` に `pickup_tracks` / `primary_pickup_track` を追加し、過去配信済み（`is_slack_notified=True` かつ `pickup_tracks` 空）は `["asset_bargain"]` へ後方互換フォールバックすること。
-   - `GET /api/viewer/properties` に `pickup_track` クエリ絞り込み、アイテム内 `pickupTracks` / `primaryPickupTrack`、サマリー内 `pickupTrackCounts` を追加し、`generate_swagger_spec.py` および `docs/api/openapi.yaml` を同期すること。
+   - `GET /api/viewer/properties` に `pickup_track` クエリ絞り込みおよびアイテム内 `pickupTracks` / `primaryPickupTrack` を追加し、`generate_swagger_spec.py` および `docs/api/openapi.yaml` を同期すること（トラック別件数はフロントエンド側でページ内集計するため、未使用の `summary.pickupTrackCounts` 全件集計は Issue #2665 で廃止）。

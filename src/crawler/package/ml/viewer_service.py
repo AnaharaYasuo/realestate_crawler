@@ -13,7 +13,6 @@ import base64
 import datetime
 import json
 import os
-import sys
 import threading
 import time
 from typing import Any
@@ -520,6 +519,7 @@ def _load_profile_dict(user_email: str, profile_id: int | None) -> dict[str, Any
 
 
 _SUMMARY_CACHE_LOCK = threading.Lock()
+_SUMMARY_COMPUTE_LOCK = threading.Lock()
 _SUMMARY_CACHE_DATA: dict[str, Any] | None = None
 _SUMMARY_CACHE_TS: float = 0.0
 _DEFAULT_SUMMARY_CACHE_TTL_SECONDS = 300.0
@@ -532,7 +532,7 @@ def _get_summary_cache_ttl_seconds() -> float:
             return max(0.0, float(raw))
         except ValueError:
             return _DEFAULT_SUMMARY_CACHE_TTL_SECONDS
-    if "pytest" in sys.modules:
+    if os.environ.get("PYTEST_CURRENT_TEST"):
         return 0.0
     return _DEFAULT_SUMMARY_CACHE_TTL_SECONDS
 
@@ -579,56 +579,57 @@ def _compute_daily_picks_summary(
     return daily_count, today_count, latest_iso
 
 
-def _compute_pickup_track_counts(
+def _read_cached_summary(ttl: float) -> dict[str, Any] | None:
+    if ttl <= 0.0:
+        return None
+    now = time.monotonic()
+    with _SUMMARY_CACHE_LOCK:
+        if _SUMMARY_CACHE_DATA is not None and (now - _SUMMARY_CACHE_TS) < ttl:
+            return dict(_SUMMARY_CACHE_DATA)
+    return None
+
+
+def _compute_global_viewer_summary(
     base_published: QuerySet[ViewerPropertyIndex],
-) -> dict[str, int]:
-    track_counts: dict[str, int] = dict.fromkeys(_PICKUP_TRACK_ORDER, 0)
-    daily_qs = base_published.filter(is_anomaly=False, is_slack_notified=True)
-    for raw_tracks, primary_track in daily_qs.values_list("pickup_tracks", "primary_pickup_track"):
-        for tid in _resolve_pickup_tracks(raw_tracks, primary_track, True):
-            track_counts[tid] = track_counts.get(tid, 0) + 1
-    return track_counts
+) -> dict[str, Any]:
+    quarantined_count = base_published.filter(is_anomaly=True).count()
+    daily_picks_count, today_daily_picks_count, latest_notified_at = _compute_daily_picks_summary(
+        base_published
+    )
+    return {
+        "quarantined_count": quarantined_count,
+        "daily_picks_count": daily_picks_count,
+        "today_daily_picks_count": today_daily_picks_count,
+        "latest_notified_at": latest_notified_at,
+    }
 
 
 def _get_global_viewer_summary(
     base_published: QuerySet[ViewerPropertyIndex],
 ) -> dict[str, Any]:
     """
-    公開中 ViewerPropertyIndex の軽量サマリー（インデックス集計のみ）を取得する（本番では300秒 TTL キャッシュ）。
+    公開中 ViewerPropertyIndex の軽量サマリー（インデックス集計のみ）を取得する（single-flight・300秒 TTL キャッシュ）。
 
-    Issue #2612: 約28万件全件を走査する price_drop_count__gt=0 / is_anomaly=False の COUNT(*) は
-    フロントエンド側で取得済みページから再集計しているため廃止し、タイムアウトを根絶する。
+    Issue #2612 / #2665: 未使用の pickupTrackCounts 全件集計（11,000 行 JSON 読み出し）を廃止し、
+    並列リクエストによる Thundering Herd を _SUMMARY_COMPUTE_LOCK で防止する。
     """
     global _SUMMARY_CACHE_DATA, _SUMMARY_CACHE_TS
     ttl = _get_summary_cache_ttl_seconds()
-    now = time.monotonic()
-    if ttl > 0.0:
-        with _SUMMARY_CACHE_LOCK:
-            if _SUMMARY_CACHE_DATA is not None and (now - _SUMMARY_CACHE_TS) < ttl:
-                return dict(_SUMMARY_CACHE_DATA)
+    cached = _read_cached_summary(ttl)
+    if cached is not None:
+        return cached
 
-    quarantined_count = base_published.filter(is_anomaly=True).count()
-    daily_picks_count, today_daily_picks_count, latest_notified_at = _compute_daily_picks_summary(
-        base_published
-    )
-    pickup_track_counts = (
-        _compute_pickup_track_counts(base_published)
-        if daily_picks_count > 0
-        else dict.fromkeys(_PICKUP_TRACK_ORDER, 0)
-    )
+    with _SUMMARY_COMPUTE_LOCK:
+        cached = _read_cached_summary(ttl)
+        if cached is not None:
+            return cached
 
-    computed = {
-        "quarantined_count": quarantined_count,
-        "daily_picks_count": daily_picks_count,
-        "today_daily_picks_count": today_daily_picks_count,
-        "latest_notified_at": latest_notified_at,
-        "pickup_track_counts": pickup_track_counts,
-    }
-    if ttl > 0.0:
-        with _SUMMARY_CACHE_LOCK:
-            _SUMMARY_CACHE_DATA = dict(computed)
-            _SUMMARY_CACHE_TS = time.monotonic()
-    return computed
+        computed = _compute_global_viewer_summary(base_published)
+        if ttl > 0.0:
+            with _SUMMARY_CACHE_LOCK:
+                _SUMMARY_CACHE_DATA = dict(computed)
+                _SUMMARY_CACHE_TS = time.monotonic()
+        return computed
 
 
 def _matches_page_filters(
@@ -788,7 +789,6 @@ def query_viewer_properties_indexed(
             "dailyPicksCount": global_summary["daily_picks_count"],
             "todayDailyPicksCount": global_summary["today_daily_picks_count"],
             "latestSlackNotifiedAt": global_summary["latest_notified_at"],
-            "pickupTrackCounts": dict(global_summary.get("pickup_track_counts") or {}),
         },
         "syncedAt": datetime.datetime.now(datetime.UTC).isoformat(),
     }

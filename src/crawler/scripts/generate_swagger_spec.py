@@ -763,16 +763,6 @@ def _get_viewer_api_schemas():
                         "dailyPicksCount": {"type": TYPE_INTEGER},
                         "todayDailyPicksCount": {"type": TYPE_INTEGER},
                         "latestSlackNotifiedAt": {"type": TYPE_STRING, "format": FORMAT_DATE_TIME, "nullable": True},
-                        "pickupTrackCounts": {
-                            "type": TYPE_OBJECT,
-                            "description": "4大戦略トラック別の日次ピックアップ件数集計",
-                            "properties": {
-                                "asset_bargain": {"type": TYPE_INTEGER},
-                                "high_cf": {"type": TYPE_INTEGER},
-                                "sekisan_over": {"type": TYPE_INTEGER},
-                                "price_drop": {"type": TYPE_INTEGER},
-                            },
-                        },
                     },
                 },
                 "syncedAt": {"type": TYPE_STRING, "format": FORMAT_DATE_TIME},
