@@ -305,6 +305,7 @@ class AthomeParser(ParserBase):
     _ATHOME_MEM_PAUSE_MAX_WAIT_SEC = 60.0
     _ATHOME_MEM_RELAX_COOLDOWN_SEC_DEFAULT = 60.0
     _athome_pw_state: dict = {}
+    _athome_pw_pool: Any = None
 
     @classmethod
     def _athome_get_pw_concurrency(cls) -> int:
@@ -496,63 +497,45 @@ class AthomeParser(ParserBase):
             return False
 
     @classmethod
+    def _athome_get_pw_pool(cls):
+        if AthomeParser._athome_pw_pool is None:
+            from package.utils.playwright_utils import SharedPlaywrightBrowserPool
+
+            AthomeParser._athome_pw_pool = SharedPlaywrightBrowserPool(
+                name="athome-playwright-loop",
+                launch_args=_ATHOME_PLAYWRIGHT_ARGS,
+                headless=True,
+            )
+        return AthomeParser._athome_pw_pool
+
+    @classmethod
+    def _athome_shutdown_shared_browser(cls) -> None:
+        pool = AthomeParser._athome_pw_pool
+        if pool is not None:
+            pool.shutdown()
+        AthomeParser._athome_pw_state.clear()
+
+    @classmethod
     def _athome_get_pw_entry(cls) -> dict:
         loop = asyncio.get_running_loop()
         loop_id = id(loop)
-        entry = cls._athome_pw_state.get(loop_id)
+        entry = AthomeParser._athome_pw_state.get(loop_id)
         if entry is None:
             entry = {
-                "lock": asyncio.Lock(),
                 "sem": cls._DynamicMemoryConcurrencyGate(
                     cls, cls._athome_get_pw_concurrency()
                 ),
-                "pw": None,
-                "browser": None,
             }
-            cls._athome_pw_state[loop_id] = entry
+            AthomeParser._athome_pw_state[loop_id] = entry
         return entry
 
     @classmethod
     async def _athome_get_shared_browser(cls):
-        from playwright.async_api import async_playwright
-
         entry = cls._athome_get_pw_entry()
+        browser = await cls._athome_get_pw_pool().get_browser()
+        return browser, entry["sem"]
 
-        async with entry["lock"]:
-            browser = entry["browser"]
-            if browser is not None:
-                is_conn = getattr(browser, "is_connected", None)
-                if callable(is_conn) and is_conn():
-                    return browser, entry["sem"]
-                # Clean up disconnected browser/driver before relaunching
-                try:
-                    await browser.close()
-                except Exception:
-                    pass
-                pw_old = entry["pw"]
-                if pw_old is not None:
-                    try:
-                        await pw_old.stop()
-                    except Exception:
-                        pass
-                entry["browser"] = None
-                entry["pw"] = None
-
-            from package.utils.playwright_utils import build_chromium_launch_kwargs
-
-            pw = await async_playwright().start()
-            browser = await pw.chromium.launch(
-                **build_chromium_launch_kwargs(
-                    pw.chromium,
-                    headless=True,
-                    args=_ATHOME_PLAYWRIGHT_ARGS,
-                )
-            )
-            entry["pw"] = pw
-            entry["browser"] = browser
-            return browser, entry["sem"]
-
-    async def _athome_fetch_with_playwright(self, url: str) -> bytes:
+    async def _athome_fetch_on_shared_loop(self, url: str) -> bytes:
         logger.info("Playwright: fetching URL with stealth: %s...", url)
         entry = self._athome_get_pw_entry()
         async with entry["sem"]:
@@ -592,6 +575,11 @@ class AthomeParser(ParserBase):
             url,
         )
         return content_bytes
+
+    async def _athome_fetch_with_playwright(self, url: str) -> bytes:
+        return await self._athome_get_pw_pool().run(
+            lambda: self._athome_fetch_on_shared_loop(url)
+        )
 
     _ATHOME_PLAYWRIGHT_TOTAL_TIMEOUT_SEC = 90
 
