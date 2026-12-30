@@ -107,6 +107,21 @@ def _resolve_initial_first_seen_at(
     return now_utc
 
 
+class _NonDeferredEvalProxy:
+    """Deferred DB ロードを発生させず、軽量な SimpleNamespace スタブでも安全に読める読み取り専用プロキシ。"""
+
+    def __init__(self, rec: Any) -> None:
+        self._rec = rec
+        self._deferred: set[str] = (
+            rec.get_deferred_fields() if hasattr(rec, "get_deferred_fields") else set()
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        if name in self._deferred:
+            return None
+        return getattr(self._rec, name, None)
+
+
 def build_evaluation_ssot_defaults(
     rec: PropertyEvaluation,
     prop: Any,
@@ -121,13 +136,14 @@ def build_evaluation_ssot_defaults(
     now = normalize_utc_datetime(now_utc) or timezone.now().astimezone(datetime.UTC)
     has_explicit_history = price_history_rows is not None
     history_list = list(price_history_rows) if has_explicit_history else []
+    safe_rec = _NonDeferredEvalProxy(rec)
     eff_station_vol = (
         station_passenger_volume
         if station_passenger_volume is not None
-        else getattr(rec, "station_passenger_volume", None)
+        else safe_rec.station_passenger_volume
     )
     idx_defaults = _build_index_defaults(
-        rec,
+        safe_rec,
         prop,
         price_history_rows=history_list,
         station_passenger_volume=eff_station_vol,
@@ -139,12 +155,12 @@ def build_evaluation_ssot_defaults(
             ssot_values[field_name] = idx_defaults[field_name]
 
     if not has_explicit_history:
-        ssot_values["price_drop_count"] = int(getattr(rec, "price_drop_count", 0) or 0)
-        ssot_values["latest_price_drop_man"] = getattr(rec, "latest_price_drop_man", None)
+        ssot_values["price_drop_count"] = int(safe_rec.price_drop_count or 0)
+        ssot_values["latest_price_drop_man"] = safe_rec.latest_price_drop_man
 
-    ssot_values["first_seen_at"] = _resolve_initial_first_seen_at(rec, prop, history_list, now)
+    ssot_values["first_seen_at"] = _resolve_initial_first_seen_at(safe_rec, prop, history_list, now)
 
-    existing_changed = normalize_utc_datetime(getattr(rec, "latest_price_changed_at", None))
+    existing_changed = normalize_utc_datetime(safe_rec.latest_price_changed_at)
     latest_hist_dt = _resolve_latest_price_history_dt(history_list)
     if latest_hist_dt is not None and (existing_changed is None or latest_hist_dt > existing_changed):
         ssot_values["latest_price_changed_at"] = latest_hist_dt
@@ -187,8 +203,41 @@ def _to_yen_man(val: float | None) -> int | None:
     return round(num / 10_000.0) if abs(num) >= 10_000 else round(num)
 
 
+def _index_latest_revisions_by_url(
+    revisions: Sequence[tuple[str, float | None, float | None, datetime.datetime | None]],
+    now_utc: datetime.datetime,
+) -> dict[str, tuple[float | None, float | None, datetime.datetime]]:
+    by_url: dict[str, tuple[float | None, float | None, datetime.datetime]] = {}
+    for url, new_p, diff_p, rec_dt in revisions:
+        if not url:
+            continue
+        ts = normalize_utc_datetime(rec_dt) or now_utc
+        prev = by_url.get(url)
+        if prev is None or ts >= prev[2]:
+            by_url[url] = (new_p, diff_p, ts)
+    return by_url
+
+
+def _apply_price_revision_to_eval(
+    ev: PropertyEvaluation,
+    new_p: float | None,
+    diff_p: float | None,
+    ts: datetime.datetime,
+) -> None:
+    existing_ts = normalize_utc_datetime(ev.latest_price_changed_at)
+    if existing_ts is None or ts > existing_ts:
+        ev.latest_price_changed_at = ts
+    new_man = _to_yen_man(new_p)
+    if new_man is not None and new_man > 0:
+        ev.price_man = new_man
+    diff_man = _to_yen_man(diff_p)
+    if diff_man is not None and diff_man < 0:
+        ev.price_drop_count = int(ev.price_drop_count or 0) + 1
+        ev.latest_price_drop_man = diff_man
+
+
 def touch_evaluations_price_changed(
-    revisions: Sequence[tuple[str, int | float | None, int | float | None, datetime.datetime | None]],
+    revisions: Sequence[tuple[str, float | None, float | None, datetime.datetime | None]],
 ) -> int:
     """
     価格改定履歴 (property_url, new_price_yen, price_diff_yen, recorded_at) に連動し、
@@ -198,15 +247,7 @@ def touch_evaluations_price_changed(
         return 0
 
     now_utc = timezone.now().astimezone(datetime.UTC)
-    by_url: dict[str, tuple[int | float | None, int | float | None, datetime.datetime]] = {}
-    for url, new_p, diff_p, rec_dt in revisions:
-        if not url:
-            continue
-        ts = normalize_utc_datetime(rec_dt) or now_utc
-        prev = by_url.get(url)
-        if prev is None or ts >= prev[2]:
-            by_url[url] = (new_p, diff_p, ts)
-
+    by_url = _index_latest_revisions_by_url(revisions, now_utc)
     if not by_url:
         return 0
 
@@ -214,24 +255,13 @@ def touch_evaluations_price_changed(
     if not evals:
         return 0
 
-    to_update: list[PropertyEvaluation] = []
     for ev in evals:
         new_p, diff_p, ts = by_url[ev.property_url]
-        existing_ts = normalize_utc_datetime(ev.latest_price_changed_at)
-        if existing_ts is None or ts > existing_ts:
-            ev.latest_price_changed_at = ts
-        new_man = _to_yen_man(new_p)
-        if new_man is not None and new_man > 0:
-            ev.price_man = new_man
-        diff_man = _to_yen_man(diff_p)
-        if diff_man is not None and diff_man < 0:
-            ev.price_drop_count = int(ev.price_drop_count or 0) + 1
-            ev.latest_price_drop_man = diff_man
-        to_update.append(ev)
+        _apply_price_revision_to_eval(ev, new_p, diff_p, ts)
 
     PropertyEvaluation.objects.bulk_update(
-        to_update,
+        evals,
         fields=["latest_price_changed_at", "price_man", "price_drop_count", "latest_price_drop_man"],
         batch_size=500,
     )
-    return len(to_update)
+    return len(evals)

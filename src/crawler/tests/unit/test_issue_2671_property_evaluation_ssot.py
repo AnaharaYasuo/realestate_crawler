@@ -287,3 +287,39 @@ def test_backfill_copies_viewer_index_readonly_and_fills_timestamps():
     assert ViewerPropertyIndex.objects.count() == 1
     assert vpi1.synced_at == vpi_synced_before
     assert vpi1.property_name == "バックフィル物件A"
+
+
+def test_populate_evaluation_ssot_fields_avoids_deferred_queries_and_handles_stubs():
+    """EVAL_MAP_FIELDS の only() 取得行で deferred N+1 SQL を発行せず、SimpleNamespace スタブでも動作すること。"""
+    from django.test.utils import CaptureQueriesContext
+
+    ev = PropertyEvaluation.objects.create(
+        company="kenbiya",
+        property_type="invest_apartment",
+        property_id=505,
+        property_url="https://example.com/ssot/505",
+        first_stage_predicted_price=5500,
+        first_stage_p10_price=5000,
+    )
+    deferred_ev = PropertyEvaluation.objects.only(*EVAL_MAP_FIELDS).get(pk=ev.pk)
+    prop = SimpleNamespace(
+        id=505,
+        pageUrl=ev.property_url,
+        propertyName="Deferred N+1 防止テスト",
+        price=45000000,
+        address="東京都港区芝公園1-1",
+    )
+
+    with CaptureQueriesContext(connection) as ctx:
+        populate_evaluation_ssot_fields(deferred_ev, prop)
+
+    assert len(ctx) == 0, f"Unexpected deferred DB queries: {ctx.captured_queries}"
+    assert deferred_ev.property_name == "Deferred N+1 防止テスト"
+    assert deferred_ev.price_man == 4500
+    assert deferred_ev.prefecture == "東京都"
+
+    stub = SimpleNamespace(company="athome", property_type="kodate", property_id=506)
+    populate_evaluation_ssot_fields(stub, prop)
+    assert stub.property_name == "Deferred N+1 防止テスト"
+    assert stub.price_man == 4500
+
