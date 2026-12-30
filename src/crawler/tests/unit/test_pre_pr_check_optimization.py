@@ -89,15 +89,15 @@ def test_ci_workflows_have_pr_concurrency_cancel_in_progress():
 
 
 def test_test_yml_matrix_prioritizes_heavy_and_high_failure_jobs():
-    """Verify test.yml schedules high-failure and long-running jobs first (Issue #2686)."""
+    """Verify test.yml schedules 3 unit shards and high-failure/longest jobs first (Issue #2686)."""
     import re
     from pathlib import Path
 
     repo_root = Path(__file__).resolve().parents[4]
     text = (repo_root / ".github/workflows/test.yml").read_text(encoding="utf-8")
     groups = re.findall(r"-\s+group:\s+([a-z0-9-]+)", text)
-    assert len(groups) >= 8, f"Expected at least 8 matrix groups, got {groups}"
-    priority_front = ["unit", "integration", "ml-pipeline", "live-pw-athome", "live-pw-mizuho-sekisui"]
+    assert len(groups) >= 10, f"Expected at least 10 matrix groups, got {groups}"
+    priority_front = ["unit", "unit-2", "unit-3", "integration", "ml-pipeline", "live-pw-athome", "live-pw-mizuho-sekisui"]
     assert groups[: len(priority_front)] == priority_front, (
         f"Expected high-failure/longest jobs first {priority_front}, got {groups}"
     )
@@ -142,5 +142,36 @@ def test_test_yml_has_wait_for_ahead_pr_gate():
     assert "wait-for-ahead-pr:" in text
     assert "needs: [changes, wait-for-ahead-pr]" in text
     assert "needs: [changes, wait-for-ahead-pr, test-matrix]" in text
+
+
+def test_run_unit_shard_covers_all_files_exactly_once():
+    """Verify run_unit_shard partitions unit test files with zero overlap and zero drops."""
+    from scripts.ops.run_unit_shard import select_shard_files
+
+    sample = [f"test_{i:03d}.py" for i in range(10)]
+    s1 = select_shard_files(sample, "1/3")
+    s2 = select_shard_files(sample, "2/3")
+    s3 = select_shard_files(sample, "3/3")
+    combined = s1 + s2 + s3
+    assert len(combined) == len(sample)
+    assert sorted(combined) == sample
+    assert len(s1) == 4 and len(s2) == 3 and len(s3) == 3
+
+
+def test_test_yml_single_writer_docker_cache_and_per_pr_toggle():
+    """Verify only one matrix job writes Docker cache-to and per-PR ON/OFF toggles are wired."""
+    from pathlib import Path
+    import yaml
+
+    repo_root = Path(__file__).resolve().parents[4]
+    wf = yaml.safe_load((repo_root / ".github/workflows/test.yml").read_text(encoding="utf-8"))
+    includes = wf["jobs"]["test-matrix"]["strategy"]["matrix"]["include"]
+    writers = [item["group"] for item in includes if item.get("write_cache") is True]
+    assert writers == ["unit"], f"Expected only 'unit' to write Docker cache, got {writers}"
+    assert all("category" in item for item in includes)
+    changes_outputs = wf["jobs"]["changes"]["outputs"]
+    for key in ("run_unit", "run_integration", "run_ml", "run_live_crawl", "run_mutation"):
+        assert key in changes_outputs, f"Missing changes output: {key}"
+
 
 
