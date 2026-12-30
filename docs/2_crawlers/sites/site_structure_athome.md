@@ -47,3 +47,8 @@
     - **Normal (`>= ATHOME_MEM_SEVERE_MB`)**: 一気に上限へ戻さず、クールダウン間隔（`ATHOME_MEM_RELAX_COOLDOWN_SEC`、既定 60 秒）ごとに **`+1` ずつ段階的に緩和**（AIMD 方式）し、タブ一斉起動によるメモリスパイクを防止する。
   - **起動直後の OOM 防止**: `_athome_fetch_with_playwright()` は Chromium ブラウザ起動（`_athome_get_shared_browser()`）より **前** にゲートを取得するため、アットホーム開始直後にすでにメモリ逼迫状態（`< 768MB`）であっても、Chromium を起動せずに待機してから安全に起動する。
   - **監視間隔**: 各 Playwright リクエスト開始時（`__aenter__`）に毎回リアルタイムで空きメモリを実測し（逼迫時は即座に引き下げ）、待機中は **2 秒間隔**（`_ATHOME_MEM_POLL_INTERVAL_SEC`）で再チェックする。
+
+
+## Update (#2646)
+- Extracted `SharedPlaywrightBrowserPool` into `package/utils/playwright_utils.py` to pin warm Chromium browser reuse to a single process-wide background event loop with `atexit` cleanup.
+- `AthomeParser` delegates Playwright browser lifecycle management to `SharedPlaywrightBrowserPool`, eliminating per-event-loop `node.exe` and Chromium process leaks under local fire-and-forget execution.

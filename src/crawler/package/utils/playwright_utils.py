@@ -980,3 +980,149 @@ async def managed_playwright_browser(
             if still_alive:
                 terminate_playwright_pids(still_alive)
             _unregister_managed_pids(spawned_pids)
+
+
+
+class SharedPlaywrightBrowserPool:
+    """Process-wide warm Playwright browser pool pinned to a single background event loop.
+
+    Local fire-and-forget workers run each detail URL in a fresh ``asyncio.run()``
+    event loop. Pinning the shared Playwright driver and Chromium browser to one
+    dedicated background event loop prevents spawning a new ``node.exe`` + Chromium
+    per request while preserving warm-browser reuse speed and clean ``atexit``
+    shutdown.
+    """
+
+    def __init__(
+        self,
+        *,
+        name: str = "shared-playwright-loop",
+        launch_args: list[str] | tuple[str, ...] | None = None,
+        headless: bool = True,
+        close_timeout_sec: float = DEFAULT_PLAYWRIGHT_CLOSE_TIMEOUT_SEC,
+    ) -> None:
+        self._name = name
+        self._launch_args = list(launch_args) if launch_args is not None else list(LOW_MEMORY_CHROMIUM_ARGS)
+        self._headless = headless
+        self._close_timeout_sec = close_timeout_sec
+        self._thread_lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._atexit_registered = False
+        self._async_lock: asyncio.Lock | None = None
+        self._pw: Any = None
+        self._browser: Any = None
+
+    def ensure_loop(self) -> asyncio.AbstractEventLoop:
+        with self._thread_lock:
+            if (
+                self._loop is not None
+                and not self._loop.is_closed()
+                and self._thread is not None
+                and self._thread.is_alive()
+            ):
+                return self._loop
+
+            ready = threading.Event()
+            created_loop: list[asyncio.AbstractEventLoop] = []
+
+            def _loop_runner() -> None:
+                new_loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(new_loop)
+                created_loop.append(new_loop)
+                ready.set()
+                try:
+                    new_loop.run_forever()
+                finally:
+                    with contextlib.suppress(Exception):
+                        new_loop.close()
+
+            thread = threading.Thread(target=_loop_runner, name=self._name, daemon=True)
+            thread.start()
+            ready.wait(timeout=10.0)
+            if not created_loop:
+                raise RuntimeError(f"Failed to start shared Playwright event loop ({self._name})")
+            self._loop = created_loop[0]
+            self._thread = thread
+            self._async_lock = None
+            if not self._atexit_registered:
+                atexit.register(self.shutdown)
+                self._atexit_registered = True
+            return self._loop
+
+    async def get_browser(self) -> Any:
+        """Return a connected shared Chromium browser (must be called on ``ensure_loop()``)."""
+        from playwright.async_api import async_playwright
+
+        if self._async_lock is None:
+            self._async_lock = asyncio.Lock()
+
+        async with self._async_lock:
+            if self._browser is not None:
+                is_conn = getattr(self._browser, "is_connected", None)
+                if callable(is_conn) and is_conn():
+                    return self._browser
+                await self._close_browser_and_driver()
+
+            pw = await async_playwright().start()
+            browser = await pw.chromium.launch(
+                **build_chromium_launch_kwargs(
+                    pw.chromium,
+                    headless=self._headless,
+                    args=self._launch_args,
+                )
+            )
+            self._pw = pw
+            self._browser = browser
+            return browser
+
+    async def _close_browser_and_driver(self) -> None:
+        browser = self._browser
+        pw = self._pw
+        self._browser = None
+        self._pw = None
+        if browser is not None:
+            with contextlib.suppress(Exception):
+                await _await_with_timeout_shielded(
+                    browser.close(), self._close_timeout_sec, f"{self._name}.browser.close"
+                )
+        if pw is not None:
+            with contextlib.suppress(Exception):
+                await _await_with_timeout_shielded(
+                    pw.stop(), self._close_timeout_sec, f"{self._name}.pw.stop"
+                )
+
+    async def run(self, coro_factory: Callable[[], Any]) -> Any:
+        """Execute ``coro_factory()`` on the shared background event loop."""
+        shared_loop = self.ensure_loop()
+        if asyncio.get_running_loop() is shared_loop:
+            return await coro_factory()
+        cf_future = asyncio.run_coroutine_threadsafe(coro_factory(), shared_loop)
+        try:
+            return await asyncio.wrap_future(cf_future)
+        except asyncio.CancelledError:
+            cf_future.cancel()
+            raise
+
+    def shutdown(self) -> None:
+        """Cleanly close the shared browser/driver and stop the background event loop."""
+        with self._thread_lock:
+            loop = self._loop
+            thread = self._thread
+            self._loop = None
+            self._thread = None
+
+        if loop is None or loop.is_closed():
+            self._browser = None
+            self._pw = None
+            self._async_lock = None
+            return
+
+        with contextlib.suppress(Exception):
+            fut = asyncio.run_coroutine_threadsafe(self._close_browser_and_driver(), loop)
+            fut.result(timeout=10.0)
+        with contextlib.suppress(Exception):
+            loop.call_soon_threadsafe(loop.stop)
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=5.0)
+        self._async_lock = None
