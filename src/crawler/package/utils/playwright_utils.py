@@ -999,11 +999,13 @@ class SharedPlaywrightBrowserPool:
         name: str = "shared-playwright-loop",
         launch_args: list[str] | tuple[str, ...] | None = None,
         headless: bool = True,
+        proxy: dict[str, str] | None = None,
         close_timeout_sec: float = DEFAULT_PLAYWRIGHT_CLOSE_TIMEOUT_SEC,
     ) -> None:
         self._name = name
         self._launch_args = list(launch_args) if launch_args is not None else list(LOW_MEMORY_CHROMIUM_ARGS)
         self._headless = headless
+        self._proxy = dict(proxy) if proxy else None
         self._close_timeout_sec = close_timeout_sec
         self._thread_lock = threading.Lock()
         self._thread: threading.Thread | None = None
@@ -1065,13 +1067,14 @@ class SharedPlaywrightBrowserPool:
                 await self._close_browser_and_driver()
 
             pw = await async_playwright().start()
-            browser = await pw.chromium.launch(
-                **build_chromium_launch_kwargs(
-                    pw.chromium,
-                    headless=self._headless,
-                    args=self._launch_args,
-                )
+            launch_kwargs = build_chromium_launch_kwargs(
+                pw.chromium,
+                headless=self._headless,
+                args=self._launch_args,
             )
+            if self._proxy:
+                launch_kwargs["proxy"] = dict(self._proxy)
+            browser = await pw.chromium.launch(**launch_kwargs)
             self._pw = pw
             self._browser = browser
             return browser
