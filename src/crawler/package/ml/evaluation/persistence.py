@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 from package.ml.constants import EVAL_DB_WRITE_BATCH_SIZE
 from package.ml.evaluation.record_builder import build_or_update_eval_record
+from package.ml.evaluation_ssot import SSOT_MODEL_FIELD_NAMES
 from package.models.evaluation import PropertyEvaluation
 
 BASE_UPDATE_FIELDS = (
@@ -26,7 +27,7 @@ BASE_UPDATE_FIELDS = (
     "is_unbuildable", "is_urbanization_control_area", "has_private_road_burden",
     "is_sublease", "bath_type", "gas_type", "sewage_type",
     "has_elevator", "is_stair_only_3f_plus", "is_old_earthquake_standard",
-)
+) + SSOT_MODEL_FIELD_NAMES
 INVESTMENT_UPDATE_FIELDS = (
     "net_operating_income", "debt_service",
     "dscr", "total_investment_score",
