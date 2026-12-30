@@ -705,6 +705,39 @@ def _release_kenbiya_pppoe_if_last_process(company: str) -> bool:
         return False
 
 
+def _is_graceful_maintenance_abort(exc: Exception) -> bool:
+    """Return True if exc is a SiteCrawlAbortedException caused by HTTP 503 site maintenance (Issue #2701)."""
+    from package.api.api import SiteCrawlAbortedException
+
+    return isinstance(exc, SiteCrawlAbortedException) and (
+        "503" in str(exc) or "service unavailable" in str(exc).lower()
+    )
+
+
+def _terminate_crawl_gracefully(company: str, prop_type: str, exc: Exception, self_watchdog_stop: Any) -> None:
+    """Gracefully terminate a crawl job with exit code 0 on expected skip/maintenance conditions."""
+    logger.warning("Crawl job skipped/terminated gracefully due to target site condition: %s", exc)
+    _shutdown_local_worker_executor_nonblocking()
+    try:
+        FailureReporter.record_job_failure(
+            company=company,
+            property_type=prop_type,
+            error_type=type(exc).__name__,
+            error_message=str(exc),
+            exit_code=0,
+            traceback_str=str(exc),
+        )
+    except Exception as fre:  # noqa: BLE001
+        logger.debug("Ignoring telemetry record failure on graceful skip: %s", fre)
+    try:
+        export_job_metrics(company, prop_type, is_empty_result=True)
+    except Exception as me:  # noqa: BLE001
+        logger.debug("Ignoring metrics export failure on graceful skip: %s", me)
+    self_watchdog_stop.set()
+    cleanup_crawler_progress(company, prop_type)
+    sys.exit(0)
+
+
 if __name__ == "__main__":
     configure_logging()
 
@@ -856,55 +889,10 @@ if __name__ == "__main__":
                 else:
                     func()
             except SkipPropertyException as se:
-                logger.warning(f"Crawl job skipped/terminated gracefully due to target site condition: {se}")
-                _shutdown_local_worker_executor_nonblocking()
-                try:
-                    FailureReporter.record_job_failure(
-                        company=company,
-                        property_type=prop_type,
-                        error_type=type(se).__name__,
-                        error_message=str(se),
-                        exit_code=0,
-                        traceback_str=str(se)
-                    )
-                except Exception:
-                    pass
-                try:
-                    export_job_metrics(company, prop_type, is_empty_result=True)
-                except Exception:
-                    pass
-                self_watchdog_stop.set()
-                cleanup_crawler_progress(company, prop_type)
-                sys.exit(0)
+                _terminate_crawl_gracefully(company, prop_type, se, self_watchdog_stop)
             except Exception as e:
-                from package.api.api import SiteCrawlAbortedException
-
-                if isinstance(e, SiteCrawlAbortedException) and (
-                    "503" in str(e) or "service unavailable" in str(e).lower()
-                ):
-                    logger.warning(
-                        "Crawl job skipped/terminated gracefully due to target site maintenance (HTTP 503): %s",
-                        e,
-                    )
-                    _shutdown_local_worker_executor_nonblocking()
-                    try:
-                        FailureReporter.record_job_failure(
-                            company=company,
-                            property_type=prop_type,
-                            error_type=type(e).__name__,
-                            error_message=str(e),
-                            exit_code=0,
-                            traceback_str=str(e),
-                        )
-                    except Exception as fre:  # noqa: BLE001
-                        logger.debug("Ignoring telemetry record failure on 503 skip: %s", fre)
-                    try:
-                        export_job_metrics(company, prop_type, is_empty_result=True)
-                    except Exception as me:  # noqa: BLE001
-                        logger.debug("Ignoring metrics export failure on 503 skip: %s", me)
-                    self_watchdog_stop.set()
-                    cleanup_crawler_progress(company, prop_type)
-                    sys.exit(0)
+                if _is_graceful_maintenance_abort(e):
+                    _terminate_crawl_gracefully(company, prop_type, e, self_watchdog_stop)
                 tb = traceback.format_exc()
                 logger.exception("Error during crawl execution")
                 _shutdown_local_worker_executor_nonblocking()
