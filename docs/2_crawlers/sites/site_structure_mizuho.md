@@ -65,3 +65,4 @@
 ## HTTP 503 WAF バイパス仕様 (#1955, #1956, #2295-#2298, #2534)
 - `www.mizuho-re.co.jp` は Akamai EdgeSuite WAF によりボット判定時に HTTP `503` (`Access Denied`) を返す場合がある。
 - `MizuhoParser._handle_http_status` は `403 / 404 / 410` に加えて `503` も `_playwright_bypass_or_raise(url, status)`（`curl_cffi` ➔ Playwright ➔ 一覧ページは sitemap フォールバック）へルーティングする。
+- `mizuho_bypass.py` の Playwright 遷移タイムアウトをトップページ `35000ms` / ターゲットページ `45000ms` に引き上げ、Cookie 確立用のトップページ `goto` がタイムアウトした場合は warning ログを記録してターゲット URL への直接遷移へフォールバックする（Issue #2296）。

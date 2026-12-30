@@ -218,9 +218,7 @@ class HomesParser(ParserBase):
         h = (href or "").strip()
         if not h or h.startswith("javascript:") or h == "#":
             return False
-        if "/bukkendetail/" in h:
-            return False
-        return True
+        return "/bukkendetail/" not in h
 
     @classmethod
     def _is_next_page_anchor(cls, anchor) -> bool:
@@ -482,6 +480,7 @@ class HomesParser(ParserBase):
         price_tag = response.select_one("td.prg-priceTableItem") or self._find_by_table_header(response, ["価格", "販売価格"])
         item.priceStr = self._clean_text(price_tag, first_line_only=False)
         item.price = converter.parse_price(item.priceStr)
+        self._validate_homes_price_sanity(item)
         
         # 3. 交通
         traffic_tag = response.select_one("td.prg-accessTableItem") or self._find_by_table_header(response, ["交通", "アクセス"])
@@ -507,6 +506,29 @@ class HomesParser(ParserBase):
         item.youtoChiiki = self._parseYoutoChiiki(response, specs)
             
         return item
+
+    @staticmethod
+    def _validate_homes_price_sanity(item, area_m2=None) -> None:
+        price = getattr(item, "price", None)
+        if price is None:
+            return
+        try:
+            price_val = float(price)
+        except (TypeError, ValueError):
+            return
+        if 0 <= price_val < 10_000:
+            raise SkipPropertyException(
+                f"Homes: Placeholder/invalid price listing (price < 10,000 JPY): {getattr(item, 'pageUrl', '')}"
+            )
+        if area_m2 is not None:
+            try:
+                area_val = float(area_m2)
+            except (TypeError, ValueError):
+                return
+            if area_val > 0 and (price_val / area_val) < 10.0:
+                raise SkipPropertyException(
+                    f"Homes: Ultra-low unit price listing ({price_val / area_val:.2f} JPY/m2 < 10): {getattr(item, 'pageUrl', '')}"
+                )
 
 
 class HomesMansionParser(HomesParser, MansionParserBase):
@@ -678,6 +700,7 @@ class HomesKodateParser(HomesParser, KodateParserBase):
         item.tatemonoMensekiStr = house_tag.get_text().strip() if house_tag else ""
         if item.tatemonoMensekiStr:
             item.tatemonoMenseki = converter.parse_menseki(item.tatemonoMensekiStr)
+        self._validate_homes_price_sanity(item, area_m2=item.tochiMenseki or item.tatemonoMenseki)
 
         setsudou_info = self._homes_text_from_selectors(
             response,
@@ -919,6 +942,7 @@ class HomesTochiParser(HomesParser, TochiParserBase):
             item.tochiMenseki = converter.parse_menseki(item.tochiMensekiStr)
         if not item.tochiMenseki or float(item.tochiMenseki) <= 0:
             raise SkipPropertyException(f"HomesTochi missing land area skipped: {getattr(item, 'pageUrl', '')}")
+        self._validate_homes_price_sanity(item, area_m2=item.tochiMenseki)
 
         self._homes_apply_tochi_kenpei_youseki(item, response)
 

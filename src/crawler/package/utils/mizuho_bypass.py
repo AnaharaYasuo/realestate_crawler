@@ -17,7 +17,25 @@ def async_playwright():
 logger = logging.getLogger(__name__)
 
 MIZUHO_BASE_URL = "https://www.mizuho-re.co.jp/"
+MIZUHO_TOP_TIMEOUT_MS = 35000
+MIZUHO_PAGE_TIMEOUT_MS = 45000
 _BLOCKED_PLAYWRIGHT_RESOURCE_TYPES = frozenset({"image", "media", "font"})
+
+
+async def _warmup_mizuho_top_page(page, timeout_ms: int = MIZUHO_TOP_TIMEOUT_MS) -> None:
+    """Establish cookies on the top page; fall back to direct target navigation on timeout."""
+    try:
+        await page.goto(
+            MIZUHO_BASE_URL,
+            wait_until="domcontentloaded",
+            timeout=timeout_ms,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "MizuhoBypass: Top page warmup failed (timeout=%dms): %s; proceeding directly to target URL",
+            timeout_ms,
+            exc,
+        )
 
 
 def _route_block_heavy_assets(route):
@@ -358,7 +376,7 @@ async def _process_area_page_cities(
             continue
         try:
             city_resp = await page.goto(
-                city_url, wait_until="domcontentloaded", timeout=20000
+                city_url, wait_until="domcontentloaded", timeout=MIZUHO_PAGE_TIMEOUT_MS
             )
             await page.wait_for_timeout(800)
             c_links = await _extract_links_from_page(page, city_resp)
@@ -390,13 +408,9 @@ async def _handle_mizuho_area_page(page, response, url: str, limit: int | None =
 async def _reload_mizuho_list_page(page, url: str) -> list[str]:
     logger.warning("MizuhoBypass: 0 links after first load; reloading in-session...")
     await page.wait_for_timeout(3000)
-    await page.goto(
-        MIZUHO_BASE_URL,
-        wait_until="domcontentloaded",
-        timeout=15000,
-    )
+    await _warmup_mizuho_top_page(page)
     await page.wait_for_timeout(1500)
-    response = await page.goto(url, wait_until="domcontentloaded", timeout=20000)
+    response = await page.goto(url, wait_until="domcontentloaded", timeout=MIZUHO_PAGE_TIMEOUT_MS)
     await page.wait_for_timeout(2000)
     await page.evaluate("window.scrollTo(0, 600)")
     await page.wait_for_timeout(800)
@@ -512,18 +526,14 @@ async def _get_mizuho_links_once(url: str, limit: int | None = None) -> list:
                 logger.info(
                     "MizuhoBypass: Navigating to top page first to establish cookies..."
                 )
-                await page.goto(
-                    MIZUHO_BASE_URL,
-                    wait_until="domcontentloaded",
-                    timeout=15000,
-                )
+                await _warmup_mizuho_top_page(page)
                 await page.wait_for_timeout(800)
                 await page.mouse.move(200, 200)
                 await page.wait_for_timeout(200)
 
                 logger.info("MizuhoBypass: Navigating to target page: %s", url)
                 response = await page.goto(
-                    url, wait_until="domcontentloaded", timeout=20000
+                    url, wait_until="domcontentloaded", timeout=MIZUHO_PAGE_TIMEOUT_MS
                 )
                 await page.wait_for_timeout(1000)
 
@@ -607,14 +617,10 @@ async def get_mizuho_page_html(url: str) -> bytes:
                 """)
                 page = await context.new_page()
                 await page.route("**/*", _route_block_heavy_assets)
-                await page.goto(
-                    MIZUHO_BASE_URL,
-                    wait_until="domcontentloaded",
-                    timeout=20000,
-                )
+                await _warmup_mizuho_top_page(page)
                 await page.wait_for_timeout(1000)
                 response = await page.goto(
-                    url, wait_until="domcontentloaded", timeout=30000
+                    url, wait_until="domcontentloaded", timeout=MIZUHO_PAGE_TIMEOUT_MS
                 )
                 await page.wait_for_timeout(1500)
                 status = response.status if response else None

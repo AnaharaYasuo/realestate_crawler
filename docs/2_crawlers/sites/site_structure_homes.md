@@ -52,3 +52,4 @@
 ## Update (#2644)
 - `homes:invest_apartment` start URLs are scoped to the 5 target prefectures (Tokyo `addr11=13`, Kanagawa `addr11=14`, Saitama `addr11=11`, Chiba `addr11=12`, Aichi `addr11=23`) while preserving explicit POST pagination URLs.
 - `HomesParser._homes_find_next_anchor_url` excludes `/bukkendetail/` links and restricts text fallback to pagination/search links so property titles containing `次` cannot hijack pagination.
+- `HomesParser._validate_homes_price_sanity` skips placeholder / 1-yen / ultra-low unit-price listings (`price < 10,000 JPY` or `price / area_m2 < 10 JPY/m2`, e.g., `0.0001万円` or `1万円 / 1639.46㎡`) with `SkipPropertyException` in `HomesParser`, `HomesKodateParser`, and `HomesTochiParser` (Issue #2669, #2670).
