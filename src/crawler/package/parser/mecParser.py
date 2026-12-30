@@ -73,7 +73,7 @@ class MecBaseParser(ParserBase):
     def _find_next_by_text(self, response: BeautifulSoup) -> str:
         for a in response.find_all("a", href=True):
             text = a.get_text(strip=True)
-            if text in ("次へ", "次のページ", ">", "＞") or "次へ" in text:
+            if text in ("次へ", "次のページ", "次のページへ", ">", "＞") or "次へ" in text or "次のページ" in text:
                 href = str(a["href"])
                 if href and not href.startswith("javascript:"):
                     return urljoin(self.BASE_URL, href)

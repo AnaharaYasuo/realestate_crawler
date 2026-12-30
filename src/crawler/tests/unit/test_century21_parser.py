@@ -73,9 +73,9 @@ async def test_century21_nationwide_47_prefs_and_multicolumn_tr():
         "https://www.century21.jp/usedkodate/kumamoto/a_43101?limit=100",
         "https://www.century21.jp/usedkodate/kumamoto/a_43102?limit=100",
     ]
-    nxt_pref = await kp.parseNextPrefPage(hub_soup)
+    nxt_pref = await kp.parseNextPage(hub_soup)
     assert nxt_pref == "https://www.century21.jp/usedkodate/ohita"
-    end_nxt = await kp.parseNextPrefPage(
+    end_nxt = await kp.parseNextPage(
         BeautifulSoup('<link rel="canonical" href="https://www.century21.jp/usedkodate/okinawa">', "html.parser")
     )
     assert end_nxt == ""

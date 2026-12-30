@@ -79,7 +79,7 @@ class PolusBaseParser(ParserBase):
                     return urljoin(self.BASE_URL, href)
         return ""
 
-    def _next_pref_url(self, response: BeautifulSoup) -> str:
+    def _current_area_url(self, response: BeautifulSoup) -> str:
         candidates = [
             str(link.get("href", ""))
             for link in response.find_all("link", rel="canonical")
@@ -91,16 +91,38 @@ class PolusBaseParser(ParserBase):
             if og_content:
                 candidates.append(str(og_content))
         for cur_url in candidates:
+            if "/area/" in cur_url:
+                return cur_url.split("?")[0].split("#")[0]
+        return ""
+
+    def _find_next_by_data_pg(self, response: BeautifulSoup) -> str:
+        next_pg = response.select_one("a.modPaging01__link.-next[data-pg]")
+        if next_pg is None:
+            return ""
+        pg = next_pg.get("data-pg")
+        if not pg or not str(pg).isdigit():
+            return ""
+        area_url = self._current_area_url(response)
+        if area_url:
+            return f"{area_url}?p={pg}"
+        return ""
+
+    def _next_pref_url(self, response: BeautifulSoup) -> str:
+        area_url = self._current_area_url(response)
+        if area_url:
             for idx, pref in enumerate(self.PREF_ORDER[:-1]):
-                if f"/area/{pref}/" in cur_url:
+                if f"/area/{pref}/" in area_url:
                     return f"{self.BASE_URL}/{self.CATEGORY_SLUG}/area/{self.PREF_ORDER[idx + 1]}/"
         return ""
 
     async def parseNextPage(self, response: BeautifulSoup) -> str:
+        pg_next = self._find_next_by_data_pg(response)
+        if pg_next:
+            return pg_next
         next_tag = response.select_one('a[rel="next"], li.next a, a.next, .pager a.next')
         if next_tag is not None:
             href = next_tag.get("href")
-            if href:
+            if href and not str(href).startswith("javascript:"):
                 return urljoin(self.BASE_URL, str(href))
         nxt = self._find_next_by_text(response)
         if nxt:

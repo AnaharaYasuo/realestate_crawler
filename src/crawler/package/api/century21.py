@@ -35,7 +35,7 @@ class ParseCentury21MansionDetailFuncAsync(ParseDetailPageAsyncBase):
 class ParseCentury21MansionStartAsync(ParseMiddlePageAsyncBase):
     def _generateParser(self): return Century21MansionParser()
     def _getParserFunc(self): return self.parser.parseRootPage
-    def _getNextPageParserFunc(self): return self.parser.parseNextPrefPage
+    def _getNextPageParserFunc(self): return self.parser.parseNextPage
     def _isBsMiddlePage(self): return True
     def _getLocalPararellLimit(self): return MIDDLE_PARALLEL_LIMIT
     def _getCloudPararellLimit(self): return MIDDLE_PARALLEL_LIMIT
@@ -67,7 +67,7 @@ class ParseCentury21KodateDetailFuncAsync(ParseDetailPageAsyncBase):
 class ParseCentury21KodateStartAsync(ParseMiddlePageAsyncBase):
     def _generateParser(self): return Century21KodateParser()
     def _getParserFunc(self): return self.parser.parseRootPage
-    def _getNextPageParserFunc(self): return self.parser.parseNextPrefPage
+    def _getNextPageParserFunc(self): return self.parser.parseNextPage
     def _isBsMiddlePage(self): return True
     def _getLocalPararellLimit(self): return MIDDLE_PARALLEL_LIMIT
     def _getCloudPararellLimit(self): return MIDDLE_PARALLEL_LIMIT
@@ -99,7 +99,7 @@ class ParseCentury21TochiDetailFuncAsync(ParseDetailPageAsyncBase):
 class ParseCentury21TochiStartAsync(ParseMiddlePageAsyncBase):
     def _generateParser(self): return Century21TochiParser()
     def _getParserFunc(self): return self.parser.parseRootPage
-    def _getNextPageParserFunc(self): return self.parser.parseNextPrefPage
+    def _getNextPageParserFunc(self): return self.parser.parseNextPage
     def _isBsMiddlePage(self): return True
     def _getLocalPararellLimit(self): return MIDDLE_PARALLEL_LIMIT
     def _getCloudPararellLimit(self): return MIDDLE_PARALLEL_LIMIT

@@ -108,10 +108,6 @@ class Century21BaseParser(ParserBase):
                     return f"{self.BASE_URL}/{self.CATEGORY_SLUG}/{self.PREF_ORDER[idx + 1]}"
         return ""
 
-    async def parseNextPrefPage(self, response: BeautifulSoup) -> str:
-        """Advance across all 47 prefecture hub pages."""
-        return self._next_pref_url(response)
-
     async def parseNextPage(self, response: BeautifulSoup) -> str:
         next_tag = response.select_one(
             'a.pagination--arr.is-next, a[rel="next"], li.next a, a.next, .pagination a.next'
