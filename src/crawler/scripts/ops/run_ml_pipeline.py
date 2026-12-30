@@ -507,7 +507,7 @@ def _build_viewer_index_sync_cmd(
     script_path = os.path.join(scripts_dir, "maintenance", "backfill_viewer_property_index.py")
     if force_full or ref_jst.weekday() == 6:
         return (
-            [sys.executable, script_path, "--mode", "full", "--batch-size", "1000"],
+            [sys.executable, script_path, "--mode", "full", "--batch-size", "100"],
             "Weekly Full Reconcile",
         )
     return (
@@ -519,7 +519,7 @@ def _build_viewer_index_sync_cmd(
             "--lookback-hours",
             "36",
             "--batch-size",
-            "500",
+            "100",
         ],
         "Daily 3-Tier Delta Sync",
     )
@@ -892,7 +892,7 @@ def main(argv=None):
                 sys.executable,
                 os.path.join(scripts_dir, "maintenance", "sync_viewer_active_properties.py"),
                 "--batch-size",
-                "500",
+                "100",
             ]
             _run_resilient_step(
                 vap_cmd,

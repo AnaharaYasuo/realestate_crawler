@@ -382,7 +382,7 @@ def bulk_sync_viewer_index(
     evaluations: list[PropertyEvaluation],
     prop_map: dict[int, Any],
     *,
-    batch_size: int = 500,
+    batch_size: int = 100,
 ) -> int:
     """複数評価レコードを bulk_create(update_conflicts=True) で一括 Upsert し、同期件数を返す。"""
     if not evaluations:

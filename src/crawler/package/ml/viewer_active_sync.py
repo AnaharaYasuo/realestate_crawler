@@ -19,6 +19,7 @@ from typing import Any
 from django.db import connection
 from django.db.models import Q
 from django.utils import timezone
+from package.ml.constants import EVAL_DB_WRITE_BATCH_SIZE
 from package.ml.evaluation_ssot import normalize_utc_datetime
 from package.ml.viewer_index_sync import (
     _compute_annual_cf_man,
@@ -319,7 +320,7 @@ def _bulk_upsert_active_chunk(
         return 0, 0
 
     bulk_kwargs: dict[str, Any] = {
-        "batch_size": max(1, min(batch_size, 500)),
+        "batch_size": max(1, min(batch_size, EVAL_DB_WRITE_BATCH_SIZE)),
         "update_conflicts": True,
         "update_fields": update_fields or [],
     }
@@ -330,7 +331,7 @@ def _bulk_upsert_active_chunk(
     return len(objs), dcf_computed_count
 
 
-def _purge_inactive_rows(active_ids: set[int], *, batch_size: int = 1000) -> int:
+def _purge_inactive_rows(active_ids: set[int], *, batch_size: int = EVAL_DB_WRITE_BATCH_SIZE) -> int:
     """アクティブ集合に含まれない全行（1 ヶ月超過・非公開・重複）をチャンク削除する。"""
     existing_ids = list(ViewerActiveProperty.objects.values_list("evaluation_id", flat=True))
     stale_ids = [eid for eid in existing_ids if eid not in active_ids]
@@ -349,7 +350,7 @@ def _purge_inactive_rows(active_ids: set[int], *, batch_size: int = 1000) -> int
 def sync_viewer_active_properties(
     *,
     window_days: int = ACTIVE_WINDOW_DAYS,
-    batch_size: int = 500,
+    batch_size: int = EVAL_DB_WRITE_BATCH_SIZE,
     with_dcf_breakdown: bool = True,
     now_utc: datetime.datetime | None = None,
     progress_state: dict[str, int] | None = None,
@@ -396,7 +397,7 @@ def sync_viewer_active_properties(
             progress_state["dcf_computed"] = dcf_computed
             progress_state["last_id"] = last_id
 
-    purged = _purge_inactive_rows(active_ids, batch_size=max(500, chunk_size))
+    purged = _purge_inactive_rows(active_ids, batch_size=min(chunk_size, EVAL_DB_WRITE_BATCH_SIZE))
     if progress_state is not None:
         progress_state["purged"] = purged
 

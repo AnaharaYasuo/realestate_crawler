@@ -148,7 +148,7 @@ def cleanse_bus_records(target_table: str | None = None, dry_run: bool = True, l
         table_updated = 0
 
         # チャンクごとに処理して安全にバッチ更新
-        batch_size = 500
+        batch_size = 100
         records_to_process = qs[:limit] if limit > 0 else qs
         
         # IDリストを取得して個別更新
