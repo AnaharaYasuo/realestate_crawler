@@ -246,6 +246,10 @@ Issue #2220 / #2232 で純 Python の GCE REST API / IAP WebSocket v4 トンネ�
   - `_resolve_effective_exclude_company()` は `--company` 未指定（全社実行）かつ `--include-waf-blocked` 未指定時、`DEFAULT_WAF_BLOCKED_COMPANIES` を自動的に `exclude_company` へ合流させる。
   - `--company homes` 等の明示指定時、または `--include-waf-blocked` 指定時は従来どおり対象に含める。
 
+
+## Update (#2661): Permanent Local Phase 3 WAF Sites
+- Added `LOCAL_PHASE3_WAF_SITES = ("homes", "smtrc", "keikyu", "reguide")` as SSOT in `src/crawler/package/utils/crawl_jobs.py` because `homes`, `smtrc`, and `keikyu` are blocked by WAF from Cloud Run IPs.
+- Added `--phase3-local-waf` flag to `src/crawler/scripts/ops/run_all_crawlers.py` (equivalent to `--sites=homes,smtrc,keikyu,reguide --no-skip-portals`).
 ---
 
 ## 追記 (2026-12-30 / Issue #2659): WAFブロック対象への `smtrc` 追加（4 社デフォルト除外）
