@@ -100,6 +100,38 @@ def _is_invalid_eval_row(
     )
 
 
+def _accumulate_eval_cache_rows(
+    rows: list[tuple[Any, ...]],
+    eval_map: dict[str, tuple[float, float]],
+    duplicate_urls: set[str],
+    invalid_urls: set[str],
+) -> int:
+    last_pk = 0
+    for (
+        pk,
+        prop_url,
+        int_score,
+        lay_score,
+        dup_id,
+        needs_parser_fix,
+        needs_recrawl,
+        data_quality_issue,
+        heal_status,
+    ) in rows:
+        last_pk = pk
+        if not prop_url:
+            continue
+        eval_map[prop_url] = (
+            float(int_score) if int_score is not None else 3.0,
+            float(lay_score) if lay_score is not None else 3.0,
+        )
+        if dup_id is not None:
+            duplicate_urls.add(prop_url)
+        if _is_invalid_eval_row(needs_parser_fix, needs_recrawl, data_quality_issue, heal_status):
+            invalid_urls.add(prop_url)
+    return last_pk
+
+
 def get_evaluation_and_duplicate_caches(
     property_types: list[str] | None = None,
 ) -> tuple[dict[str, tuple[float, float]], set[str]]:
@@ -117,28 +149,7 @@ def get_evaluation_and_duplicate_caches(
         )
         if not rows:
             break
-        for (
-            pk,
-            prop_url,
-            int_score,
-            lay_score,
-            dup_id,
-            needs_parser_fix,
-            needs_recrawl,
-            data_quality_issue,
-            heal_status,
-        ) in rows:
-            last_pk = pk
-            if not prop_url:
-                continue
-            eval_map[prop_url] = (
-                float(int_score) if int_score is not None else 3.0,
-                float(lay_score) if lay_score is not None else 3.0,
-            )
-            if dup_id is not None:
-                duplicate_urls.add(prop_url)
-            if _is_invalid_eval_row(needs_parser_fix, needs_recrawl, data_quality_issue, heal_status):
-                invalid_urls.add(prop_url)
+        last_pk = _accumulate_eval_cache_rows(rows, eval_map, duplicate_urls, invalid_urls)
         if len(rows) < EVAL_CACHE_CHUNK_SIZE:
             break
 
