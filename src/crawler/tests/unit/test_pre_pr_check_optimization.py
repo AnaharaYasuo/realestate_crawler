@@ -225,7 +225,7 @@ def test_official_sonar_cli_wired_in_crawler_hooks():
     pre_commit_text = (repo_root / ".githooks" / "pre-commit").read_text(encoding="utf-8")
     guard_text = (repo_root / ".agents" / "scripts" / "hook_guard.py").read_text(encoding="utf-8")
     assert "analyze secrets" in pre_commit_text
-    assert "_run_official_sonar_cli_secrets" in guard_text
+    assert "_run_official_sonar_cli_scan" in guard_text
 
 
 
