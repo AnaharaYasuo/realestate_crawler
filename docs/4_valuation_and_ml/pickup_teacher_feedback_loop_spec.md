@@ -1,0 +1,138 @@
+# Google Sheets 経由 ブラウザ Gemini 教師フィードバック＆インクリメンタル改善サイクル仕様書 (Issue #2765)
+
+## 1. 背景・目的
+
+ピックアップ物件（Slack 日次配信および EstateScope サイトピックアップ上位）には、機械学習の過大予測（逆選択）やフィルタ不足・定性判定の甘さにより、投資家目線（ブラウザ版 Gemini）で見て「微妙（False Positive）」と評価される物件が混入する課題がある。
+
+従来の `daily_feedback.py` は「売出価格 vs ML 予測価格」の数値誤差のみをフィードバックしていたが、本仕様では **Google スプレッドシートをハブとしてブラウザ版 Gemini（専用 Gem）の目利き判定を構造化収集し、4層（PARSER / FILTER / ML_OVERESTIMATE / QUALITATIVE_RISK）へインクリメンタルに還元する仕組み（Phase 1 MVP）** を定義する。
+
+---
+
+## 2. 全体アーキテクチャ
+
+```text
+[DB: ViewerActiveProperty / PropertyEvaluation]
+        │  1. export_pickups_to_sheet.py (Slack通知済み + サイトピックアップ上位を抽出)
+        ▼
+[Google スプレッドシート: EstateScope_Pickup_Teacher_Loop]
+   - review_queue    : 左側(A〜Q)自動出力 / 右側(R〜Y)教師評価
+   - summary_kpi     : 教師合格率(BUY+WATCH)・原因レイヤー別構成比の自動集計
+   - rule_changelog  : 改善パッチ適用履歴と合格率推移
+        │  2. ブラウザ Gemini (専用 Gem) へシート添付し未評価行を一括査定 → 右側列へ貼付
+        ▼
+[import_teacher_feedback.py]
+        │  3. 記入済み行のバリデーション・正規化・集計・4層別改善アクション生成
+        │  4. Cloud SQL (pickup_teacher_feedback) 永続化 & JSON/Markdown レポート出力
+        ▼
+[インクリメンタル改善 (Phase 2 へ接続)]
+   - PARSER           -> パーサー/テキスト抽出正規表現の修正
+   - FILTER           -> recommendation_filter_config / site_pickup_selector の厳格化
+   - ML_OVERESTIMATE  -> daily_feedback ハードネガティブ重み / リランカー学習
+   - QUALITATIVE_RISK -> report_generator 動的 Few-Shot (失敗事例DB) 注入
+```
+
+---
+
+## 3. スプレッドシート契約（SSOT）
+
+- テンプレート名: `EstateScope_Pickup_Teacher_Loop`
+- 環境変数: `TEACHER_FEEDBACK_SHEET_ID`（Google Sheets API v4 直接連携時）
+- 対象タブ: `review_queue`（A〜Y の 25 列）
+
+### 3.1 自動出力列（A〜Q: 17 列）
+
+| 列 | カラム名 | 説明 |
+| :--- | :--- | :--- |
+| A | `exported_date` | エクスポート日 (`YYYY-MM-DD`, JST) |
+| B | `evaluation_id` | `PropertyEvaluation.id`（重複追記防止の一意キー） |
+| C | `pickup_source` | `slack` / `site` / `both` |
+| D | `primary_track` | `asset_bargain` / `high_cf` / `sekisan_over` / `price_drop` |
+| E | `property_type` | `invest_apartment` / `invest_kodate` / `mansion` / `kodate` / `tochi` |
+| F | `property_name` | 物件名 |
+| G | `address` | 所在地 |
+| H | `access` | 最寄り駅・徒歩分数・乗降客数要約 |
+| I | `asking_price_man` | 売出価格（万円） |
+| J | `ml_predicted_price_man` | ML 理論予測価格（万円） |
+| K | `p10_discount_pct` | P10 下限比割安率（%） |
+| L | `sekisan_price_man` | 推定積算価格（万円） |
+| M | `expected_net_yield_pct` | 期待実質利回り（%） |
+| N | `dscr` | DSCR |
+| O | `ai_rating` | パイプライン AI レーティング (`AAA` / `AA` / `A` / `B`) |
+| P | `property_url` | 元物件 URL |
+| Q | `spec_and_notes_digest` | 築年・構造・面積・戸数・表面利回り・リスクフラグ・AI要約を凝縮したダイジェスト（最大 500 字） |
+
+### 3.2 教師入力列（R〜Y: 8 列）
+
+| 列 | カラム名 | 許容値 / 形式 |
+| :--- | :--- | :--- |
+| R | `teacher_verdict` | `BUY` / `WATCH` / `PASS` / `REJECT` |
+| S | `teacher_score` | `0` 〜 `100` の整数 |
+| T | `teacher_fair_price_man` | 教師査定の妥当価格（万円・数値、不明時は空） |
+| U | `failure_layer` | `NONE` / `PARSER` / `FILTER` / `ML_OVERESTIMATE` / `QUALITATIVE_RISK` |
+| V | `reason_tags` | カンマ区切り英語スネークケース（例: `old_earthquake,high_fixed_cost,weak_area`） |
+| W | `teacher_summary` | 1〜2 文の辛口評価コメント |
+| X | `suggested_rule` | 次回から除外・補正すべき具体的ルール案 |
+| Y | `sync_status` | `PENDING` / `IMPORTED` / `PATCHED` |
+
+---
+
+## 4. モジュール・CLI 設計
+
+1. **コアモジュール**: `src/crawler/package/ml/teacher_feedback.py`
+   - 定数・列定義（`REVIEW_QUEUE_HEADERS`, `ALLOWED_VERDICTS`, `ALLOWED_FAILURE_LAYERS`）
+   - `build_review_queue_row(row, exported_date)`: `ViewerActiveProperty`（または互換 dict/obj）から 25 列レコードを生成（`spec_and_notes_digest` 構築含む）
+   - `select_pickup_rows_for_export(rows, existing_eval_ids, slack_limit, site_limit)`: 重複 `evaluation_id` を除外しつつ、`both`/`slack` 優先＋`site` 上位をトラック・スコア順でバランス選抜
+   - `parse_teacher_feedback_rows(rows)`: スプシ/CSV/TSV から記入済み行（`teacher_verdict` 非空かつ `sync_status` が `IMPORTED`/`PATCHED` 以外）を検証・正規化
+   - `summarize_teacher_feedback(records)`: 合格率（`BUY+WATCH`）、平均スコア、抽出元別・トラック別・`failure_layer` 別集計、`reason_tags` 上位ランキング、および 4 層別アクション提案を生成
+   - `GoogleSheetsClient`: 追加依存パッケージなし（`google.auth` + `urllib.request`）の Pure-Python Google Sheets API v4 軽量クライアント（`read_values` / `append_values` / `update_values`）
+2. **永続化モデル**: `PickupTeacherFeedback`（`src/crawler/package/models/evaluation.py`、`db_table = "pickup_teacher_feedback"`）
+3. **CLI スクリプト**:
+   - `src/crawler/scripts/ops/export_pickups_to_sheet.py`: DB からピックアップ物件を抽出し、Google Sheets へ直接追記（`--sheet-id`）またはローカル CSV/TSV 出力（`--output`）
+   - `src/crawler/scripts/ops/import_teacher_feedback.py`: Google Sheets（`--sheet-id`）またはローカル CSV/TSV（`--input`）から教師評価を読み取り、集計レポート（Markdown/JSON）を出力、必要に応じて DB 保存（`--save-db`）および `sync_status=IMPORTED` 書き戻し
+
+---
+
+## 5. ブラウザ Gemini 専用 Gem システムプロンプト
+
+ブラウザ版 Gemini の **Gem** 作成画面に以下をそのまま貼り付けて利用する。
+
+```text
+あなたは日本の不動産投資における厳格なプロ査定官（教師AI）です。
+ユーザーから添付されたスプレッドシート（タブ: review_queue）のうち、
+「teacher_verdict（R列）が空欄の行」をすべて辛口かつ実戦的に査定してください。
+
+【査定の基本姿勢】
+- 機械学習の予測価格（ml_predicted_price_man）や割安率（p10_discount_pct）を鵜呑みにしない。
+- 表面的に割安に見える物件ほど「逆選択（ワケあり・高管理費・旧耐震・接道不良・再建築不可・過疎エリア・借地権・MLの過大予測）」の可能性を真っ先に疑う。
+- 迷ったら厳しめ（PASS または REJECT）に倒す。本当に検討価値がある物件のみ BUY / WATCH とする。
+
+【各列の定義（厳守）】
+- evaluation_id: 入力行の B 列の数値（照合キー。絶対に改変しない）
+- teacher_verdict: 以下の4値のみ
+  - BUY: 市場相場・リスクを織り込んでも明確に割安・好条件で即検討すべき
+  - WATCH: 悪くないが指値や詳細確認次第で検討可
+  - PASS: 相場並みまたは決め手不足（ピックアップする価値が薄い）
+  - REJECT: 明確な地雷・ワケあり・ML過大予測による誤抽出
+- teacher_score: 0〜100 の整数（BUY:80+, WATCH:60-79, PASS:40-59, REJECT:0-39）
+- teacher_fair_price_man: あなたが相場・立地・スペックから見積もる妥当価格（万円・整数のみ。判断不能なら空欄）
+- failure_layer: 最も支配的な原因層を以下の5値から1つだけ選択
+  - NONE: BUY または WATCH で重大問題なし
+  - PARSER: 借地・再建築不可・狭小接道・面積/戸数誤りなど、データ抽出漏れ・誤りが原因
+  - FILTER: 徒歩圏外・過疎駅・旧耐震・管理費過大・築古すぎ・エリア需要弱など、足切り基準不足が原因
+  - ML_OVERESTIMATE: 物件自体は普通だが ML 予測価格が実相場より明らかに高く誤って割安扱いされた
+  - QUALITATIVE_RISK: 数値は通るが、定性面（管理状態・出口流動性・間取り・立地環境等）で投資不適格
+- reason_tags: 英語スネークケースをカンマ区切り（最大3個）。以下から優先選択（なければ新規作成可）:
+  ml_too_high, old_earthquake, high_fixed_cost, weak_area, far_from_station, bus_access,
+  leasehold, non_rebuildable, narrow_road, retaining_wall, hazard_risk, flagpole_land,
+  small_area, low_units, aged_wood_structure, poor_exit_liquidity, low_net_yield, sublease,
+  data_parse_error, good_bargain, strong_location, high_cf_quality
+- teacher_summary: 1〜2文の具体的かつ辛口な根拠（改行・タブ禁止）
+- suggested_rule: 次回から同種の微妙物件を自動で弾くための具体的ルール案（BUY時は空欄可。改行・タブ禁止）
+
+【出力形式（厳守）】
+必ず以下の9列順で、そのままスプレッドシートへ貼り付け可能な「タブ区切り（TSV）」のコードブロックのみを出力してください。
+ヘッダー行は含め、入力行と同じ順序で全未評価行を出力してください。
+
+evaluation_id	teacher_verdict	teacher_score	teacher_fair_price_man	failure_layer	reason_tags	teacher_summary	suggested_rule	sync_status
+（sync_status はすべて PENDING と出力すること）
+```

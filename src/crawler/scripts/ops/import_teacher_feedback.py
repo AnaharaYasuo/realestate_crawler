@@ -1,0 +1,120 @@
+"""
+Google Sheets (`review_queue`) またはローカル CSV/TSV からブラウザ Gemini の教師評価を読み取り、
+集計・原因レイヤー別改善アクション提案レポートを出力する CLI (Issue #2765).
+
+使用例:
+  # Google Sheets から直接読み込み＋レポート出力＋sync_status=IMPORTED 書き戻し
+  python src/crawler/scripts/ops/import_teacher_feedback.py --sheet-id <SPREADSHEET_ID> --mark-imported
+
+  # ローカル TSV/CSV から集計（オフライン / gsheets export 連携）
+  python src/crawler/scripts/ops/import_teacher_feedback.py --input review_queue.csv --report-md report.md
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+from pathlib import Path
+
+_cur = os.path.abspath(__file__)
+while True:
+    _parent = os.path.dirname(_cur)
+    if _parent == _cur:
+        break
+    if os.path.exists(os.path.join(_parent, "setup_env.py")):
+        if _parent not in sys.path:
+            sys.path.insert(0, _parent)
+        break
+    _cur = _parent
+
+from package.ml.teacher_feedback import (
+    REVIEW_QUEUE_SHEET_NAME,
+    GoogleSheetsClient,
+    parse_teacher_feedback_rows,
+    read_rows_from_delimited_file,
+    render_feedback_markdown_report,
+    summarize_teacher_feedback,
+)
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s: %(message)s")
+logger = logging.getLogger(__name__)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="ブラウザ Gemini 教師評価を取り込み集計・改善提案を生成する")
+    parser.add_argument(
+        "--sheet-id",
+        default=os.getenv("TEACHER_FEEDBACK_SHEET_ID", ""),
+        help="対象 Google スプレッドシート ID（未指定時は環境変数 TEACHER_FEEDBACK_SHEET_ID）",
+    )
+    parser.add_argument("--input", default="", help="ローカル CSV/TSV ファイルパス")
+    parser.add_argument(
+        "--include-imported",
+        action="store_true",
+        help="既に sync_status=IMPORTED/PATCHED の行も含めて全件集計する",
+    )
+    parser.add_argument(
+        "--mark-imported",
+        action="store_true",
+        help="Google Sheets 上の今回取り込み行の sync_status を IMPORTED へ更新する",
+    )
+    parser.add_argument("--report-md", default="", help="Markdown レポートの出力先パス")
+    parser.add_argument("--report-json", default="", help="JSON 集計結果の出力先パス")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    if not args.input and not args.sheet_id:
+        logger.error("--input または --sheet-id を指定してください。")
+        return 2
+
+    client = GoogleSheetsClient(args.sheet_id) if (args.sheet_id and not args.input) else None
+    if args.input:
+        raw_rows = read_rows_from_delimited_file(args.input)
+    else:
+        assert client is not None
+        raw_rows = client.read_values(f"{REVIEW_QUEUE_SHEET_NAME}!A1:Y")
+
+    records, warnings = parse_teacher_feedback_rows(
+        raw_rows,
+        skip_imported=not args.include_imported,
+    )
+    for warn in warnings:
+        logger.warning("[TeacherFeedback] %s", warn)
+
+    summary = summarize_teacher_feedback(records)
+    md_report = render_feedback_markdown_report(summary)
+    print(md_report)
+
+    if args.report_md:
+        out_md = Path(args.report_md)
+        out_md.parent.mkdir(parents=True, exist_ok=True)
+        out_md.write_text(md_report, encoding="utf-8")
+        logger.info("Saved markdown report to %s", out_md)
+
+    if args.report_json:
+        out_json = Path(args.report_json)
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "summary": summary,
+            "warnings": warnings,
+            "records": [r.to_dict() for r in records],
+        }
+        out_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        logger.info("Saved JSON summary to %s", out_json)
+
+    if args.mark_imported and client is not None:
+        row_nums = [r.sheet_row_number for r in records if r.sheet_row_number is not None]
+        if row_nums:
+            res = client.batch_update_sync_status(row_nums, status="IMPORTED")
+            logger.info("Marked %d rows as IMPORTED in sheet %s: %s", len(row_nums), args.sheet_id, res)
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
