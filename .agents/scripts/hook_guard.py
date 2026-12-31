@@ -75,8 +75,57 @@ def _load_static_audit_module():
     return mod
 
 
+def _load_local_sonar_module(cwd: str):
+    import importlib.util
+
+    sonar_path = os.path.join(cwd, "src", "crawler", "scripts", "debug_tools", "check_local_sonar.py")
+    if not os.path.isfile(sonar_path):
+        return None
+    spec = importlib.util.spec_from_file_location("check_local_sonar", sonar_path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _scan_files_with_local_sonar(cwd: str, rel_files: list[str], action_label: str) -> dict | None:
+    """Run local SonarLint checks (S3776 cognitive complexity & S8786 ReDoS) on target Python files."""
+    py_files = [
+        f.strip()
+        for f in rel_files
+        if f.strip().endswith(".py") and "/tests/" not in f.replace("\\", "/")
+    ]
+    if not py_files:
+        return None
+    violations: list[str] = []
+    try:
+        sonar_mod = _load_local_sonar_module(cwd)
+        audit_mod = _load_static_audit_module()
+        for rel in py_files:
+            full = os.path.join(cwd, rel)
+            if not os.path.isfile(full):
+                continue
+            if sonar_mod is not None and not sonar_mod.is_excluded_file(rel):
+                for iss in sonar_mod.scan_file(full):
+                    violations.append(
+                        f"[{iss.get('rule')}] {rel}:{iss.get('line')} - {iss.get('message')}"
+                    )
+            elif audit_mod is not None:
+                with open(full, encoding="utf-8", errors="ignore") as fh:
+                    violations.extend(audit_mod.audit_cognitive_complexity(fh.read(), filename=full))
+    except Exception:  # noqa: BLE001
+        return None
+    if violations:
+        return {
+            "decision": "deny",
+            "reason": f"Local SonarLint guard (S3776/S8786) blocked {action_label}:\n" + "\n".join(violations[:5]),
+        }
+    return None
+
+
 def _check_push_cognitive_complexity(cmd: str) -> dict | None:
-    """Shift-left SonarCloud S3776 cognitive complexity check before git push."""
+    """Shift-left SonarCloud S3776/S8786 check before git push."""
     cwd = _resolve_push_cwd(cmd) or os.getcwd()
     try:
         out = subprocess.check_output(
@@ -88,30 +137,23 @@ def _check_push_cognitive_complexity(cmd: str) -> dict | None:
         )
     except Exception:  # noqa: BLE001
         return None
-    py_files = [
-        os.path.join(cwd, f.strip())
-        for f in out.splitlines()
-        if f.strip().endswith(".py") and "/tests/" not in f.replace("\\", "/")
-    ]
-    if not py_files:
-        return None
+    return _scan_files_with_local_sonar(cwd, out.splitlines(), "git push")
+
+
+def _check_commit_local_sonar(cmd: str) -> dict | None:
+    """Shift-left SonarCloud S3776/S8786 check on staged files before git commit."""
+    cwd = _resolve_push_cwd(cmd) or os.getcwd()
     try:
-        mod = _load_static_audit_module()
-        if mod is None:
-            return None
-        violations: list[str] = []
-        for path in py_files:
-            if os.path.isfile(path):
-                with open(path, encoding="utf-8", errors="ignore") as fh:
-                    violations.extend(mod.audit_cognitive_complexity(fh.read(), filename=path))
-        if violations:
-            return {
-                "decision": "deny",
-                "reason": "SonarCloud S3776 cognitive complexity guard (>15) blocked git push:\n" + "\n".join(violations[:5]),
-            }
+        out = subprocess.check_output(
+            ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+            cwd=cwd,
+            text=True,
+            timeout=5,
+            stderr=subprocess.DEVNULL,
+        )
     except Exception:  # noqa: BLE001
         return None
-    return None
+    return _scan_files_with_local_sonar(cwd, out.splitlines(), "git commit")
 
 
 def _check_issue_pr_and_push_guard(cmd: str) -> dict | None:
@@ -179,6 +221,11 @@ def _check_issue_pr_and_push_guard(cmd: str) -> dict | None:
                     }
             except (subprocess.SubprocessError, OSError):
                 pass
+
+    if re.search(r"\bgit\s+(?:-C\s+\S+\s+)?commit\b", cmd):
+        commit_verdict = _check_commit_local_sonar(cmd)
+        if commit_verdict:
+            return commit_verdict
 
     push_match = re.search(
         r"\bgit\s+(?:-C\s+\S+\s+)?push\s+(?:-[a-zA-Z-]+\s+)*origin\s+(?!--delete\b|-d\b|:)([A-Za-z0-9._/-]+)",

@@ -174,4 +174,48 @@ def test_test_yml_single_writer_docker_cache_and_per_pr_toggle():
         assert key in changes_outputs, f"Missing changes output: {key}"
 
 
+def test_githooks_pre_commit_and_pre_push_are_executable_and_run_sonar():
+    """Verify .githooks/pre-commit and pre-push are executable and enforce local Sonar (Issue #2719)."""
+    import os
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[4]
+    pre_commit = repo_root / ".githooks" / "pre-commit"
+    pre_push = repo_root / ".githooks" / "pre-push"
+    assert pre_commit.is_file(), ".githooks/pre-commit must exist"
+    assert os.access(pre_commit, os.X_OK), ".githooks/pre-commit must be executable"
+    assert os.access(pre_push, os.X_OK), ".githooks/pre-push must be executable"
+    assert "check_local_sonar.py" in pre_commit.read_text(encoding="utf-8")
+
+
+def test_hook_guard_enforces_local_sonar_on_commit_and_push(tmp_path):
+    """Verify .agents/scripts/hook_guard.py blocks complex Python code via _scan_files_with_local_sonar."""
+    import importlib.util
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[4]
+    guard_path = repo_root / ".agents" / "scripts" / "hook_guard.py"
+    spec = importlib.util.spec_from_file_location("crawler_hook_guard", guard_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    bad_py = tmp_path / "bad_complex.py"
+    bad_py.write_text(
+        "def too_complex(a, b, c, d):\n"
+        "    if a:\n"
+        "        for i in range(b):\n"
+        "            if c:\n"
+        "                while d > 0:\n"
+        "                    if a and b or c:\n"
+        "                        if i % 2 == 0:\n"
+        "                            d -= 1\n"
+        "    return d\n",
+        encoding="utf-8",
+    )
+    verdict = mod._scan_files_with_local_sonar(str(tmp_path), ["bad_complex.py"], "git commit")
+    assert verdict is not None and verdict["decision"] == "deny"
+    assert "git commit" in verdict["reason"]
+
+
+
 

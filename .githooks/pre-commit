@@ -1,0 +1,38 @@
+#!/bin/sh
+# .githooks/pre-commit
+# Enforce local SonarLint checks (S3776 Cognitive Complexity <= 15 & S8786 ReDoS) on staged Python files (Issue #2719).
+
+set -e
+
+if [ "${SKIP_SONAR_CHECK:-0}" = "1" ] || [ "${SKIP_SONAR_CHECK:-false}" = "true" ]; then
+    echo "⚠️  SKIP_SONAR_CHECK is enabled. Bypassing pre-commit local SonarLint check."
+    exit 0
+fi
+
+STAGED_PY=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.py$' || true)
+if [ -z "$STAGED_PY" ]; then
+    exit 0
+fi
+
+SONAR_SCRIPT="src/crawler/scripts/debug_tools/check_local_sonar.py"
+if [ ! -f "$SONAR_SCRIPT" ]; then
+    exit 0
+fi
+
+echo "🔍 [pre-commit] ローカル SonarLint チェック (S3776 / S8786) を実行中..."
+FAILED=0
+for f in $STAGED_PY; do
+    if [ -f "$f" ]; then
+        if ! python3 "$SONAR_SCRIPT" --file "$f"; then
+            FAILED=1
+        fi
+    fi
+done
+
+if [ "$FAILED" -ne 0 ]; then
+    echo "⛔ [PRE-COMMIT REJECTED] ローカル SonarLint チェックで違反が検出されました。修正してから再コミットしてください。" >&2
+    exit 1
+fi
+
+echo "✅ [pre-commit] ローカル SonarLint チェックに合格しました。"
+exit 0
