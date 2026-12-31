@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Parsers for Mitsubishi Estate House Net (三菱地所ハウスネット / mec-h.com)."""
 from __future__ import annotations
 
@@ -283,7 +282,7 @@ class MecMansionParser(MecBaseParser, MansionParserBase):
     def _reject_non_property_url(self, url: str) -> None:
         super()._reject_non_property_url(url)
         page_url = str(url or "")
-        if "/house/" in page_url or "/land/" in page_url:
+        if "/house/" in page_url or "/land/" in page_url or "/biz/" in page_url:
             raise SkipPropertyException(f"MecMansion: Non-mansion URL skipped: {page_url}", permanent=True)
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
