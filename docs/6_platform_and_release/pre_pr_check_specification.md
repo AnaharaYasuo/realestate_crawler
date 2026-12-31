@@ -38,6 +38,7 @@ class StageResult:
 - 変更ファイル特定 (`git diff --name-only origin/master...HEAD` 等)
 - `ruff check <files>` を実行 (インストール済みの場合は直接、または Docker 経由)
 - `check_local_sonar.scan_file` を用いて、S3776 (Cognitive Complexity <= 15) および S8786 (ReDoS Regex Risk) を高速検証。違反が1件でもある場合はプッシュ・PRを遮断。
+  - **S3776 公式仕様準拠ルール（Issue #2739）**: `CognitiveComplexityVisitor` は SonarCloud Python S3776 仕様に準拠し、(1) `if`/`for`/`async for`/`while` の `else:` 節に対する Hybrid 加算 (`+1`)、(2) 三項演算子 `ast.IfExp` (`a if cond else b`) に対する Structural 加算 (`+1 + nesting`) およびネスト加算、(3) 同一論理演算子の連続 (`a or b or c` / `a and b and c`) の `+1` 集約と演算子切替ごとの `+1` 加算を正確に計算する。
 
 #### Stage 4: `check_coderabbit()`
 - `coderabbit --version` でCLI導入状況を確認。
