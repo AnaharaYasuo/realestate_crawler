@@ -89,8 +89,62 @@ def _load_local_sonar_module(cwd: str):
     return mod
 
 
+def _find_sonar_cli_and_env() -> tuple[str | None, dict[str, str]]:
+    import shutil
+
+    sonar_bin = shutil.which("sonar")
+    if not sonar_bin:
+        candidate = os.path.expanduser("~/.local/share/sonarqube-cli/bin/sonar")
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            sonar_bin = candidate
+    env = os.environ.copy()
+    token = env.get("SONARQUBE_CLI_TOKEN") or env.get("SONAR_TOKEN")
+    if not token:
+        token_file = os.path.expanduser("~/.config/sonar/token")
+        if os.path.isfile(token_file):
+            with open(token_file, encoding="utf-8") as tf:
+                token = tf.read().strip()
+    if token:
+        env["SONARQUBE_CLI_TOKEN"] = token
+        env.setdefault("SONARQUBE_CLI_ORG", "anaharayasuo")
+    return (sonar_bin if token else None), env
+
+
+def _run_official_sonar_cli_scan(cwd: str, rel_files: list[str]) -> bool:
+    """Invoke official SonarQube CLI (sonar analyze secrets) on target files; return True if blocked."""
+    existing = [f.strip() for f in rel_files if f.strip() and os.path.isfile(os.path.join(cwd, f.strip()))]
+    if not existing:
+        return False
+    sonar_bin, env = _find_sonar_cli_and_env()
+    if not sonar_bin:
+        return False
+    try:
+        proc = subprocess.run(
+            [sonar_bin, "analyze", "secrets", *existing],
+            cwd=cwd,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+            check=False,
+        )
+        return proc.returncode != 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _scan_files_with_local_sonar(cwd: str, rel_files: list[str], action_label: str) -> dict | None:
-    """Run local SonarLint checks (S3776 cognitive complexity & S8786 ReDoS) on target Python files."""
+    """Run official SonarQube CLI scan + local Sonar S3776/S8786 checks on target files."""
+    if _run_official_sonar_cli_scan(cwd, rel_files):
+        return {
+            "decision": "deny",
+            "reason": (
+                f"Official SonarQube CLI (sonar analyze secrets) blocked {action_label}: "
+                "hardcoded credential or sensitive pattern detected. "
+                "Run 'sonar analyze secrets <file>' locally to inspect and remove it."
+            ),
+        }
+
     py_files = [
         f.strip()
         for f in rel_files

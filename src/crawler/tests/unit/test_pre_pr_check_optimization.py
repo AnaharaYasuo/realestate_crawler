@@ -217,5 +217,17 @@ def test_hook_guard_enforces_local_sonar_on_commit_and_push(tmp_path):
     assert "git commit" in verdict["reason"]
 
 
+def test_official_sonar_cli_wired_in_crawler_hooks():
+    """Verify official SonarQube CLI (sonar analyze secrets) is wired in pre-commit and hook_guard (Issue #2727)."""
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[4]
+    pre_commit_text = (repo_root / ".githooks" / "pre-commit").read_text(encoding="utf-8")
+    guard_text = (repo_root / ".agents" / "scripts" / "hook_guard.py").read_text(encoding="utf-8")
+    assert "analyze secrets" in pre_commit_text
+    assert "_run_official_sonar_cli_scan" in guard_text
+
+
+
 
 

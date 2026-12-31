@@ -9,7 +9,30 @@ if [ "${SKIP_SONAR_CHECK:-0}" = "1" ] || [ "${SKIP_SONAR_CHECK:-false}" = "true"
     exit 0
 fi
 
-STAGED_PY=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.py$' || true)
+STAGED_ALL=$(git diff --cached --name-only --diff-filter=ACMR || true)
+if [ -z "$STAGED_ALL" ]; then
+    exit 0
+fi
+
+# 1. Official SonarQube CLI (sonar analyze secrets)
+SONAR_BIN=$(command -v sonar 2>/dev/null || ([ -x "$HOME/.local/share/sonarqube-cli/bin/sonar" ] && echo "$HOME/.local/share/sonarqube-cli/bin/sonar") || true)
+if [ -z "${SONARQUBE_CLI_TOKEN:-}" ] && [ -n "${SONAR_TOKEN:-}" ]; then
+    export SONARQUBE_CLI_TOKEN="$SONAR_TOKEN"
+elif [ -z "${SONARQUBE_CLI_TOKEN:-}" ] && [ -f "$HOME/.config/sonar/token" ]; then
+    export SONARQUBE_CLI_TOKEN="$(cat "$HOME/.config/sonar/token")"
+fi
+export SONARQUBE_CLI_ORG="${SONARQUBE_CLI_ORG:-anaharayasuo}"
+
+if [ -n "$SONAR_BIN" ] && [ -n "${SONARQUBE_CLI_TOKEN:-}" ]; then
+    echo "🔍 [pre-commit] 公式 SonarQube CLI (sonar analyze secrets) を実行中..."
+    if ! "$SONAR_BIN" analyze secrets $STAGED_ALL; then
+        echo "⛔ [PRE-COMMIT REJECTED] 公式 SonarQube CLI がシークレットを検出しました。" >&2
+        exit 1
+    fi
+fi
+
+# 2. Local Sonar S3776 / S8786 Guardrail on staged Python files
+STAGED_PY=$(echo "$STAGED_ALL" | grep -E '\.py$' || true)
 if [ -z "$STAGED_PY" ]; then
     exit 0
 fi
