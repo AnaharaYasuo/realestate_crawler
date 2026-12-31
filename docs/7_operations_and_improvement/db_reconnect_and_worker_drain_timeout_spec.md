@@ -155,6 +155,17 @@ Cloud Run Job `realestate-ml-pipeline-prod` の `Step 2/5: ML Model Re-Training`
   1. `eval_map`・`duplicate_urls`・`invalid_urls` の 3 回の独立スキャンを、`pk__gt=last_pk` によるキーセットページネーション（`EVAL_CACHE_CHUNK_SIZE = 50_000` 件単位）の **1 回の PK 順走査**に統合する。
   2. `property_types` 指定時は `property_type__in=property_types` で絞り込み、各チャンクを `_execute_with_db_retry()` で保護する。
 
+---
+
+## `backfill_viewer_property_index.py` の JOIN+OR 分割および DB 一時切断リトライ仕様 (Issue #2753)
+
+`Step 4.5b/5: ViewerPropertyIndex Sync (Daily 3-Tier Delta Sync)` 実行中に `MySQLdb.OperationalError: (2013, 'Lost connection to server during query')` が発生して失敗する事象を防ぐため、以下の仕様を適用する。
+
+- **対象箇所**: `src/crawler/scripts/maintenance/backfill_viewer_property_index.py`（`_execute_with_db_retry`, `reconcile_delisted_viewer_index`, `_sync_queryset_in_chunks`, `increment_stale_days_on_market`）
+- **動作**:
+  1. `reconcile_delisted_viewer_index()` の `Q(evaluation__is_published=False) | Q(evaluation__duplicate_of__isnull=False)` を 2 つの個別条件クエリに分割して実行し、JOIN+OR フルスキャンによるタイムアウトを防止する。
+  2. チャンク取得・更新クエリを `_execute_with_db_retry()` で保護し、`OperationalError` / `InterfaceError` 発生時は `close_old_connections()` + `connection.close()` 後に指数バックオフ（最大 3 回）で自動再試行する。
+
 - **対象箇所**: `src/crawler/scripts/maintenance/recrawl_anomalies.py` (`fetch_assigned_targets`)
 - **動作**:
   1. `django.db.utils.OperationalError` / `InterfaceError` 発生時、`close_old_connections()` および `connection.close()` を実行して切断済みセッションを破棄する。
