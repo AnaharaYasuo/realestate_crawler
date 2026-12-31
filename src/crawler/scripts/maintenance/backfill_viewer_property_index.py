@@ -24,7 +24,12 @@ from realestateSettings import configure
 
 configure()
 
-from django.db import InterfaceError, OperationalError, close_old_connections, connection
+from django.db import (
+    InterfaceError,
+    OperationalError,
+    close_old_connections,
+    connection,
+)
 from package.ml.viewer_index_sync import bulk_sync_viewer_index
 from package.models.evaluation import PropertyEvaluation
 from package.site_registry import SiteRegistry
@@ -166,24 +171,45 @@ def backfill_viewer_index(
 
 
 def _reconcile_delisted_condition(ViewerPropertyIndex, cond_kwargs: dict[str, Any], ts, chunk_limit: int) -> int:
+    """JOIN による全件スキャン（120s タイムアウト / MySQL 2013）を避けるため、
+    ViewerPropertyIndex を PK ウィンドウ単位で分割走査し、PropertyEvaluation を id__in で照合する (Issue #2772)。
+    """
+    eval_cond = {k.removeprefix("evaluation__"): v for k, v in cond_kwargs.items()}
+    scan_window = max(chunk_limit * 10, 2000)
     total_updated = 0
     last_pk = 0
-    base_qs = ViewerPropertyIndex.objects.filter(is_published=True, **cond_kwargs).order_by("pk")
     while True:
-        chunk_pks = _execute_with_db_retry(
-            lambda lp=last_pk: list(base_qs.filter(pk__gt=lp).values_list("pk", flat=True)[:chunk_limit]),
-            label=f"delist_scan({cond_kwargs}, pk>{last_pk})",
-        )
-        if not chunk_pks:
-            break
-        last_pk = chunk_pks[-1]
-        updated = _execute_with_db_retry(
-            lambda pks=chunk_pks: ViewerPropertyIndex.objects.filter(pk__in=pks).update(
-                is_published=False, delisted_at=ts, synced_at=ts
+        window_rows = _execute_with_db_retry(
+            lambda lp=last_pk: list(
+                ViewerPropertyIndex.objects.filter(is_published=True, pk__gt=lp)
+                .order_by("pk")
+                .values_list("pk", "evaluation_id")[:scan_window]
             ),
-            label=f"delist_update(last_pk={last_pk})",
+            label=f"delist_window({cond_kwargs}, pk>{last_pk})",
         )
-        total_updated += int(updated)
+        if not window_rows:
+            break
+        last_pk = window_rows[-1][0]
+        eval_to_pk = {eval_id: pk for pk, eval_id in window_rows if eval_id is not None}
+        if not eval_to_pk:
+            continue
+        eval_ids = list(eval_to_pk.keys())
+        matched_eval_ids = _execute_with_db_retry(
+            lambda eids=eval_ids: list(
+                PropertyEvaluation.objects.filter(id__in=eids, **eval_cond).values_list("id", flat=True)
+            ),
+            label=f"delist_eval_lookup({eval_cond}, count={len(eval_ids)})",
+        )
+        matched_pks = [eval_to_pk[eid] for eid in matched_eval_ids if eid in eval_to_pk]
+        for idx in range(0, len(matched_pks), chunk_limit):
+            sub_pks = matched_pks[idx : idx + chunk_limit]
+            updated = _execute_with_db_retry(
+                lambda pks=sub_pks: ViewerPropertyIndex.objects.filter(pk__in=pks, is_published=True).update(
+                    is_published=False, delisted_at=ts, synced_at=ts
+                ),
+                label=f"delist_update(last_pk={sub_pks[-1]})",
+            )
+            total_updated += int(updated)
         close_old_connections()
     return total_updated
 
