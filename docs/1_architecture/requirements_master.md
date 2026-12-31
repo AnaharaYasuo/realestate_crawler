@@ -945,6 +945,7 @@ task stop
 4. **Viewer リードモデル同期・API・Swagger 契約同期**:
    - `PropertyEvaluation` および `ViewerPropertyIndex` に `pickup_tracks` / `primary_pickup_track` を追加し、過去配信済み（`is_slack_notified=True` かつ `pickup_tracks` 空）は `["asset_bargain"]` へ後方互換フォールバックすること。
    - `GET /api/viewer/properties` に `pickup_track` クエリ絞り込みおよびアイテム内 `pickupTracks` / `primaryPickupTrack` / `isSlackNotified` を追加し、`generate_swagger_spec.py` および `docs/api/openapi.yaml` を同期すること（トラック別件数はフロントエンド側でページ内集計するため、未使用の `summary.pickupTrackCounts` 全件集計は Issue #2665 で廃止）。
-5. **サイト用ピックアップ（上限なし・絶対ライン × 相対上位 $P\%$）と Slack 配信枠の 2 層分離 (Issue #2696)**:
-   - サイト（EstateScope）のピックアップ掲載には件数上限を設けず、各トラックの `site_top_percentile`（既定 `5.0%`、範囲 `0.5%`〜`50.0%`）に基づき、**「絶対品質ライン（共通リスク除外＋トラック最低基準）AND トラック内上位 $P\%$」** を満たす全公開アクティブ物件へ `pickup_tracks` / `primary_pickup_track` を付与すること（`package/ml/site_pickup_selector.py`）。
-   - Slack プッシュ通知は引き続き各トラックの Stage 1 / Stage 2 枠上限で最上位物件のみ AI 多面鑑定＋通知を行い、Viewer API は `is_slack_notified=True OR primary_pickup_track != ""` をサイト用ピックアップ母集団として返却し、`isSlackNotified` フラグで両者を区別できること。
+5. **サイト用ピックアップ（上限なし・絶対ライン × 相対上位 $P\%$）と Slack 配信枠の 2 層分離 ＆ ゼロ `COUNT(*)` 高速検索 (Issue #2696, #2732)**:
+   - サイト（EstateScope）のピックアップ掲載には件数上限を設けず、各トラックの `site_top_percentile`（既定 `5.0%`、範囲 `0.5%`〜`50.0%`）に基づき、**「絶対品質ライン（共通リスク除外＋トラック最低基準）AND トラック内上位 $P\%$」** を満たす全公開アクティブ物件へ `pickup_tracks` / `primary_pickup_track` および Boolean フラグ `is_site_pickup` を付与すること（`package/ml/site_pickup_selector.py`）。
+   - Slack プッシュ通知は引き続き各トラックの Stage 1 / Stage 2 枠上限で最上位物件のみ AI 多面鑑定＋通知を行い、Viewer API（`ViewerActiveProperty`）は `is_site_pickup=True` の単純等価条件＋複合インデックス `vap_daily_picks_idx` で `Using filesort` なしにサイト用ピックアップ母集団を返却し、`isSlackNotified` フラグで両者を区別できること。
+   - `GET /api/viewer/properties` は一覧取得で未使用の巨大 JSON/TEXT 列（`dcf_breakdown_json` 等）を `.defer()` で除外し、さらにリクエストごとの全表 `COUNT(*)` 集計クエリを発行せず（0 回）、取得済みページ配列から軽量 `summary` を算出すること。

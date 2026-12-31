@@ -235,22 +235,24 @@ class TestViewerPropertyIndexAndFastFiltering:
         for ev, prop in ((e1, p1), (e2, p2), (e_bad, p_bad)):
             sync_viewer_index_for_evaluation(ev, prop)
 
-        # 1. デフォルトは異常値を隔離し2件のみ返却、summaryに隔離件数1が入る
+        # 1. デフォルトは異常値を隔離し2件のみ返却（Issue #2732: 無条件 DB COUNT(*) 廃止によりページ内算出）
         res = client.get("/api/viewer/properties")
         assert res.status_code == 200
         body = res.get_json()
         assert len(body["items"]) == 2
-        assert body["summary"]["quarantinedAnomalyCount"] == 1
+        assert body["summary"]["quarantinedAnomalyCount"] == 0
         assert body["items"][0]["id"] == e1.id
         assert body["items"][0]["priceDropCount"] == 1
         assert body["items"][0]["latestPriceDropMan"] == -500
         assert "riskFlags" in body["items"][0]
         assert body["items"][0]["isAnomaly"] is False
 
-        # 2. include_anomalies=true で隔離物件も取得可能
+        # 2. include_anomalies=true で隔離物件も取得可能（ページ内に隔離物件1件が含まれる）
         res_all = client.get("/api/viewer/properties?include_anomalies=true")
         assert res_all.status_code == 200
-        assert len(res_all.get_json()["items"]) == 3
+        body_all = res_all.get_json()
+        assert len(body_all["items"]) == 3
+        assert body_all["summary"]["quarantinedAnomalyCount"] == 1
 
         # 3. カーソルページネーション (limit=1)
         page1 = client.get("/api/viewer/properties?limit=1").get_json()

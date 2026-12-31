@@ -15,6 +15,7 @@ import logging
 import math
 from typing import Any
 
+from package.ml.constants import EVAL_DB_WRITE_BATCH_SIZE
 from package.ml.recommendation_filter_config import (
     TRACK_ASSET_BARGAIN,
     TRACK_HIGH_CF,
@@ -447,15 +448,23 @@ def _build_rows_to_update(
     rows: list[Any],
     selected_by_track: dict[str, set[int]],
     scores_map: dict[str, dict[int, float]],
+    *,
+    include_site_pickup_flag: bool = False,
 ) -> list[Any]:
     to_update: list[Any] = []
     for row in rows:
         new_tracks, new_primary = _merge_row_tracks(row, selected_by_track, scores_map)
         cur_tracks = row.pickup_tracks if isinstance(row.pickup_tracks, list) else []
         cur_primary = str(row.primary_pickup_track or "")
-        if cur_tracks != new_tracks or cur_primary != new_primary:
+        new_is_site_pickup = bool(new_primary or getattr(row, "is_slack_notified", False))
+        flag_changed = include_site_pickup_flag and (
+            bool(getattr(row, "is_site_pickup", False)) != new_is_site_pickup
+        )
+        if cur_tracks != new_tracks or cur_primary != new_primary or flag_changed:
             row.pickup_tracks = new_tracks
             row.primary_pickup_track = new_primary
+            if include_site_pickup_flag:
+                row.is_site_pickup = new_is_site_pickup
             to_update.append(row)
     return to_update
 
@@ -464,12 +473,12 @@ def refresh_site_pickup_tracks(
     *,
     model_cls: type[ViewerActiveProperty] | type[ViewerPropertyIndex] = ViewerActiveProperty,
     filter_config: RecommendationFilterSettings | None = None,
-    batch_size: int = 2000,
+    batch_size: int = EVAL_DB_WRITE_BATCH_SIZE,
 ) -> dict[str, Any]:
     """
     指定ビューワーモデル（既定 ViewerActiveProperty）の全公開・非異常物件に対し、
     4 トラックの「絶対品質ライン AND トラック内上位 P%（件数上限なし）」を一括判定し、
-    pickup_tracks / primary_pickup_track を差分更新する。
+    pickup_tracks / primary_pickup_track / is_site_pickup を差分更新する。
     """
     cfg = filter_config
     if cfg is None:
@@ -479,15 +488,32 @@ def refresh_site_pickup_tracks(
     if model_cls is ViewerPropertyIndex:
         qs = qs.filter(is_published=True)
 
-    rows = list(qs.only(*_SITE_PICKUP_ONLY_FIELDS))
+    has_site_pickup_flag = model_cls is ViewerActiveProperty
+    only_fields = (
+        (*_SITE_PICKUP_ONLY_FIELDS, "is_site_pickup")
+        if has_site_pickup_flag
+        else _SITE_PICKUP_ONLY_FIELDS
+    )
+    rows = list(qs.only(*only_fields))
     scored_by_track, scores_map = _collect_track_scores(rows, cfg)
     selected_by_track, track_stats = _select_all_track_percentiles(scored_by_track, cfg)
-    to_update = _build_rows_to_update(rows, selected_by_track, scores_map)
+    to_update = _build_rows_to_update(
+        rows,
+        selected_by_track,
+        scores_map,
+        include_site_pickup_flag=has_site_pickup_flag,
+    )
 
-    for offset in range(0, len(to_update), batch_size):
+    update_fields = (
+        ["pickup_tracks", "primary_pickup_track", "is_site_pickup"]
+        if has_site_pickup_flag
+        else ["pickup_tracks", "primary_pickup_track"]
+    )
+    effective_batch = max(1, min(batch_size, EVAL_DB_WRITE_BATCH_SIZE))
+    for offset in range(0, len(to_update), effective_batch):
         model_cls.objects.bulk_update(
-            to_update[offset : offset + batch_size],
-            ["pickup_tracks", "primary_pickup_track"],
+            to_update[offset : offset + effective_batch],
+            update_fields,
         )
 
     summary = {

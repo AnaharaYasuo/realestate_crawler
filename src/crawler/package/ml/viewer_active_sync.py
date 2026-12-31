@@ -228,6 +228,7 @@ def build_active_property_defaults(
         "recommendation_reason": _to_str(getattr(ev, "recommendation_reason", ""), 255),
         "pickup_tracks": normalized_tracks,
         "primary_pickup_track": primary_track,
+        "is_site_pickup": bool(is_notified or primary_track),
         "is_anomaly": bool(ev.is_anomaly),
         "anomaly_reason": _to_str(ev.anomaly_reason, 255),
         "has_major_risk": bool(ev.has_major_risk),
