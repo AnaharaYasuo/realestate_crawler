@@ -703,6 +703,12 @@ def main(argv=None):
         default=False,
         help="Skip ViewerPropertyIndex daily delta / weekly full sync step (Issue #2615)",
     )
+    parser.add_argument(
+        "--skip-validate",
+        action="store_true",
+        default=False,
+        help="Skip Step 1/5 data validation & recrawl step (Issue #2713)",
+    )
     args = parser.parse_args(argv)
     init_new_relic()
 
@@ -798,12 +804,15 @@ def main(argv=None):
             )
 
         # Step 2: 自動異常再取得 & データ検証 & Auto-Heal指示書生成 (耐障害構造)
-        _run_self_healing_recrawl_and_validation(
-            maintenance_dir=maintenance_dir,
-            debug_tools_dir=debug_tools_dir,
-            skip_url_check=args.skip_url_check,
-            skip_recrawl=args.skip_recrawl,
-        )
+        if not args.skip_validate:
+            _run_self_healing_recrawl_and_validation(
+                maintenance_dir=maintenance_dir,
+                debug_tools_dir=debug_tools_dir,
+                skip_url_check=args.skip_url_check,
+                skip_recrawl=args.skip_recrawl,
+            )
+        else:
+            logger.info("⏩ [SKIP] Step 1/5: Data validation & recrawl skipped (--skip-validate).")
 
         # Step 2.5: 全統計データ・マスタの日次自動同期（全国自治体・駅・地価・ハザード・将来推計・マクロ指標・GSI/実成約等）
         if not args.skip_potentials_sync:
