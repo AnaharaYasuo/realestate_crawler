@@ -181,10 +181,8 @@ def _format_access_summary(row: Any) -> str:
     return " ".join(parts)
 
 
-def build_spec_and_notes_digest(row: Any) -> str:
-    """ブラウザ Gemini が URL を開かずとも高精度判定できるスペック・リスク・備考ダイジェストを生成する。"""
+def _collect_spec_parts(row: Any) -> list[str]:
     parts: list[str] = []
-
     structure = str(_get_attr(row, "structure", "") or "").strip()
     age = _to_int_or_none(_get_attr(row, "age_years", None))
     units = _to_int_or_none(_get_attr(row, "units", None))
@@ -204,24 +202,33 @@ def build_spec_and_notes_digest(row: Any) -> str:
         parts.append(f"建物{bldg_m2:.1f}m2")
     if gross_y is not None and gross_y > 0:
         parts.append(f"表面利回り{gross_y:.2f}%")
+    return parts
 
-    risks: list[str] = []
-    if _get_attr(row, "is_leasehold", False):
-        risks.append("借地権")
-    if _get_attr(row, "is_unbuildable", False):
-        risks.append("再建築不可")
-    if _get_attr(row, "is_urbanization_control_area", False):
-        risks.append("市街化調整区域")
-    if _get_attr(row, "is_psychological_defect", False):
-        risks.append("心理的瑕疵")
-    if _get_attr(row, "is_sublease", False):
-        risks.append("サブリース")
+
+_RISK_FLAG_LABELS: tuple[tuple[str, str], ...] = (
+    ("is_leasehold", "借地権"),
+    ("is_unbuildable", "再建築不可"),
+    ("is_urbanization_control_area", "市街化調整区域"),
+    ("is_psychological_defect", "心理的瑕疵"),
+    ("is_sublease", "サブリース"),
+)
+
+
+def _collect_risk_labels(row: Any) -> list[str]:
+    risks = [label for attr, label in _RISK_FLAG_LABELS if _get_attr(row, attr, False)]
     rw = str(_get_attr(row, "retaining_wall_risk", "") or "").strip()
     if rw and rw.lower() != "none":
         risks.append(f"擁壁:{rw}")
     road_w = _to_float_or_none(_get_attr(row, "road_width_est_m", None))
     if road_w is not None and road_w > 0:
         risks.append(f"前面道路{road_w:.1f}m")
+    return risks
+
+
+def build_spec_and_notes_digest(row: Any) -> str:
+    """ブラウザ Gemini が URL を開かずとも高精度判定できるスペック・リスク・備考ダイジェストを生成する。"""
+    parts = _collect_spec_parts(row)
+    risks = _collect_risk_labels(row)
     if risks:
         parts.append("リスク[" + "/".join(risks) + "]")
 
@@ -275,18 +282,10 @@ def _row_sort_score(row: Any) -> float:
     return p10 * 2.0 + net_y * 2.0 + total * 0.5
 
 
-def select_pickup_rows_for_export(
+def _partition_pickup_candidates(
     rows: list[Any],
-    *,
-    existing_eval_ids: set[int] | None = None,
-    slack_limit: int = 10,
-    site_limit: int = 15,
-) -> list[Any]:
-    """
-    未エクスポートのピックアップ物件から、Slack 通知済みを優先しつつ
-    サイトピックアップ上位をトラック別ラウンドロビンでバランス選抜する。
-    """
-    seen: set[int] = set(existing_eval_ids or ())
+    seen: set[int],
+) -> tuple[list[Any], dict[str, list[Any]]]:
     slack_rows: list[Any] = []
     site_by_track: dict[str, list[Any]] = defaultdict(list)
 
@@ -303,6 +302,60 @@ def select_pickup_rows_for_export(
             site_by_track[track].append(row)
 
     slack_rows.sort(key=_row_sort_score, reverse=True)
+    for track_rows in site_by_track.values():
+        track_rows.sort(key=_row_sort_score, reverse=True)
+    return slack_rows, site_by_track
+
+
+def _pop_next_unseen(bucket: list[Any], cursor: int, seen: set[int]) -> tuple[Any | None, int]:
+    while cursor < len(bucket):
+        cand = bucket[cursor]
+        cursor += 1
+        eid = _to_int_or_none(_get_attr(cand, "evaluation_id", None))
+        if eid is not None and eid not in seen:
+            seen.add(eid)
+            return cand, cursor
+    return None, cursor
+
+
+def _pick_site_round_robin(
+    site_by_track: dict[str, list[Any]],
+    seen: set[int],
+    site_limit: int,
+) -> list[Any]:
+    picked: list[Any] = []
+    track_keys = sorted(site_by_track.keys())
+    cursors = dict.fromkeys(track_keys, 0)
+    limit = max(0, site_limit)
+
+    while len(picked) < limit and track_keys:
+        progressed = False
+        for k in track_keys:
+            if len(picked) >= limit:
+                break
+            cand, cursors[k] = _pop_next_unseen(site_by_track[k], cursors[k], seen)
+            if cand is not None:
+                picked.append(cand)
+                progressed = True
+        if not progressed:
+            break
+    return picked
+
+
+def select_pickup_rows_for_export(
+    rows: list[Any],
+    *,
+    existing_eval_ids: set[int] | None = None,
+    slack_limit: int = 10,
+    site_limit: int = 15,
+) -> list[Any]:
+    """
+    未エクスポートのピックアップ物件から、Slack 通知済みを優先しつつ
+    サイトピックアップ上位をトラック別ラウンドロビンでバランス選抜する。
+    """
+    seen: set[int] = set(existing_eval_ids or ())
+    slack_rows, site_by_track = _partition_pickup_candidates(rows, seen)
+
     selected: list[Any] = []
     for row in slack_rows[: max(0, slack_limit)]:
         eid = _to_int_or_none(_get_attr(row, "evaluation_id", None))
@@ -310,32 +363,7 @@ def select_pickup_rows_for_export(
             seen.add(eid)
             selected.append(row)
 
-    for track_rows in site_by_track.values():
-        track_rows.sort(key=_row_sort_score, reverse=True)
-
-    track_keys = sorted(site_by_track.keys())
-    cursors = {k: 0 for k in track_keys}
-    site_added = 0
-    while site_added < max(0, site_limit) and track_keys:
-        progressed = False
-        for k in track_keys:
-            if site_added >= site_limit:
-                break
-            bucket = site_by_track[k]
-            while cursors[k] < len(bucket):
-                cand = bucket[cursors[k]]
-                cursors[k] += 1
-                eid = _to_int_or_none(_get_attr(cand, "evaluation_id", None))
-                if eid is None or eid in seen:
-                    continue
-                seen.add(eid)
-                selected.append(cand)
-                site_added += 1
-                progressed = True
-                break
-        if not progressed:
-            break
-
+    selected.extend(_pick_site_round_robin(site_by_track, seen, site_limit))
     return selected
 
 
@@ -348,6 +376,72 @@ def _normalize_reason_tags(raw: str) -> list[str]:
         if token and token not in result:
             result.append(token)
     return result
+
+
+def _read_cell(row: list[Any], col_idx: dict[str, int], col_name: str) -> str:
+    idx = col_idx.get(col_name)
+    if idx is None or idx >= len(row):
+        return ""
+    val = row[idx]
+    return "" if val is None else str(val).strip()
+
+
+def _parse_single_feedback_row(
+    row: list[Any],
+    row_num: int,
+    col_idx: dict[str, int],
+    *,
+    skip_imported: bool,
+) -> tuple[TeacherFeedbackRecord | None, str | None]:
+    verdict = _read_cell(row, col_idx, "teacher_verdict").upper()
+    if not verdict:
+        return None, None
+
+    sync_status = _read_cell(row, col_idx, "sync_status").upper() or "PENDING"
+    if skip_imported and sync_status in IMPORTED_SYNC_STATUSES:
+        return None, None
+
+    eval_id = _to_int_or_none(_read_cell(row, col_idx, "evaluation_id"))
+    if eval_id is None:
+        return None, f"Row {row_num}: invalid evaluation_id"
+
+    if verdict not in ALLOWED_VERDICTS:
+        return None, f"Row {row_num} (eval={eval_id}): unsupported teacher_verdict={verdict!r}"
+
+    raw_layer = _read_cell(row, col_idx, "failure_layer").upper()
+    failure_layer = raw_layer or ("NONE" if verdict in PASSING_VERDICTS else "QUALITATIVE_RISK")
+    if failure_layer not in ALLOWED_FAILURE_LAYERS:
+        return None, f"Row {row_num} (eval={eval_id}): unsupported failure_layer={failure_layer!r}"
+
+    warning: str | None = None
+    score = _to_int_or_none(_read_cell(row, col_idx, "teacher_score"))
+    if score is not None and not (0 <= score <= 100):
+        warning = f"Row {row_num} (eval={eval_id}): teacher_score out of range ({score})"
+        score = max(0, min(100, score))
+
+    record = TeacherFeedbackRecord(
+        exported_date=_read_cell(row, col_idx, "exported_date"),
+        evaluation_id=eval_id,
+        pickup_source=_read_cell(row, col_idx, "pickup_source") or "unknown",
+        primary_track=_read_cell(row, col_idx, "primary_track") or "unknown",
+        property_type=_read_cell(row, col_idx, "property_type") or "unknown",
+        property_name=_read_cell(row, col_idx, "property_name"),
+        address=_read_cell(row, col_idx, "address"),
+        asking_price_man=_to_float_or_none(_read_cell(row, col_idx, "asking_price_man")),
+        ml_predicted_price_man=_to_float_or_none(_read_cell(row, col_idx, "ml_predicted_price_man")),
+        p10_discount_pct=_to_float_or_none(_read_cell(row, col_idx, "p10_discount_pct")),
+        property_url=_read_cell(row, col_idx, "property_url"),
+        teacher_verdict=verdict,
+        teacher_score=score,
+        teacher_fair_price_man=_to_float_or_none(_read_cell(row, col_idx, "teacher_fair_price_man")),
+        failure_layer=failure_layer,
+        reason_tags=_normalize_reason_tags(_read_cell(row, col_idx, "reason_tags")),
+        teacher_summary=_read_cell(row, col_idx, "teacher_summary"),
+        suggested_rule=_read_cell(row, col_idx, "suggested_rule"),
+        sync_status=sync_status if sync_status in ALLOWED_SYNC_STATUSES else "PENDING",
+        sheet_row_number=row_num,
+    )
+    return record, warning
 
 
 def parse_teacher_feedback_rows(
@@ -367,67 +461,12 @@ def parse_teacher_feedback_rows(
     records: list[TeacherFeedbackRecord] = []
     warnings: list[str] = []
 
-    def _cell(row: list[Any], col_name: str) -> str:
-        idx = col_idx.get(col_name)
-        if idx is None or idx >= len(row):
-            return ""
-        val = row[idx]
-        return "" if val is None else str(val).strip()
-
     for row_num, row in enumerate(raw_rows[1:], start=2):
-        verdict = _cell(row, "teacher_verdict").upper()
-        if not verdict:
-            continue
-
-        sync_status = _cell(row, "sync_status").upper() or "PENDING"
-        if skip_imported and sync_status in IMPORTED_SYNC_STATUSES:
-            continue
-
-        eval_id = _to_int_or_none(_cell(row, "evaluation_id"))
-        if eval_id is None:
-            warnings.append(f"Row {row_num}: invalid evaluation_id")
-            continue
-
-        if verdict not in ALLOWED_VERDICTS:
-            warnings.append(f"Row {row_num} (eval={eval_id}): unsupported teacher_verdict={verdict!r}")
-            continue
-
-        failure_layer = _cell(row, "failure_layer").upper()
-        if not failure_layer:
-            failure_layer = "NONE" if verdict in PASSING_VERDICTS else "QUALITATIVE_RISK"
-        elif failure_layer not in ALLOWED_FAILURE_LAYERS:
-            warnings.append(f"Row {row_num} (eval={eval_id}): unsupported failure_layer={failure_layer!r}")
-            continue
-
-        score = _to_int_or_none(_cell(row, "teacher_score"))
-        if score is not None and not (0 <= score <= 100):
-            warnings.append(f"Row {row_num} (eval={eval_id}): teacher_score out of range ({score})")
-            score = max(0, min(100, score))
-
-        records.append(
-            TeacherFeedbackRecord(
-                exported_date=_cell(row, "exported_date"),
-                evaluation_id=eval_id,
-                pickup_source=_cell(row, "pickup_source") or "unknown",
-                primary_track=_cell(row, "primary_track") or "unknown",
-                property_type=_cell(row, "property_type") or "unknown",
-                property_name=_cell(row, "property_name"),
-                address=_cell(row, "address"),
-                asking_price_man=_to_float_or_none(_cell(row, "asking_price_man")),
-                ml_predicted_price_man=_to_float_or_none(_cell(row, "ml_predicted_price_man")),
-                p10_discount_pct=_to_float_or_none(_cell(row, "p10_discount_pct")),
-                property_url=_cell(row, "property_url"),
-                teacher_verdict=verdict,
-                teacher_score=score,
-                teacher_fair_price_man=_to_float_or_none(_cell(row, "teacher_fair_price_man")),
-                failure_layer=failure_layer,
-                reason_tags=_normalize_reason_tags(_cell(row, "reason_tags")),
-                teacher_summary=_cell(row, "teacher_summary"),
-                suggested_rule=_cell(row, "suggested_rule"),
-                sync_status=sync_status if sync_status in ALLOWED_SYNC_STATUSES else "PENDING",
-                sheet_row_number=row_num,
-            )
-        )
+        rec, warn = _parse_single_feedback_row(row, row_num, col_idx, skip_imported=skip_imported)
+        if warn:
+            warnings.append(warn)
+        if rec is not None:
+            records.append(rec)
 
     return records, warnings
 
@@ -442,6 +481,28 @@ def _summarize_group(records: list[TeacherFeedbackRecord]) -> dict[str, Any]:
         "pass_rate_pct": round(passed / total * 100.0, 1) if total > 0 else 0.0,
         "avg_score": round(sum(scores) / len(scores), 1) if scores else None,
     }
+
+
+def _build_action_proposals(
+    layer_counts: Counter[str],
+    layer_rules: dict[str, list[str]],
+    total: int,
+) -> list[dict[str, Any]]:
+    proposals: list[dict[str, Any]] = []
+    for layer, count in layer_counts.most_common():
+        if layer == "NONE" or count <= 0:
+            continue
+        sample_rules = list(dict.fromkeys(layer_rules.get(layer, [])))[:5]
+        proposals.append(
+            {
+                "failure_layer": layer,
+                "count": count,
+                "share_pct": round(count / total * 100.0, 1) if total > 0 else 0.0,
+                "remediation_hint": LAYER_REMEDIATION_HINTS.get(layer, ""),
+                "sample_suggested_rules": sample_rules,
+            }
+        )
+    return proposals
 
 
 def summarize_teacher_feedback(records: list[TeacherFeedbackRecord]) -> dict[str, Any]:
@@ -460,31 +521,13 @@ def summarize_teacher_feedback(records: list[TeacherFeedbackRecord]) -> dict[str
         by_track_map[rec.primary_track].append(rec)
         if rec.failure_layer != "NONE" and rec.suggested_rule:
             layer_rules[rec.failure_layer].append(rec.suggested_rule)
-        if (
-            rec.ml_predicted_price_man
-            and rec.teacher_fair_price_man
-            and rec.teacher_fair_price_man > 0
-        ):
+        if rec.ml_predicted_price_man and rec.teacher_fair_price_man and rec.teacher_fair_price_man > 0:
             ml_overestimate_ratios.append(rec.ml_predicted_price_man / rec.teacher_fair_price_man)
 
     total = len(records)
     pass_count = verdict_counts["BUY"] + verdict_counts["WATCH"]
     scores = [r.teacher_score for r in records if r.teacher_score is not None]
-
-    action_proposals: list[dict[str, Any]] = []
-    for layer, count in layer_counts.most_common():
-        if layer == "NONE" or count <= 0:
-            continue
-        sample_rules = list(dict.fromkeys(layer_rules.get(layer, [])))[:5]
-        action_proposals.append(
-            {
-                "failure_layer": layer,
-                "count": count,
-                "share_pct": round(count / total * 100.0, 1) if total > 0 else 0.0,
-                "remediation_hint": LAYER_REMEDIATION_HINTS.get(layer, ""),
-                "sample_suggested_rules": sample_rules,
-            }
-        )
+    action_proposals = _build_action_proposals(layer_counts, layer_rules, total)
 
     return {
         "total_reviewed": total,
