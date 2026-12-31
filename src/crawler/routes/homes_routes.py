@@ -66,6 +66,7 @@ HOMES_INVEST_APARTMENT_PREF_URLS = (
 @homes_bp.route(API_KEY_HOMES_INVEST_APARTMENT_START, methods=['POST', 'GET'])
 def homes_invest_apartment_start():
     # Support recursive pagination POSTs carrying an explicit next-page URL
+    handled_explicit_url = False
     try:
         raw_payload = request.get_json(silent=True)
         if raw_payload:
@@ -75,14 +76,16 @@ def homes_invest_apartment_start():
                 # URL domain verification to avoid SSRF / arbitrary target execution
                 if target_url.startswith("https://toushi.homes.co.jp/bukkensearch/"):
                     ParseHomesInvestApartmentStartAsync().main(target_url)
-                    return "finish", 200
+                    handled_explicit_url = True
     except RuntimeError:
         # Outside Flask request context (CLI execution via main.py)
         pass
 
-    for url in HOMES_INVEST_APARTMENT_PREF_URLS:
-        ParseHomesInvestApartmentStartAsync().main(url)
+    if not handled_explicit_url:
+        for url in HOMES_INVEST_APARTMENT_PREF_URLS:
+            ParseHomesInvestApartmentStartAsync().main(url)
     return "finish", 200
+
 
 
 homesInvestApartmentStart = homes_invest_apartment_start
