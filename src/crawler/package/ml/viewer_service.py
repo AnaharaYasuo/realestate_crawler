@@ -882,6 +882,54 @@ def _apply_active_list_defer(
     return qs.defer(*deferred)
 
 
+def _build_ordered_viewer_queryset(
+    qs: QuerySet[Any],
+    *,
+    use_active: bool,
+    is_daily_picks_mode: bool,
+    cursor: str | None,
+) -> QuerySet[Any]:
+    """一覧 / 日次ピックアップの並び替え・フィルタ・LOB defer を適用した QuerySet を構築する。"""
+    if is_daily_picks_mode:
+        if use_active:
+            daily_qs = qs.filter(is_site_pickup=True)
+        else:
+            daily_qs = qs.filter(
+                Q(is_slack_notified=True) | ~Q(primary_pickup_track="")
+            ).select_related("evaluation")
+        ordered = daily_qs.order_by(
+            "-is_slack_notified",
+            "-slack_notified_at",
+            "-total_investment_score",
+            "-evaluation_id",
+        )
+    else:
+        ordered = _order_by_desc_nulls_last(
+            _apply_cursor_filter(qs, decode_cursor(cursor)),
+            "total_investment_score",
+            "-evaluation_id",
+        )
+    return _apply_active_list_defer(
+        ordered,
+        use_active=use_active,
+        is_daily_picks_mode=is_daily_picks_mode,
+    )
+
+
+def _compute_fetch_window(
+    clamped_limit: int,
+    *,
+    tab: str,
+    profile_dict: dict[str, Any] | None,
+    has_track_filter: bool,
+) -> int:
+    if has_track_filter:
+        return clamped_limit * 4 + 1
+    if tab not in ("", "all", "daily_picks") or profile_dict is not None:
+        return clamped_limit * 3 + 1
+    return clamped_limit + 1
+
+
 def query_viewer_properties_indexed(
     *,
     user_email: str = "",
@@ -921,42 +969,21 @@ def query_viewer_properties_indexed(
         query_text=query_text,
         include_anomalies=include_anomalies,
     )
-    if is_daily_picks_mode:
-        if use_active:
-            daily_qs = qs.filter(is_site_pickup=True)
-        else:
-            daily_qs = qs.filter(Q(is_slack_notified=True) | ~Q(primary_pickup_track="")).select_related(
-                "evaluation"
-            )
-        ordered = daily_qs.order_by(
-            "-is_slack_notified",
-            "-slack_notified_at",
-            "-total_investment_score",
-            "-evaluation_id",
-        )
-    else:
-        ordered = _order_by_desc_nulls_last(
-            _apply_cursor_filter(qs, decode_cursor(cursor)),
-            "total_investment_score",
-            "-evaluation_id",
-        )
-    ordered = _apply_active_list_defer(
-        ordered,
+    ordered = _build_ordered_viewer_queryset(
+        qs,
         use_active=use_active,
         is_daily_picks_mode=is_daily_picks_mode,
+        cursor=cursor,
     )
 
     profile_dict = _load_profile_dict(user_email, profile_id, user_id=user_id)
     clamped_limit = max(MIN_VIEWER_LIMIT, min(MAX_VIEWER_LIMIT, limit))
-    needs_wide_window = (
-        tab not in ("", "all", "daily_picks") or profile_dict is not None or has_track_filter
+    fetch_window = _compute_fetch_window(
+        clamped_limit,
+        tab=tab,
+        profile_dict=profile_dict,
+        has_track_filter=has_track_filter,
     )
-    if has_track_filter:
-        fetch_window = clamped_limit * 4 + 1
-    elif needs_wide_window:
-        fetch_window = clamped_limit * 3 + 1
-    else:
-        fetch_window = clamped_limit + 1
 
     (
         matched,
