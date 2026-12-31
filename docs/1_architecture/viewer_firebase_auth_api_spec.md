@@ -66,3 +66,5 @@ EstateScope の認証基盤を Firebase Authentication（外部アカウント�
 | `GET /api/viewer/me` | 現在の認証済みユーザー情報・紐付きプロバイダ一覧を返却 | `user_id` に紐づく `ViewerUser` および `identities` を返す（未作成時は解決済みメタデータを返却） |
 | `POST /api/viewer/users/sync` | ログイン成功時に BFF から `ViewerUser` / `ViewerUserIdentity` を同期（Upsert） | `provider` + `provider_sub` を自動マージ禁止原則に従って安全に紐付け、ロール・表示名を同期 |
 | `DELETE /api/viewer/users/me` | 退会（アカウント関連データ削除・App Store 5.1.1(v) 準拠） | 当該 `user_id` の `ViewerSearchProfile`, `ViewerPropertyTriage`, `ViewerPropertyNote`, `ViewerUserIdentity` を削除し、`ViewerUser` を `status="deleted"`・個人情報クリアへ更新 |
+| `POST /api/viewer/identities/resolve` | Phase 2（LINE Login 等）の外部プロバイダ ID 解決および明示アカウント連携 (Issue #2725) | 通常ログイン時は `(provider, providerSub)` から既存 `user_id` を解決、未登録なら `{provider}:{providerSub}` で新規作成（メール自動統合禁止）。`linkToUserId` 指定時は別ユーザー紐付き衝突を `409` で拒否して明示連携 |
+| `DELETE /api/viewer/identities/<provider>` | 連携済み外部プロバイダの解除 (Issue #2725) | 紐付きプロバイダが 2 件以上ある場合のみ指定プロバイダを解除（最後の 1 件はロックアウト防止のため `400` で拒否） |

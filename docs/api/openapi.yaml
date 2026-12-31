@@ -534,6 +534,110 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
         '500':
           $ref: '#/components/responses/ErrorResponse'
+  /api/viewer/identities/resolve:
+    post:
+      tags:
+      - Viewer & Tax Simulation
+      summary: 外部プロバイダ ID（LINE 等）の正規 UID 解決・明示アカウント連携
+      description: 'LINE Login 等の外部プロバイダ ID を正規 firebase_uid へ解決（新規時は自動マージせず独立作成）、または linkToUserId 指定時にログイン済みユーザーへ明示連携します
+        (Issue #2725)。'
+      security: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - provider
+              - providerSub
+              properties:
+                provider:
+                  type: string
+                  enum:
+                  - google
+                  - line
+                  - apple
+                providerSub:
+                  type: string
+                email:
+                  type: string
+                displayName:
+                  type: string
+                linkToUserId:
+                  type: string
+      responses:
+        '200':
+          description: 解決または連携完了
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - uid
+                - created
+                - linked
+                - user
+                properties:
+                  uid:
+                    type: string
+                  created:
+                    type: boolean
+                  linked:
+                    type: boolean
+                  user:
+                    type: object
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/ErrorResponse'
+  /api/viewer/identities/{provider}:
+    delete:
+      tags:
+      - Viewer & Tax Simulation
+      summary: 連携済み外部プロバイダの解除
+      description: '認証済みユーザーに紐付いた外部プロバイダを解除します。最後の 1 件はロックアウト防止のため 400 を返します (Issue #2725)。'
+      security: *id001
+      parameters:
+      - name: provider
+        in: path
+        required: true
+        schema:
+          type: string
+          enum:
+          - google
+          - line
+          - apple
+      responses:
+        '200':
+          description: 解除完了
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - unlinked
+                - provider
+                - user
+                properties:
+                  unlinked:
+                    type: boolean
+                  provider:
+                    type: string
+                  user:
+                    type: object
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/ErrorResponse'
   /api/viewer/profiles:
     get:
       tags:
