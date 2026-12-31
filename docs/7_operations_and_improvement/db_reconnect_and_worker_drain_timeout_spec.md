@@ -130,6 +130,20 @@ Cloud Run Job `realestate-ml-pipeline-prod` の `Step 2/5: ML Model Re-Training`
   2. 指数バックオフ（`base_delay * (2 ** attempt)`、既定最大 3 回試行）を挟んでクエリを再試行する。
   3. 最大試行回数を超過した場合は例外を再送出する。
 
+---
+
+## `validate_data.py` の Dirty Check ＆ `bulk_update` 高速化および `--skip-validate` 仕様 (Issue #2713)
+
+`validate_data.py` が 50,000 件超の `PropertyEvaluation` を 1 件ずつ直列 `save()` することで約 70 分を要していたボトルネックを解消するため、以下の仕様を適用する。
+
+- **対象箇所**:
+  - `src/crawler/scripts/maintenance/validate_data.py`（`_has_eval_changed`, `_bulk_update_evals_with_fallback`, `validate_data`）
+  - `src/crawler/scripts/ops/run_ml_pipeline.py`（`--skip-validate` オプション）
+- **動作**:
+  1. **Dirty Check**: バリデーション前後の対象フィールド（`is_published`, `delisted_at`, `needs_recrawl`, `needs_parser_fix`, `data_quality_issue`, `heal_status`, `first_stage_predicted_price`, `second_stage_predicted_price`, `dcf_theoretical_price`, `is_first_stage_passed`）を比較し、値が変わっていない既存レコードは DB 保存を完全にスキップする。
+  2. **一括更新 (`bulk_update`)**: 変更があった既存レコードは共通定数 `EVAL_DB_WRITE_BATCH_SIZE`（`package.ml.constants`、原則 `100`）のチャンク単位で `PropertyEvaluation.objects.bulk_update(..., batch_size=EVAL_DB_WRITE_BATCH_SIZE)` を実行する。チャンク単位で `OperationalError` が発生した場合のみ、該当チャンクを個別の `_save_eval_with_retry()` へフォールバックする。
+  3. **`--skip-validate`**: `run_ml_pipeline.py --skip-validate` 指定時は Step 1/5（データ検証）をスキップし、Step 2/5（ML モデル再学習）から迅速に開始できる。
+
 - **対象箇所**: `src/crawler/scripts/maintenance/recrawl_anomalies.py` (`fetch_assigned_targets`)
 - **動作**:
   1. `django.db.utils.OperationalError` / `InterfaceError` 発生時、`close_old_connections()` および `connection.close()` を実行して切断済みセッションを破棄する。
