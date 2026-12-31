@@ -53,3 +53,9 @@
 - `homes:invest_apartment` start URLs are scoped to the 5 target prefectures (Tokyo `addr11=13`, Kanagawa `addr11=14`, Saitama `addr11=11`, Chiba `addr11=12`, Aichi `addr11=23`) while preserving explicit POST pagination URLs.
 - `HomesParser._homes_find_next_anchor_url` excludes `/bukkendetail/` links and restricts text fallback to pagination/search links so property titles containing `次` cannot hijack pagination.
 - `HomesParser._validate_homes_price_sanity` skips placeholder / 1-yen / ultra-low unit-price listings (`price < 10,000 JPY` or `price / area_m2 < 10 JPY/m2`, e.g., `0.0001万円` or `1万円 / 1639.46㎡`) with `SkipPropertyException` in `HomesParser`, `HomesKodateParser`, and `HomesTochiParser` (Issue #2669, #2670).
+
+## Update (#2716)
+- **`homes_invest_apartment_start` の入力サニタイズおよび戻り値統一**:
+  - `request.get_json()` から取得したページネーション URL（`payload["url"]`）は `https://toushi.homes.co.jp/bukkensearch/` で始まる安全な URL のみ許可し、不正な形式や外部ドメインはスキップ・拒否する。
+  - レスポンスの戻り値を一貫して `("finish", 200)` に統一し、リクエスト由来のデータがレスポンスに流出する XSS 脆弱性（Snyk Code SAST `python/XSS`）を根本解消する。
+

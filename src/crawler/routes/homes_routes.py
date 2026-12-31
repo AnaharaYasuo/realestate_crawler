@@ -1,17 +1,25 @@
-# -*- coding: utf-8 -*-
-from flask import Blueprint, request
 import json
+
+from flask import Blueprint, request
 from package.api.api import (
-    API_KEY_HOMES_INVEST_APARTMENT_START, API_KEY_HOMES_INVEST_APARTMENT_DETAIL,
-    API_KEY_HOMES_MANSION_START, API_KEY_HOMES_MANSION_DETAIL,
-    API_KEY_HOMES_KODATE_START, API_KEY_HOMES_KODATE_DETAIL,
-    API_KEY_HOMES_TOCHI_START, API_KEY_HOMES_TOCHI_DETAIL
+    API_KEY_HOMES_INVEST_APARTMENT_DETAIL,
+    API_KEY_HOMES_INVEST_APARTMENT_START,
+    API_KEY_HOMES_KODATE_DETAIL,
+    API_KEY_HOMES_KODATE_START,
+    API_KEY_HOMES_MANSION_DETAIL,
+    API_KEY_HOMES_MANSION_START,
+    API_KEY_HOMES_TOCHI_DETAIL,
+    API_KEY_HOMES_TOCHI_START,
 )
 from package.api.homes import (
-    ParseHomesMansionStartAsync, ParseHomesMansionDetailFuncAsync,
-    ParseHomesKodateStartAsync, ParseHomesKodateDetailFuncAsync,
-    ParseHomesInvestApartmentStartAsync, ParseHomesInvestApartmentDetailFuncAsync,
-    ParseHomesTochiStartAsync, ParseHomesTochiDetailFuncAsync
+    ParseHomesInvestApartmentDetailFuncAsync,
+    ParseHomesInvestApartmentStartAsync,
+    ParseHomesKodateDetailFuncAsync,
+    ParseHomesKodateStartAsync,
+    ParseHomesMansionDetailFuncAsync,
+    ParseHomesMansionStartAsync,
+    ParseHomesTochiDetailFuncAsync,
+    ParseHomesTochiStartAsync,
 )
 
 homes_bp = Blueprint('homes', __name__)
@@ -63,16 +71,19 @@ def homes_invest_apartment_start():
         if raw_payload:
             payload = json.loads(raw_payload) if isinstance(raw_payload, str) else raw_payload
             if isinstance(payload, dict) and payload.get("url"):
-                return ParseHomesInvestApartmentStartAsync().main(payload["url"])
+                target_url = str(payload["url"]).strip()
+                # URL domain verification to avoid SSRF / arbitrary target execution
+                if target_url.startswith("https://toushi.homes.co.jp/bukkensearch/"):
+                    ParseHomesInvestApartmentStartAsync().main(target_url)
+                    return "finish", 200
     except RuntimeError:
         # Outside Flask request context (CLI execution via main.py)
         pass
 
-    ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=13&tbg[]=2/")
-    ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=14&tbg[]=2/")
-    ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=11&tbg[]=2/")
-    ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=12&tbg[]=2/")
-    return ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=23&tbg[]=2/")
+    for url in HOMES_INVEST_APARTMENT_PREF_URLS:
+        ParseHomesInvestApartmentStartAsync().main(url)
+    return "finish", 200
+
 
 homesInvestApartmentStart = homes_invest_apartment_start
 
