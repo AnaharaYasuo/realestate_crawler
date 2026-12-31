@@ -1,23 +1,29 @@
 """
-1 ヶ月限定フロント専用ホットテーブル viewer_active_property 同期モジュール (Issue #2685 Phase 2)
+1 週間（7 日）限定フロント専用ホットテーブル viewer_active_property 同期モジュール (Issue #2685 Phase 2, #2708)
 
 - 抽出・保持条件:
     is_published = 1 AND duplicate_of_id IS NULL AND
-    (first_seen_at >= NOW() - 30d OR latest_price_changed_at >= NOW() - 30d)
+    (first_seen_at >= NOW() - 7d OR latest_price_changed_at >= NOW() - 7d)
 - 永続 SSOT である PropertyEvaluation から表示属性・評価値・リスク・AI レポート 10 列をコピーする。
 - dcf_price_man と dcf_breakdown_json は evaluate_dcf_with_breakdown() の同一実行結果からペア保存し、
   表示数値と計算内訳の乖離をゼロ保証する（未算出または価格/DCF変動行のみ差分計算）。
-- 1 ヶ月超過・掲載終了・重複統合となった行は仕分け状態に関わらず DELETE パージし、行数を恒久有界化する。
+- 1 週間超過・掲載終了・重複統合となった行は仕分け状態に関わらず DELETE パージし、行数を恒久有界化する。
+- 初回・日次同期高速化 (Issue #2708):
+  - オンデマンド外部 GSI ジオコーディング HTTP 呼び出しを遮断し、参照マスタを事前インメモリ展開する。
+  - 2-Pass 軽量 PK ウィンドウ差分スキャンにより、既存未変更行の全列取得・DCF 再計算・DB 書き込みを完全スキップする。
 """
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import logging
-from typing import Any
+import os
+from collections.abc import Iterable, Iterator
+from typing import Any, NamedTuple
 
 from django.db import connection
-from django.db.models import Q
+from django.db.models import BooleanField, Case, Max, Min, Q, Value, When
 from django.utils import timezone
 from package.ml.constants import EVAL_DB_WRITE_BATCH_SIZE
 from package.ml.evaluation_ssot import normalize_utc_datetime
@@ -35,7 +41,9 @@ from package.models.viewer import ViewerActiveProperty
 
 logger = logging.getLogger(__name__)
 
-ACTIVE_WINDOW_DAYS = 30
+ACTIVE_WINDOW_DAYS = 7
+PK_SCAN_WINDOW_SIZE = 10_000
+PROGRESS_LOG_INTERVAL = 2_000
 
 _AI_REPORT_FIELD_NAMES: tuple[str, ...] = (
     "ai_evaluation_summary",
@@ -331,10 +339,289 @@ def _bulk_upsert_active_chunk(
     return len(objs), dcf_computed_count
 
 
-def _purge_inactive_rows(active_ids: set[int], *, batch_size: int = EVAL_DB_WRITE_BATCH_SIZE) -> int:
-    """アクティブ集合に含まれない全行（1 ヶ月超過・非公開・重複）をチャンク削除する。"""
-    existing_ids = list(ViewerActiveProperty.objects.values_list("evaluation_id", flat=True))
-    stale_ids = [eid for eid in existing_ids if eid not in active_ids]
+class _ActiveRowFingerprint(NamedTuple):
+    synced_at: datetime.datetime | None
+    price_man: int
+    dcf_price_rounded: int | None
+    is_slack_notified: bool
+    is_anomaly: bool
+    score_rounded: float | None
+    has_dcf_breakdown: bool
+    has_ai_summary: bool
+
+
+@contextlib.contextmanager
+def _suppress_ondemand_open_geo() -> Iterator[None]:
+    """バッチ同期中のオンデマンド外部 GSI ジオコーディング HTTP 呼び出しを遮断する (Issue #2708)。"""
+    prev = os.environ.get("ALLOW_ONDEMAND_OPEN_GEO")
+    os.environ["ALLOW_ONDEMAND_OPEN_GEO"] = "0"
+    try:
+        yield
+    finally:
+        if prev is None:
+            os.environ.pop("ALLOW_ONDEMAND_OPEN_GEO", None)
+        else:
+            os.environ["ALLOW_ONDEMAND_OPEN_GEO"] = prev
+
+
+def _preload_dcf_reference_caches() -> None:
+    """DCF 内訳計算用の地価・自治体・駅参照マスタをインメモリ一括ロードする（pytest 時はスキップ）。"""
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        from package.ml.features.reference_data import _init_global_caches
+
+        _init_global_caches()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to preload DCF reference caches (continuing): %s", exc)
+
+
+def _round_optional_int(value: Any) -> int | None:
+    parsed = _to_float(value)
+    return round(parsed) if parsed is not None else None
+
+
+def _round_optional_score(value: Any) -> float | None:
+    parsed = _to_float(value)
+    return round(parsed, 2) if parsed is not None else None
+
+
+def _load_existing_active_fingerprints() -> dict[int, _ActiveRowFingerprint]:
+    """既存 viewer_active_property の軽量フィンガープリントを JSON 本文なしで一括取得する。"""
+    rows = (
+        ViewerActiveProperty.objects.annotate(
+            _has_dcf=Case(
+                When(dcf_breakdown_json__isnull=False, then=Value(True)),
+                default=Value(False),
+                output_field=BooleanField(),
+            ),
+            _has_ai=Case(
+                When(~Q(ai_evaluation_summary=""), then=Value(True)),
+                default=Value(False),
+                output_field=BooleanField(),
+            ),
+        ).values_list(
+            "evaluation_id",
+            "synced_at",
+            "price_man",
+            "dcf_price_man",
+            "is_slack_notified",
+            "is_anomaly",
+            "total_investment_score",
+            "_has_dcf",
+            "_has_ai",
+        )
+    )
+    fps: dict[int, _ActiveRowFingerprint] = {}
+    for (
+        eval_id,
+        synced_at,
+        price_man,
+        dcf_price_man,
+        is_notified,
+        is_anomaly,
+        score,
+        has_dcf,
+        has_ai,
+    ) in rows:
+        fps[int(eval_id)] = _ActiveRowFingerprint(
+            synced_at=normalize_utc_datetime(synced_at),
+            price_man=int(price_man or 0),
+            dcf_price_rounded=_round_optional_int(dcf_price_man),
+            is_slack_notified=bool(is_notified),
+            is_anomaly=bool(is_anomaly),
+            score_rounded=_round_optional_score(score),
+            has_dcf_breakdown=bool(has_dcf),
+            has_ai_summary=bool(has_ai),
+        )
+    return fps
+
+
+def _latest_eval_timestamp(
+    analyzed_at: Any,
+    slack_notified_at: Any,
+    latest_price_changed_at: Any,
+) -> datetime.datetime | None:
+    timestamps = [
+        ts
+        for ts in (
+            normalize_utc_datetime(analyzed_at),
+            normalize_utc_datetime(slack_notified_at),
+            normalize_utc_datetime(latest_price_changed_at),
+        )
+        if ts is not None
+    ]
+    return max(timestamps) if timestamps else None
+
+
+def _needs_active_row_sync(
+    row: tuple[Any, ...],
+    fp: _ActiveRowFingerprint | None,
+    *,
+    with_dcf_breakdown: bool,
+) -> bool:
+    """軽量フィンガープリント比較により、行の再同期（全列取得・Upsert）が必要か判定する。"""
+    if fp is None:
+        return True
+    (
+        _eval_id,
+        analyzed_at,
+        slack_notified_at,
+        latest_price_changed_at,
+        price_man,
+        dcf_theoretical_price,
+        is_slack_notified,
+        is_anomaly,
+        total_investment_score,
+        has_ai_summary,
+    ) = row
+    if with_dcf_breakdown and not fp.has_dcf_breakdown:
+        return True
+    if (
+        int(price_man or 0) != fp.price_man
+        or bool(is_slack_notified) != fp.is_slack_notified
+        or bool(is_anomaly) != fp.is_anomaly
+        or _round_optional_score(total_investment_score) != fp.score_rounded
+        or bool(has_ai_summary) != fp.has_ai_summary
+    ):
+        return True
+    ev_dcf = _round_optional_int(dcf_theoretical_price)
+    if ev_dcf is not None and fp.dcf_price_rounded is not None and ev_dcf != fp.dcf_price_rounded:
+        return True
+    latest_ts = _latest_eval_timestamp(analyzed_at, slack_notified_at, latest_price_changed_at)
+    return latest_ts is not None and (fp.synced_at is None or latest_ts > fp.synced_at)
+
+
+def _scan_active_and_dirty_ids(
+    cutoff: datetime.datetime,
+    existing_fps: dict[int, _ActiveRowFingerprint],
+    *,
+    with_dcf_breakdown: bool,
+    scan_window: int = PK_SCAN_WINDOW_SIZE,
+) -> tuple[set[int], list[int], int]:
+    """
+    Pass 2: PropertyEvaluation を読み取り専用 PK ウィンドウで軽量列のみ走査し、
+    全アクティブ ID 集合と差分同期が必要な dirty_ids を抽出する。
+    """
+    bounds = PropertyEvaluation.objects.aggregate(min_id=Min("id"), max_id=Max("id"))
+    min_id = bounds.get("min_id")
+    max_id = bounds.get("max_id")
+    if min_id is None or max_id is None:
+        return set(), [], 0
+
+    active_ids: set[int] = set()
+    dirty_ids: list[int] = []
+    skipped_unchanged = 0
+    step = max(1, int(scan_window))
+
+    window_start = int(min_id)
+    max_id_int = int(max_id)
+    while window_start <= max_id_int:
+        window_end = min(window_start + step - 1, max_id_int)
+        rows = (
+            PropertyEvaluation.objects.filter(
+                id__gte=window_start,
+                id__lte=window_end,
+                is_published=True,
+                duplicate_of__isnull=True,
+            )
+            .filter(Q(first_seen_at__gte=cutoff) | Q(latest_price_changed_at__gte=cutoff))
+            .annotate(
+                _has_ai=Case(
+                    When(~Q(ai_evaluation_summary=""), then=Value(True)),
+                    default=Value(False),
+                    output_field=BooleanField(),
+                )
+            )
+            .values_list(
+                "id",
+                "analyzed_at",
+                "slack_notified_at",
+                "latest_price_changed_at",
+                "price_man",
+                "dcf_theoretical_price",
+                "is_slack_notified",
+                "is_anomaly",
+                "total_investment_score",
+                "_has_ai",
+            )
+        )
+        for row in rows:
+            eval_id = int(row[0])
+            active_ids.add(eval_id)
+            if _needs_active_row_sync(
+                row,
+                existing_fps.get(eval_id),
+                with_dcf_breakdown=with_dcf_breakdown,
+            ):
+                dirty_ids.append(eval_id)
+            else:
+                skipped_unchanged += 1
+        window_start = window_end + 1
+
+    dirty_ids.sort()
+    return active_ids, dirty_ids, skipped_unchanged
+
+
+def _upsert_dirty_ids(
+    dirty_ids: list[int],
+    *,
+    with_dcf_breakdown: bool,
+    chunk_size: int,
+    now: datetime.datetime,
+    progress_state: dict[str, int] | None,
+    skipped_unchanged: int,
+) -> tuple[int, int]:
+    """Pass 3: 差分 ID のみ PK 直接参照で chunk_size 件ずつ Upsert し進捗を出力する。"""
+    upserted = 0
+    dcf_computed = 0
+    total_dirty = len(dirty_ids)
+    next_log_at = PROGRESS_LOG_INTERVAL
+
+    for offset in range(0, total_dirty, chunk_size):
+        chunk_ids = dirty_ids[offset : offset + chunk_size]
+        chunk = list(PropertyEvaluation.objects.filter(id__in=chunk_ids).order_by("id"))
+        if not chunk:
+            continue
+        chunk_upserted, chunk_dcf = _bulk_upsert_active_chunk(
+            chunk,
+            with_dcf_breakdown=with_dcf_breakdown,
+            batch_size=chunk_size,
+            now=now,
+        )
+        upserted += chunk_upserted
+        dcf_computed += chunk_dcf
+        last_id = chunk[-1].id
+        if progress_state is not None:
+            progress_state["upserted"] = upserted
+            progress_state["dcf_computed"] = dcf_computed
+            progress_state["last_id"] = last_id
+        if upserted >= next_log_at:
+            logger.info(
+                "ViewerActiveProperty sync progress: upserted=%d/%d dcf_computed=%d skipped=%d last_id=%d",
+                upserted,
+                total_dirty,
+                dcf_computed,
+                skipped_unchanged,
+                last_id,
+            )
+            next_log_at += PROGRESS_LOG_INTERVAL
+    return upserted, dcf_computed
+
+
+def _purge_inactive_rows(
+    active_ids: set[int],
+    *,
+    batch_size: int = EVAL_DB_WRITE_BATCH_SIZE,
+    existing_ids: Iterable[int] | None = None,
+) -> int:
+    """アクティブ集合に含まれない全行（7 日超過・非公開・重複）をチャンク削除する。"""
+    id_source = (
+        existing_ids
+        if existing_ids is not None
+        else ViewerActiveProperty.objects.values_list("evaluation_id", flat=True)
+    )
+    stale_ids = [int(eid) for eid in id_source if int(eid) not in active_ids]
     if not stale_ids:
         return 0
 
@@ -347,6 +634,19 @@ def _purge_inactive_rows(active_ids: set[int], *, batch_size: int = EVAL_DB_WRIT
     return total_deleted
 
 
+def _refresh_site_pickups_safe(active_ids: set[int], *, enabled: bool) -> int:
+    if not enabled or not active_ids:
+        return 0
+    try:
+        from package.ml.site_pickup_selector import refresh_site_pickup_tracks
+
+        pickup_res = refresh_site_pickup_tracks(model_cls=ViewerActiveProperty)
+        return int(pickup_res.get("updated_rows", 0))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Site pickup tracks refresh skipped after active sync: %s", exc)
+        return 0
+
+
 def sync_viewer_active_properties(
     *,
     window_days: int = ACTIVE_WINDOW_DAYS,
@@ -357,64 +657,56 @@ def sync_viewer_active_properties(
     refresh_site_pickups: bool = True,
 ) -> dict[str, int]:
     """
-    PropertyEvaluation (SSOT) から 1 ヶ月アクティブ物件を viewer_active_property へ全量同期し、
+    PropertyEvaluation (SSOT) から 7 日アクティブ物件を viewer_active_property へ差分高速同期し、
     期限切れ・非公開・重複行をパージする。
     """
     now = normalize_utc_datetime(now_utc) or timezone.now().astimezone(datetime.UTC)
     cutoff = now - datetime.timedelta(days=max(1, int(window_days)))
     chunk_size = max(1, int(batch_size))
 
-    active_qs = (
-        PropertyEvaluation.objects.filter(
-            is_published=True,
-            duplicate_of__isnull=True,
-        )
-        .filter(Q(first_seen_at__gte=cutoff) | Q(latest_price_changed_at__gte=cutoff))
-        .order_by("id")
-    )
+    with _suppress_ondemand_open_geo():
+        if with_dcf_breakdown:
+            _preload_dcf_reference_caches()
 
-    active_ids: set[int] = set()
-    upserted = 0
-    dcf_computed = 0
-    last_id = 0
-
-    while True:
-        chunk = list(active_qs.filter(id__gt=last_id)[:chunk_size])
-        if not chunk:
-            break
-        chunk_upserted, chunk_dcf = _bulk_upsert_active_chunk(
-            chunk,
+        existing_fps = _load_existing_active_fingerprints()
+        active_ids, dirty_ids, skipped_unchanged = _scan_active_and_dirty_ids(
+            cutoff,
+            existing_fps,
             with_dcf_breakdown=with_dcf_breakdown,
-            batch_size=chunk_size,
-            now=now,
         )
-        upserted += chunk_upserted
-        dcf_computed += chunk_dcf
-        for ev in chunk:
-            active_ids.add(ev.id)
-        last_id = chunk[-1].id
+        logger.info(
+            "ViewerActiveProperty scan finished (window=%dd): active=%d dirty=%d skipped_unchanged=%d existing=%d",
+            window_days,
+            len(active_ids),
+            len(dirty_ids),
+            skipped_unchanged,
+            len(existing_fps),
+        )
         if progress_state is not None:
-            progress_state["upserted"] = upserted
-            progress_state["dcf_computed"] = dcf_computed
-            progress_state["last_id"] = last_id
+            progress_state["skipped_unchanged"] = skipped_unchanged
 
-    purged = _purge_inactive_rows(active_ids, batch_size=min(chunk_size, EVAL_DB_WRITE_BATCH_SIZE))
-    if progress_state is not None:
-        progress_state["purged"] = purged
+        upserted, dcf_computed = _upsert_dirty_ids(
+            dirty_ids,
+            with_dcf_breakdown=with_dcf_breakdown,
+            chunk_size=chunk_size,
+            now=now,
+            progress_state=progress_state,
+            skipped_unchanged=skipped_unchanged,
+        )
+        purged = _purge_inactive_rows(
+            active_ids,
+            batch_size=min(chunk_size, EVAL_DB_WRITE_BATCH_SIZE),
+            existing_ids=existing_fps.keys(),
+        )
+        if progress_state is not None:
+            progress_state["purged"] = purged
 
-    site_pickup_updated = 0
-    if refresh_site_pickups and active_ids:
-        try:
-            from package.ml.site_pickup_selector import refresh_site_pickup_tracks
-
-            pickup_res = refresh_site_pickup_tracks(model_cls=ViewerActiveProperty)
-            site_pickup_updated = int(pickup_res.get("updated_rows", 0))
-        except Exception as exc:
-            logger.warning("Site pickup tracks refresh skipped after active sync: %s", exc)
+        site_pickup_updated = _refresh_site_pickups_safe(active_ids, enabled=refresh_site_pickups)
 
     stats = {
         "active_count": len(active_ids),
         "upserted": upserted,
+        "skipped_unchanged": skipped_unchanged,
         "dcf_computed": dcf_computed,
         "purged": purged,
         "site_pickup_updated": site_pickup_updated,
