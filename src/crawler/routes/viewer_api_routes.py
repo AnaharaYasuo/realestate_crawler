@@ -1707,6 +1707,7 @@ def get_viewer_property_dcf_breakdown(evaluation_id: int):
             return jsonify(active_payload), 200
 
         from package.ml.dcf_valuation import evaluate_dcf_with_breakdown
+        from package.ml.viewer_active_sync import _preload_dcf_reference_caches
 
         ev = PropertyEvaluation.objects.filter(id=evaluation_id).first()
         if ev is None:
@@ -1717,6 +1718,7 @@ def get_viewer_property_dcf_breakdown(evaluation_id: int):
         if prop is None:
             return _error_response("Source property record not found.", 404)
 
+        _preload_dcf_reference_caches()
         interior_score = _to_float(getattr(ev, "interior_score", None))
         layout_score = _to_float(getattr(ev, "layout_score", None))
         _, breakdown = evaluate_dcf_with_breakdown(

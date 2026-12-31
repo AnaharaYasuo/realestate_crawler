@@ -22,7 +22,7 @@ import os
 from collections.abc import Iterable, Iterator
 from typing import Any, NamedTuple
 
-from django.db import connection
+from django.db import OperationalError, close_old_connections, connection
 from django.db.models import BooleanField, Case, Max, Min, Q, Value, When
 from django.utils import timezone
 from package.ml.constants import EVAL_DB_WRITE_BATCH_SIZE
@@ -118,16 +118,10 @@ def _compute_paired_dcf(
 ) -> tuple[float | None, dict[str, Any] | None, bool]:
     """
     (dcf_price_man, dcf_breakdown_json, computed_now) を返す。
-    prop があり再計算が必要な場合は evaluate_dcf_with_breakdown() で両方を同時生成し乖離ゼロを保証する。
+    既定 (compute_dcf_breakdown=False, Issue #2756) では 4.5KB/行の JSON LOB を事前保存せず None とし、
+    詳細画面 API 側で 1 件オンデマンド算出する。
     """
-    has_existing_pair = (
-        existing_active is not None
-        and existing_active.dcf_breakdown_json is not None
-        and existing_active.dcf_price_man is not None
-    )
     if not compute_dcf_breakdown:
-        if has_existing_pair and existing_active is not None:
-            return existing_active.dcf_price_man, existing_active.dcf_breakdown_json, False
         return _to_float(ev.dcf_theoretical_price), None, False
 
     if not _needs_dcf_breakdown_recompute(ev, existing_active) and existing_active is not None:
@@ -160,7 +154,7 @@ def build_active_property_defaults(
     prop: Any | None = None,
     *,
     existing_active: ViewerActiveProperty | None = None,
-    compute_dcf_breakdown: bool = True,
+    compute_dcf_breakdown: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     """PropertyEvaluation (SSOT) から ViewerActiveProperty 用全カラム辞書を構築する。"""
     price_man = int(ev.price_man or 0)
@@ -251,7 +245,7 @@ def sync_viewer_active_property_for_evaluation(
     prop: Any | None = None,
     *,
     window_days: int = ACTIVE_WINDOW_DAYS,
-    compute_dcf_breakdown: bool = True,
+    compute_dcf_breakdown: bool = False,
     now_utc: datetime.datetime | None = None,
 ) -> ViewerActiveProperty | None:
     """単一評価レコードを viewer_active_property へ Upsert（条件外なら削除）する。"""
@@ -262,7 +256,11 @@ def sync_viewer_active_property_for_evaluation(
         ViewerActiveProperty.objects.filter(evaluation_id=ev.id).delete()
         return None
 
-    existing = ViewerActiveProperty.objects.filter(evaluation_id=ev.id).first()
+    existing = (
+        ViewerActiveProperty.objects.filter(evaluation_id=ev.id).first()
+        if compute_dcf_breakdown
+        else None
+    )
     defaults, _ = build_active_property_defaults(
         ev,
         prop,
@@ -292,16 +290,16 @@ def _bulk_upsert_active_chunk(
     batch_size: int,
     now: datetime.datetime,
 ) -> tuple[int, int]:
-    eval_ids = [ev.id for ev in chunk]
-    existing_map = {
-        row.evaluation_id: row
-        for row in ViewerActiveProperty.objects.filter(evaluation_id__in=eval_ids).only(
-            "evaluation_id", "price_man", "dcf_price_man", "dcf_breakdown_json"
-        )
-    }
-
+    existing_map: dict[int, ViewerActiveProperty] = {}
     prop_map: dict[int, Any] = {}
     if with_dcf_breakdown:
+        eval_ids = [ev.id for ev in chunk]
+        existing_map = {
+            row.evaluation_id: row
+            for row in ViewerActiveProperty.objects.filter(evaluation_id__in=eval_ids).only(
+                "evaluation_id", "price_man", "dcf_price_man", "dcf_breakdown_json"
+            )
+        }
         needs_dcf = [
             ev for ev in chunk if _needs_dcf_breakdown_recompute(ev, existing_map.get(ev.id))
         ]
@@ -387,31 +385,37 @@ def _round_optional_score(value: Any) -> float | None:
     return round(parsed, 2) if parsed is not None else None
 
 
-def _load_existing_active_fingerprints() -> dict[int, _ActiveRowFingerprint]:
-    """既存 viewer_active_property の軽量フィンガープリントを JSON 本文なしで一括取得する。"""
-    rows = (
-        ViewerActiveProperty.objects.annotate(
-            _has_dcf=Case(
-                When(dcf_breakdown_json__isnull=False, then=Value(True)),
-                default=Value(False),
-                output_field=BooleanField(),
-            ),
-            _has_ai=Case(
-                When(~Q(ai_evaluation_summary=""), then=Value(True)),
-                default=Value(False),
-                output_field=BooleanField(),
-            ),
-        ).values_list(
-            "evaluation_id",
-            "synced_at",
-            "price_man",
-            "dcf_price_man",
-            "is_slack_notified",
-            "is_anomaly",
-            "total_investment_score",
-            "_has_dcf",
-            "_has_ai",
+def _load_existing_active_fingerprints(
+    *,
+    check_dcf_breakdown: bool = False,
+) -> dict[int, _ActiveRowFingerprint]:
+    """既存 viewer_active_property の軽量フィンガープリントを一括取得する（既定では dcf_breakdown_json 列に一切触れない）。"""
+    annotations: dict[str, Any] = {
+        "_has_ai": Case(
+            When(~Q(ai_evaluation_summary=""), then=Value(True)),
+            default=Value(False),
+            output_field=BooleanField(),
+        ),
+    }
+    if check_dcf_breakdown:
+        annotations["_has_dcf"] = Case(
+            When(dcf_breakdown_json__isnull=False, then=Value(True)),
+            default=Value(False),
+            output_field=BooleanField(),
         )
+    else:
+        annotations["_has_dcf"] = Value(False, output_field=BooleanField())
+
+    rows = ViewerActiveProperty.objects.annotate(**annotations).values_list(
+        "evaluation_id",
+        "synced_at",
+        "price_man",
+        "dcf_price_man",
+        "is_slack_notified",
+        "is_anomaly",
+        "total_investment_score",
+        "_has_dcf",
+        "_has_ai",
     )
     fps: dict[int, _ActiveRowFingerprint] = {}
     for (
@@ -638,21 +642,31 @@ def _purge_inactive_rows(
 def _refresh_site_pickups_safe(active_ids: set[int], *, enabled: bool) -> int:
     if not enabled or not active_ids:
         return 0
-    try:
-        from package.ml.site_pickup_selector import refresh_site_pickup_tracks
+    from package.ml.site_pickup_selector import refresh_site_pickup_tracks
 
-        pickup_res = refresh_site_pickup_tracks(model_cls=ViewerActiveProperty)
-        return int(pickup_res.get("updated_rows", 0))
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Site pickup tracks refresh skipped after active sync: %s", exc)
-        return 0
+    for attempt in range(2):
+        try:
+            close_old_connections()
+            pickup_res = refresh_site_pickup_tracks(model_cls=ViewerActiveProperty)
+            return int(pickup_res.get("updated_rows", 0))
+        except OperationalError as exc:
+            logger.warning(
+                "Site pickup tracks refresh OperationalError (attempt %d/2): %s",
+                attempt + 1,
+                exc,
+            )
+            connection.close()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Site pickup tracks refresh skipped after active sync: %s", exc)
+            return 0
+    return 0
 
 
 def sync_viewer_active_properties(
     *,
     window_days: int = ACTIVE_WINDOW_DAYS,
     batch_size: int = EVAL_DB_WRITE_BATCH_SIZE,
-    with_dcf_breakdown: bool = True,
+    with_dcf_breakdown: bool = False,
     now_utc: datetime.datetime | None = None,
     progress_state: dict[str, int] | None = None,
     refresh_site_pickups: bool = True,
@@ -669,7 +683,9 @@ def sync_viewer_active_properties(
         if with_dcf_breakdown:
             _preload_dcf_reference_caches()
 
-        existing_fps = _load_existing_active_fingerprints()
+        existing_fps = _load_existing_active_fingerprints(
+            check_dcf_breakdown=with_dcf_breakdown,
+        )
         active_ids, dirty_ids, skipped_unchanged = _scan_active_and_dirty_ids(
             cutoff,
             existing_fps,
