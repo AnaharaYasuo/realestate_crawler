@@ -496,25 +496,19 @@ class PropertyDataValidator:
         if not has_floor and not cls._is_invest_unit_mansion(item) and not is_keisei_source_blank_floor:
             reasons.append(ERR_MISSING_FLOOR)
 
-    @staticmethod
-    def _check_kodate_specs(item: Any, reasons: list[str]) -> None:
-        tatemono = getattr(item, "tatemonoMenseki", None)
+    @classmethod
+    def _is_explicit_zero_tatemono(cls, item: Any) -> bool:
         tatemono_str = str(getattr(item, "tatemonoMensekiStr", "") or "").strip()
-        tochi_raw = getattr(item, "tochiMenseki", None)
-        has_positive_tochi = False
-        try:
-            has_positive_tochi = bool(tochi_raw and float(tochi_raw) > 0)
-        except (ValueError, TypeError):
-            has_positive_tochi = False
-        is_explicit_zero_tatemono = has_positive_tochi and bool(
-            re.match(r"^0(?:\.0+)?\s*(?:㎡|m2|平米)", tatemono_str, re.IGNORECASE)
-        )
-        try:
-            if (not tatemono or float(tatemono) <= 0) and not is_explicit_zero_tatemono:
-                reasons.append(ERR_MISSING_TATEMONO)
-        except (ValueError, TypeError):
-            if not is_explicit_zero_tatemono:
-                reasons.append(ERR_MISSING_TATEMONO)
+        if not re.match(r"^0(?:\.0+)?\s*(?:㎡|m2|平米)", tatemono_str, re.IGNORECASE):
+            return False
+        tochi_val = cls._parse_candidate_float(getattr(item, "tochiMenseki", None))
+        return tochi_val is not None and tochi_val > 0.0
+
+    @classmethod
+    def _check_kodate_specs(cls, item: Any, reasons: list[str]) -> None:
+        tatemono_val = cls._parse_candidate_float(getattr(item, "tatemonoMenseki", None))
+        if (tatemono_val is None or tatemono_val <= 0.0) and not cls._is_explicit_zero_tatemono(item):
+            reasons.append(ERR_MISSING_TATEMONO)
 
         # マンション・区分所有やビル区分が混入している場合は土地面積必須チェックを免除
         shumoku = getattr(item, "shumoku", "") or getattr(item, "bukkenShubetsu", "") or ""
