@@ -185,6 +185,112 @@ async def _run_parallel_validation(
 
 _LOCK_CONTENTION_MARKERS = ("1205", "1213", "lock wait timeout", "deadlock")
 MAX_CONSECUTIVE_SAVE_ERRORS = 10
+_TRACKED_EVAL_FIELDS = (
+    "is_published",
+    "delisted_at",
+    "needs_recrawl",
+    "needs_parser_fix",
+    "data_quality_issue",
+    "heal_status",
+    "first_stage_predicted_price",
+    "second_stage_predicted_price",
+    "dcf_theoretical_price",
+    "is_first_stage_passed",
+)
+
+
+def _has_eval_changed(orig: PropertyEvaluation | None, updated: PropertyEvaluation) -> bool:
+    """Return True if updated differs from orig on any tracked validation field (Issue #2713)."""
+    if orig is None or not isinstance(getattr(updated, "pk", None), int):
+        return True
+    return any(getattr(orig, f, None) != getattr(updated, f, None) for f in _TRACKED_EVAL_FIELDS)
+
+
+def _save_individual_evals_with_threshold(
+    eval_pairs: list[tuple[dict[str, Any], PropertyEvaluation]],
+    consecutive_save_errors: int,
+) -> tuple[int, int]:
+    """Save records one by one with retry, raising if consecutive errors reach MAX_CONSECUTIVE_SAVE_ERRORS."""
+    total_errors = 0
+    for res, eval_rec in eval_pairs:
+        try:
+            _save_eval_with_retry(eval_rec)
+            consecutive_save_errors = 0
+        except OperationalError as oe:
+            consecutive_save_errors += 1
+            total_errors += 1
+            logger.error(
+                "Failed to save PropertyEvaluation for %s after retries (consecutive=%d/%d): %s",
+                res.get("url", "unknown"),
+                consecutive_save_errors,
+                MAX_CONSECUTIVE_SAVE_ERRORS,
+                oe,
+            )
+            if consecutive_save_errors >= MAX_CONSECUTIVE_SAVE_ERRORS:
+                raise
+    return consecutive_save_errors, total_errors
+
+
+def _persist_eval_changes(
+    results: list[tuple[dict[str, Any], PropertyEvaluation | None]],
+    eval_lookup: dict[str, PropertyEvaluation],
+) -> int:
+    """Persist only dirty/new PropertyEvaluation records using bulk_update with fallback (Issue #2713)."""
+    dirty_existing: list[tuple[dict[str, Any], PropertyEvaluation]] = []
+    new_records: list[tuple[dict[str, Any], PropertyEvaluation]] = []
+    skipped_unchanged = 0
+
+    for res, eval_rec in results:
+        if eval_rec is None:
+            continue
+        url = res.get("url") or getattr(eval_rec, "property_url", "")
+        orig = eval_lookup.get(url)
+        if not _has_eval_changed(orig, eval_rec):
+            skipped_unchanged += 1
+            continue
+        if isinstance(getattr(eval_rec, "pk", None), int):
+            dirty_existing.append((res, eval_rec))
+        else:
+            new_records.append((res, eval_rec))
+
+    logger.info(
+        "PropertyEvaluation persistence summary: dirty_existing=%d, new=%d, skipped_unchanged=%d",
+        len(dirty_existing),
+        len(new_records),
+        skipped_unchanged,
+    )
+
+    consecutive_save_errors = 0
+    total_save_errors = 0
+
+    from package.ml.constants import EVAL_DB_WRITE_BATCH_SIZE
+
+    for i in range(0, len(dirty_existing), EVAL_DB_WRITE_BATCH_SIZE):
+        chunk = dirty_existing[i : i + EVAL_DB_WRITE_BATCH_SIZE]
+        recs = [rec for _, rec in chunk]
+        try:
+            with transaction.atomic():
+                PropertyEvaluation.objects.bulk_update(
+                    recs, _TRACKED_EVAL_FIELDS, batch_size=EVAL_DB_WRITE_BATCH_SIZE
+                )
+            consecutive_save_errors = 0
+        except OperationalError as oe:
+            logger.warning(
+                "bulk_update failed for chunk of %d records (%s); falling back to individual retry saves.",
+                len(recs),
+                oe,
+            )
+            _safe_reset_connection()
+            consecutive_save_errors, chunk_errs = _save_individual_evals_with_threshold(
+                chunk, consecutive_save_errors
+            )
+            total_save_errors += chunk_errs
+
+    if new_records:
+        _, new_errs = _save_individual_evals_with_threshold(new_records, consecutive_save_errors)
+        total_save_errors += new_errs
+
+    return total_save_errors
 
 
 def _safe_close_old_connections() -> None:
@@ -364,26 +470,8 @@ def validate_data(
             skip_url_check=skip_url_check,
         )
         _safe_close_old_connections()
-        consecutive_save_errors = 0
-        total_save_errors = 0
-        for res, eval_rec in results:
-            if eval_rec:
-                try:
-                    _save_eval_with_retry(eval_rec)
-                    consecutive_save_errors = 0
-                except OperationalError as oe:
-                    consecutive_save_errors += 1
-                    total_save_errors += 1
-                    logger.error(
-                        "Failed to save PropertyEvaluation for %s after retries (consecutive=%d/%d): %s",
-                        res.get("url", "unknown"),
-                        consecutive_save_errors,
-                        MAX_CONSECUTIVE_SAVE_ERRORS,
-                        oe,
-                    )
-                    if consecutive_save_errors >= MAX_CONSECUTIVE_SAVE_ERRORS:
-                        raise
-
+        total_save_errors = _persist_eval_changes(results, eval_lookup)
+        for res, _eval_rec in results:
             if res["status"] == "delisted":
                 delisted_count += 1
             elif res["status"] == "invalid":
