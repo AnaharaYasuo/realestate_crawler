@@ -323,6 +323,93 @@ def _get_viewer_api_paths():
                 },
             }
         },
+        "/api/viewer/identities/resolve": {
+            "post": {
+                "tags": [TAG_VIEWER],
+                "summary": "外部プロバイダ ID（LINE 等）の正規 UID 解決・明示アカウント連携",
+                "description": "LINE Login 等の外部プロバイダ ID を正規 firebase_uid へ解決（新規時は自動マージせず独立作成）、または linkToUserId 指定時にログイン済みユーザーへ明示連携します (Issue #2725)。",
+                "security": viewer_security,
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        MIME_APPLICATION_JSON: {
+                            "schema": {
+                                "type": TYPE_OBJECT,
+                                "required": ["provider", "providerSub"],
+                                "properties": {
+                                    "provider": {"type": TYPE_STRING, "enum": ["google", "line", "apple"]},
+                                    "providerSub": {"type": TYPE_STRING},
+                                    "email": {"type": TYPE_STRING},
+                                    "displayName": {"type": TYPE_STRING},
+                                    "linkToUserId": {"type": TYPE_STRING},
+                                },
+                            }
+                        }
+                    },
+                },
+                "responses": {
+                    "200": {
+                        "description": "解決または連携完了",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {
+                                    "type": TYPE_OBJECT,
+                                    "required": ["uid", "created", "linked", "user"],
+                                    "properties": {
+                                        "uid": {"type": TYPE_STRING},
+                                        "created": {"type": TYPE_BOOLEAN},
+                                        "linked": {"type": TYPE_BOOLEAN},
+                                        "user": {"type": TYPE_OBJECT},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "400": {"$ref": REF_ERROR_RESPONSE},
+                    "401": {"$ref": REF_ERROR_RESPONSE},
+                    "409": {"$ref": REF_ERROR_RESPONSE},
+                    "500": {"$ref": REF_ERROR_RESPONSE},
+                },
+            }
+        },
+        "/api/viewer/identities/{provider}": {
+            "delete": {
+                "tags": [TAG_VIEWER],
+                "summary": "連携済み外部プロバイダの解除",
+                "description": "認証済みユーザーに紐付いた外部プロバイダを解除します。最後の 1 件はロックアウト防止のため 400 を返します (Issue #2725)。",
+                "security": viewer_security,
+                "parameters": [
+                    {
+                        "name": "provider",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": TYPE_STRING, "enum": ["google", "line", "apple"]},
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "解除完了",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {
+                                    "type": TYPE_OBJECT,
+                                    "required": ["unlinked", "provider", "user"],
+                                    "properties": {
+                                        "unlinked": {"type": TYPE_BOOLEAN},
+                                        "provider": {"type": TYPE_STRING},
+                                        "user": {"type": TYPE_OBJECT},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "400": {"$ref": REF_ERROR_RESPONSE},
+                    "401": {"$ref": REF_ERROR_RESPONSE},
+                    "404": {"$ref": REF_ERROR_RESPONSE},
+                    "500": {"$ref": REF_ERROR_RESPONSE},
+                },
+            }
+        },
         "/api/viewer/profiles": {
             "get": {
                 "tags": [TAG_VIEWER],
