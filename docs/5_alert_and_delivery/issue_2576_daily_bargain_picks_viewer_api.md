@@ -155,7 +155,7 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
   - **DCF 理論価格 ＆ 10 年計算内訳のペア保存（乖離ゼロ保証）**: `dcf_price_man` と `dcf_breakdown_json` を `evaluate_dcf_with_breakdown()` の同一実行結果からペアで保存する。同期時は未算出または価格・DCF 値変動行のみ差分計算して高速化する。
 - **最小インデックス設計（計 3 本厳守・単一カラム `db_index=True` 全面禁止）**:
   1. `PRIMARY (evaluation_id)`
-  2. `vap_daily_picks_idx (is_anomaly, is_slack_notified, slack_notified_at)`
+  2. `vap_daily_picks_idx (is_anomaly, is_site_pickup, is_slack_notified, slack_notified_at, total_investment_score)`（Issue #2732 で `is_site_pickup` 等価検索＋ソート完全カバーへ最適化）
   3. `vap_score_idx (is_anomaly, total_investment_score)`
 - **初回 ＆ 日次同期の高速化アーキテクチャ（Issue #2708）**:
   - **外部 HTTP 遮断 ＆ 参照キャッシュ事前展開**: バッチ同期中は `ALLOW_ONDEMAND_OPEN_GEO=0` を強制して国土地理院 API への同期 HTTP リクエストを完全排除し、`_init_global_caches()` で地価・自治体・駅乗降客数マスタを一括プリロードして純インメモリ DCF 計算を行う。
@@ -178,4 +178,19 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
 - **`property_evaluation` および 105 サイト別原本テーブルへの直接参照ゼロ化**:
   - `GET /api/viewer/properties`（一覧・日次ピックアップ・サマリー）および `POST /api/viewer/properties/count` は `ViewerActiveProperty` 単体を参照し、AI レポートもコピー済み列から直接返却する（`select_related("evaluation")` 廃止）。
   - `GET /api/viewer/properties/<id>/dcf-breakdown` は `ViewerActiveProperty.dcf_breakdown_json`（`dcf_price_man` とペア保存済み）を PK 1 クエリで直接返却し、表示価格との乖離ゼロ・原本テーブルアクセスゼロを実現する。
+
+### 10.4 ピックアップ検索の高速化（`is_site_pickup` フラグ）＆ むやみに `COUNT(*)` を発行しない設計（Issue #2732 / Migration `0086_add_viewer_active_is_site_pickup`）
+2026-12-31 の本番タイムアウト障害（BFF 25 秒 504 / API 64〜258 秒 / MySQL 2013）の一次証跡（Cloud SQL `db-f1-micro` の `innodb_buffer_pool_size = 51 MB` に対し `viewer_active_property = 651.67 MB`）に基づき、以下の根本対策を恒久仕様とする：
+
+1. **Boolean フラグ `is_site_pickup` の導入と `OR NOT (primary_pickup_track = '')` 撤廃**:
+   - `ViewerActiveProperty` に `is_site_pickup = BooleanField(default=False)` を追加し、`viewer_active_sync.py` および `site_pickup_selector.py` で同期・ピックアップ更新時に必ず `is_site_pickup = bool(is_slack_notified or primary_pickup_track)` を維持する。
+   - `vap_daily_picks_idx` を `(is_anomaly, is_site_pickup, is_slack_notified, slack_notified_at, total_investment_score)` へ張り替えることで（計 3 本のインデックス総数制約は維持）、`tab=daily_picks` / `recommended_only=true` クエリを `WHERE is_anomaly = 0 AND is_site_pickup = 1 ORDER BY is_slack_notified DESC, slack_notified_at DESC, total_investment_score DESC, evaluation_id DESC LIMIT N` の単純等価条件＋完全インデックススキャン（`Using filesort` ゼロ）とする。
+   - 旧 `viewer_property_index` ロールバック経路のみ後方互換のため従来の `OR` 条件を保持する。
+2. **一覧クエリでの巨大 LOB / JSON カラム `.defer()` 徹底**:
+   - 一覧 API（`query_viewer_properties_indexed`）では常に `dcf_breakdown_json` を `.defer("dcf_breakdown_json")` で除外し、さらに通常一覧（`is_daily_picks_mode=False`）では AI 鑑定レポート 10 列も `.defer(...)` で除外する。
+   - `count_properties_for_profile`（`POST /api/viewer/properties/count`）も判定に必要な軽量列のみ `.only(...)` で読み出し、巨大 JSON / TEXT 列の無駄な I/O を遮断する。
+3. **むやみに `COUNT(*)` を発行しないアプリ設計（ゼロ `COUNT(*)` 原則）**:
+   - フロントエンド（`realestate_viewer`）は件数バッジを取得済み `items` 配列からクライアント側で算出しているため、`GET /api/viewer/properties` 実行時に毎リクエスト 4 本の DB 集計クエリ（`_get_global_viewer_summary`）を走らせ `_SUMMARY_COMPUTE_LOCK` で並列リクエストをブロックする仕組みを既定で完全廃止する。
+   - `query_viewer_properties_indexed` の `summary`（`unreviewedCount`, `priceDroppedCount`, `nearPassCount`, `quarantinedAnomalyCount`, `dailyPicksCount`, `todayDailyPicksCount`, `latestSlackNotifiedAt`）は **取得済みページ配列からメモリ内で O(N) 算出**し、`GET /api/viewer/properties` における DB `COUNT(*)` クエリ発行回数を **0 回** とする（レスポンス JSON 契約のキー・型は 100% 後方互換維持）。
+
 

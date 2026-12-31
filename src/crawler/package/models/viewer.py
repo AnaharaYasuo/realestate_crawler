@@ -206,6 +206,7 @@ class ViewerActiveProperty(models.Model):
     recommendation_reason = models.CharField(max_length=255, blank=True, default="", verbose_name="日次ピックアップ理由")
     pickup_tracks = models.JSONField(default=list, blank=True, null=True, verbose_name="該当ピックアップトラック一覧")
     primary_pickup_track = models.CharField(max_length=32, blank=True, default="", verbose_name="主ピックアップトラック")
+    is_site_pickup = models.BooleanField(default=False, verbose_name="サイト用ピックアップ対象フラグ")
 
     ai_evaluation_summary = models.TextField(blank=True, default="", verbose_name="AI総合評価サマリー")
     area_evaluation = models.TextField(blank=True, default="", verbose_name="エリア評価")
@@ -240,7 +241,13 @@ class ViewerActiveProperty(models.Model):
         verbose_name_plural = "ビューワー1ヶ月アクティブ物件"
         indexes = [  # noqa: RUF012
             models.Index(
-                fields=["is_anomaly", "is_slack_notified", "slack_notified_at"],
+                fields=[
+                    "is_anomaly",
+                    "is_site_pickup",
+                    "is_slack_notified",
+                    "slack_notified_at",
+                    "total_investment_score",
+                ],
                 name="vap_daily_picks_idx",
             ),
             models.Index(

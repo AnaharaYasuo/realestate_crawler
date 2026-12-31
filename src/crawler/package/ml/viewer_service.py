@@ -311,6 +311,40 @@ def classify_qualification_tier(
     return TIER_BELOW_THRESHOLD, None, None
 
 
+_PROFILE_COUNT_ONLY_FIELDS: tuple[str, ...] = (
+    "evaluation_id",
+    "prefecture",
+    "city",
+    "property_type",
+    "structure",
+    "price_man",
+    "units",
+    "walk_min",
+    "age_years",
+    "is_unbuildable",
+    "is_leasehold",
+    "is_urbanization_control_area",
+    "expected_net_yield_pct",
+    "dscr",
+    "sekisan_ratio_pct",
+    "annual_cf_man",
+)
+
+_ACTIVE_LIST_DEFERRED_BASE_FIELDS: tuple[str, ...] = ("dcf_breakdown_json",)
+_ACTIVE_LIST_DEFERRED_AI_FIELDS: tuple[str, ...] = (
+    "ai_evaluation_summary",
+    "area_evaluation",
+    "station_evaluation",
+    "hazard_evaluation",
+    "property_spec_evaluation",
+    "mansion_market_evaluation",
+    "highest_and_best_use",
+    "ai_positive_points",
+    "ai_negative_points",
+    "danchou_comment",
+)
+
+
 def count_properties_for_profile(profile_payload: dict[str, Any]) -> dict[str, int]:
     """事前条件3点セットに対する市場ヒット件数（即時合格・準合格・隔離件数）をシミュレーションする。"""
     if resolve_viewer_read_source() == VIEWER_READ_SOURCE_ACTIVE:
@@ -318,7 +352,7 @@ def count_properties_for_profile(profile_payload: dict[str, Any]) -> dict[str, i
     else:
         published_qs = ViewerPropertyIndex.objects.filter(is_published=True)
     quarantined_count = published_qs.filter(is_anomaly=True).count()
-    healthy_rows = list(published_qs.filter(is_anomaly=False))
+    healthy_rows = list(published_qs.filter(is_anomaly=False).only(*_PROFILE_COUNT_ONLY_FIELDS))
 
     exact_count = 0
     near_count = 0
@@ -791,6 +825,111 @@ def _collect_indexed_page(
     return matched, has_more, last_idx, near_pass_count, unreviewed_count, price_dropped_count
 
 
+def _parse_iso_datetime(value: Any) -> datetime.datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=datetime.UTC)
+
+
+def _summarize_page_items(matched: list[dict[str, Any]]) -> dict[str, Any]:
+    """取得済みページ配列から DB COUNT(*) ゼロで軽量サマリーを算出する (Issue #2732)。"""
+    today_jst = datetime.datetime.now(_JST).date()
+    quarantined_count = 0
+    daily_picks_count = 0
+    today_daily_picks_count = 0
+    latest_dt: datetime.datetime | None = None
+
+    for item in matched:
+        if item.get("isAnomaly"):
+            quarantined_count += 1
+        if not item.get("isDailyPick"):
+            continue
+        daily_picks_count += 1
+        notified_dt = _parse_iso_datetime(item.get("slackNotifiedAt"))
+        if notified_dt is None:
+            continue
+        if notified_dt.astimezone(_JST).date() == today_jst:
+            today_daily_picks_count += 1
+        if latest_dt is None or notified_dt > latest_dt:
+            latest_dt = notified_dt
+
+    return {
+        "quarantined_count": quarantined_count,
+        "daily_picks_count": daily_picks_count,
+        "today_daily_picks_count": today_daily_picks_count,
+        "latest_notified_at": latest_dt.isoformat() if latest_dt is not None else None,
+    }
+
+
+def _apply_active_list_defer(
+    qs: QuerySet[Any],
+    *,
+    use_active: bool,
+    is_daily_picks_mode: bool,
+) -> QuerySet[Any]:
+    """ViewerActiveProperty 一覧取得時に未使用の巨大 JSON / AI レポート列を .defer() する (Issue #2732)。"""
+    if not use_active:
+        return qs
+    deferred = (
+        _ACTIVE_LIST_DEFERRED_BASE_FIELDS
+        if is_daily_picks_mode
+        else (*_ACTIVE_LIST_DEFERRED_BASE_FIELDS, *_ACTIVE_LIST_DEFERRED_AI_FIELDS)
+    )
+    return qs.defer(*deferred)
+
+
+def _build_ordered_viewer_queryset(
+    qs: QuerySet[Any],
+    *,
+    use_active: bool,
+    is_daily_picks_mode: bool,
+    cursor: str | None,
+) -> QuerySet[Any]:
+    """一覧 / 日次ピックアップの並び替え・フィルタ・LOB defer を適用した QuerySet を構築する。"""
+    if is_daily_picks_mode:
+        if use_active:
+            daily_qs = qs.filter(is_site_pickup=True)
+        else:
+            daily_qs = qs.filter(
+                Q(is_slack_notified=True) | ~Q(primary_pickup_track="")
+            ).select_related("evaluation")
+        ordered = daily_qs.order_by(
+            "-is_slack_notified",
+            "-slack_notified_at",
+            "-total_investment_score",
+            "-evaluation_id",
+        )
+    else:
+        ordered = _order_by_desc_nulls_last(
+            _apply_cursor_filter(qs, decode_cursor(cursor)),
+            "total_investment_score",
+            "-evaluation_id",
+        )
+    return _apply_active_list_defer(
+        ordered,
+        use_active=use_active,
+        is_daily_picks_mode=is_daily_picks_mode,
+    )
+
+
+def _compute_fetch_window(
+    clamped_limit: int,
+    *,
+    tab: str,
+    profile_dict: dict[str, Any] | None,
+    has_track_filter: bool,
+) -> int:
+    if has_track_filter:
+        return clamped_limit * 4 + 1
+    if tab not in ("", "all", "daily_picks") or profile_dict is not None:
+        return clamped_limit * 3 + 1
+    return clamped_limit + 1
+
+
 def query_viewer_properties_indexed(
     *,
     user_email: str = "",
@@ -815,7 +954,6 @@ def query_viewer_properties_indexed(
         if use_active
         else ViewerPropertyIndex.objects.filter(is_published=True)
     )
-    global_summary = _get_global_viewer_summary(base_published)
     user_triages = {
         row.evaluation_id: row
         for row in ViewerPropertyTriage.objects.filter(_user_scope_q(user_id, user_email))
@@ -831,34 +969,21 @@ def query_viewer_properties_indexed(
         query_text=query_text,
         include_anomalies=include_anomalies,
     )
-    if is_daily_picks_mode:
-        daily_qs = qs.filter(Q(is_slack_notified=True) | ~Q(primary_pickup_track=""))
-        if not use_active:
-            daily_qs = daily_qs.select_related("evaluation")
-        ordered = daily_qs.order_by(
-            "-is_slack_notified",
-            "-slack_notified_at",
-            "-total_investment_score",
-            "-evaluation_id",
-        )
-    else:
-        ordered = _order_by_desc_nulls_last(
-            _apply_cursor_filter(qs, decode_cursor(cursor)),
-            "total_investment_score",
-            "-evaluation_id",
-        )
+    ordered = _build_ordered_viewer_queryset(
+        qs,
+        use_active=use_active,
+        is_daily_picks_mode=is_daily_picks_mode,
+        cursor=cursor,
+    )
 
     profile_dict = _load_profile_dict(user_email, profile_id, user_id=user_id)
     clamped_limit = max(MIN_VIEWER_LIMIT, min(MAX_VIEWER_LIMIT, limit))
-    needs_wide_window = (
-        tab not in ("", "all", "daily_picks") or profile_dict is not None or has_track_filter
+    fetch_window = _compute_fetch_window(
+        clamped_limit,
+        tab=tab,
+        profile_dict=profile_dict,
+        has_track_filter=has_track_filter,
     )
-    if has_track_filter:
-        fetch_window = clamped_limit * 4 + 1
-    elif needs_wide_window:
-        fetch_window = clamped_limit * 3 + 1
-    else:
-        fetch_window = clamped_limit + 1
 
     (
         matched,
@@ -878,6 +1003,7 @@ def query_viewer_properties_indexed(
         pickup_track=normalized_track if has_track_filter else "",
     )
 
+    page_summary = _summarize_page_items(matched)
     next_cursor = (
         encode_cursor(last_idx.total_investment_score, last_idx.evaluation_id)
         if (has_more and last_idx is not None and not is_daily_picks_mode)
@@ -891,10 +1017,10 @@ def query_viewer_properties_indexed(
             "unreviewedCount": unreviewed_count,
             "priceDroppedCount": price_dropped_count,
             "nearPassCount": near_pass_count,
-            "quarantinedAnomalyCount": global_summary["quarantined_count"],
-            "dailyPicksCount": global_summary["daily_picks_count"],
-            "todayDailyPicksCount": global_summary["today_daily_picks_count"],
-            "latestSlackNotifiedAt": global_summary["latest_notified_at"],
+            "quarantinedAnomalyCount": page_summary["quarantined_count"],
+            "dailyPicksCount": page_summary["daily_picks_count"],
+            "todayDailyPicksCount": page_summary["today_daily_picks_count"],
+            "latestSlackNotifiedAt": page_summary["latest_notified_at"],
         },
         "syncedAt": datetime.datetime.now(datetime.UTC).isoformat(),
     }
