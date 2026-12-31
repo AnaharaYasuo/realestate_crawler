@@ -1047,6 +1047,7 @@ def upsert_user_triage(
 
 
 VALID_IDENTITY_PROVIDERS = {"google", "line", "apple"}
+USER_ID_REQUIRED_MSG = "'user_id' is required."
 
 
 def _serialize_viewer_user(user: ViewerUser) -> dict[str, Any]:
@@ -1163,7 +1164,7 @@ def sync_viewer_user(
 ) -> dict[str, Any]:
     clean_uid = user_id.strip()[:128]
     if not clean_uid:
-        raise ValueError("'user_id' is required.")
+        raise ValueError(USER_ID_REQUIRED_MSG)
     normalized_role = "owner" if role == "owner" else "member"
     clean_email = (email or "").strip().lower()[:254]
     clean_name = (display_name or "").strip()[:120]
@@ -1190,7 +1191,7 @@ def sync_viewer_user(
 def delete_viewer_user_data(*, user_id: str, user_email: str = "") -> dict[str, Any]:
     effective_uid, clean_email = _normalize_user_key(user_id, user_email)
     if not effective_uid:
-        raise ValueError("'user_id' is required.")
+        raise ValueError(USER_ID_REQUIRED_MSG)
 
     scope = _user_scope_q(effective_uid, clean_email)
     profiles_deleted, _ = ViewerSearchProfile.objects.filter(scope).delete()
@@ -1344,7 +1345,7 @@ def unlink_viewer_identity(*, user_id: str, provider: str) -> dict[str, Any]:
     clean_uid = (user_id or "").strip()[:128]
     clean_provider = (provider or "").strip().lower()
     if not clean_uid:
-        raise ValueError("'user_id' is required.")
+        raise ValueError(USER_ID_REQUIRED_MSG)
     if clean_provider not in VALID_IDENTITY_PROVIDERS:
         raise ValueError(f"Unsupported provider: {clean_provider}")
 
