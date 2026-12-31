@@ -123,16 +123,19 @@ def _run_official_sonar_cli_secrets(cwd: str, rel_files: list[str], action_label
             [sonar_bin, "analyze", "secrets", *existing],
             cwd=cwd,
             env=env,
-            capture_output=True,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             timeout=15,
             check=False,
         )
         if proc.returncode != 0:
-            msg = (proc.stdout or proc.stderr or "Secrets detected").strip()
             return {
                 "decision": "deny",
-                "reason": f"Official SonarQube CLI (sonar analyze secrets) blocked {action_label}:\n{msg[:400]}",
+                "reason": (
+                    f"Official SonarQube CLI (sonar analyze secrets) blocked {action_label}: "
+                    f"potential secret detected across {len(existing)} file(s) (exit={proc.returncode}). "
+                    "Run 'sonar analyze secrets <file>' locally to inspect and remove hardcoded secrets."
+                ),
             }
     except Exception:  # noqa: BLE001
         return None
