@@ -148,8 +148,9 @@ python src/crawler/scripts/ops/run_ttl_expired_recrawl.py --ensure-local-prod-in
 **バージョン**: 1.11 (Issue #2531: 共有 ProxySQL の他セッション・他ジョブ稼働時停止の絶対禁止およびフェイルクローズ安全ゲートの強制化)
 
 
-## クローラー実行優先順位 (Issue #1616)
+## クローラー実行優先順位 (Issue #1616, #2744)
 - Slowest/Largest-Site-First 原則に基づき、掲載件数が多く Playwright を使用する等クロールに時間がかかるサイトから優先して実行する。
+- **[#2744] 会社別総量降順ソート (`COMPANY_ESTIMATED_VOLUME`)**: `crawler_scheduler._job_sort_key` に本番 DB 総物件数ベースの会社別ボリュームスコアを導入し、主要仲介ティア内では全国総量が最大の `century21` を最先頭（`century21 > mitsui > sumifu > tokyu > nomura > fukuya > mizuho > daikyo > mec > sumai1 > smtrc > misawa`）、一般サイトティア内でも総量降順（`kenbiya > totate > sumirin > ... > seibu`）で投入する。
 - **[#1621] TTL 再クロール サーキットブレーカー分離**: 個別アイテムのフラッシュ失敗（`item_error`）は `stats["error"]` に計上しつつ、グローバルの `consecutive_hard_errors` には加算せず、インフラ障害のみをサーキットブレーカー対象とする。
 - **[#1618] HomesInvestmentApartmentParser `annualRent` 必須チェック緩和**: 賃料・利回り未記載の投資用物件で `SkipPropertyException` を送出せず、`annualRent` 未設定のまま TTL 更新を継続する。
 

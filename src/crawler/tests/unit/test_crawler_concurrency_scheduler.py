@@ -10,7 +10,6 @@
 - 会社間は全社一斉に並行スタート可能
 """
 from package.utils.crawler_scheduler import (
-    calculate_job_priority,
     get_company_concurrency_limit,
     select_next_job,
     sort_jobs_by_priority,
@@ -100,7 +99,6 @@ def test_sort_jobs_by_priority_portal_first():
     sorted_jobs = sort_jobs_by_priority(jobs)
 
     # 1. 大規模ポータル (athome, homes) が先頭グループに来ること
-    top_two = sorted_jobs[:3]
     # athome-mansion, homes-mansion, athome-kodate の順に優先される
     assert sorted_jobs[0] in [("athome", "mansion"), ("homes", "mansion")]
     assert sorted_jobs[1] in [("athome", "mansion"), ("homes", "mansion")]
@@ -128,4 +126,74 @@ def test_sort_jobs_by_priority_with_host_company():
     assert sorted_jobs[0] == ("mitsui", "mansion")
     assert sorted_jobs[1] == ("athome", "mansion")
     assert sorted_jobs[2] == ("sumifu", "mansion")
+
+
+def test_sort_jobs_by_priority_volume_descending_within_major_brokers():
+    """同一ティア・同一種別内では総量の多い会社順（century21最優先）にソートされること (Issue #2744)"""
+    from package.utils.crawler_scheduler import (
+        COMPANY_ESTIMATED_VOLUME,
+        get_company_volume_score,
+    )
+
+    jobs = [
+        ("misawa", "mansion"),
+        ("mec", "mansion"),
+        ("mitsui", "mansion"),
+        ("fukuya", "mansion"),
+        ("century21", "mansion"),
+        ("nomura", "mansion"),
+        ("sumifu", "mansion"),
+        ("tokyu", "mansion"),
+        ("daikyo", "mansion"),
+        ("mizuho", "mansion"),
+    ]
+
+    sorted_jobs = sort_jobs_by_priority(jobs)
+    companies = [c for c, _ in sorted_jobs]
+
+    assert companies[0] == "century21"
+    assert companies == [
+        "century21",
+        "mitsui",
+        "sumifu",
+        "tokyu",
+        "nomura",
+        "fukuya",
+        "mizuho",
+        "daikyo",
+        "mec",
+        "misawa",
+    ]
+    assert get_company_volume_score("century21") == COMPANY_ESTIMATED_VOLUME["century21"]
+    assert get_company_volume_score("CENTURY21") > get_company_volume_score("mitsui")
+    assert get_company_volume_score("unknown_company") == 0
+
+
+def test_sort_jobs_by_priority_volume_descending_within_general_companies():
+    """一般サイトティア内でも総量の多い会社順にソートされること (Issue #2744)"""
+    jobs = [
+        ("seibu", "mansion"),
+        ("sekisui", "mansion"),
+        ("polus", "mansion"),
+        ("totate", "mansion"),
+        ("sumirin", "mansion"),
+        ("odakyu", "mansion"),
+        ("daiwa", "mansion"),
+        ("ietan", "mansion"),
+    ]
+
+    sorted_jobs = sort_jobs_by_priority(jobs)
+    companies = [c for c, _ in sorted_jobs]
+
+    assert companies == [
+        "totate",
+        "sumirin",
+        "ietan",
+        "odakyu",
+        "daiwa",
+        "polus",
+        "sekisui",
+        "seibu",
+    ]
+
 
