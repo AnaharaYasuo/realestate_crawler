@@ -54,9 +54,14 @@ def main() -> int:
         help=f"Chunk size per DB roundtrip (default: {EVAL_DB_WRITE_BATCH_SIZE})",
     )
     parser.add_argument(
+        "--with-dcf-breakdown",
+        action="store_true",
+        help="Opt-in: precompute and store paired DCF breakdown JSON (default: False; computed on demand by detail API)",
+    )
+    parser.add_argument(
         "--skip-dcf-breakdown",
         action="store_true",
-        help="Skip computing paired DCF breakdown JSON (copies numeric dcf_theoretical_price only)",
+        help="Backward-compatible no-op flag (DCF breakdown precomputation is disabled by default since Issue #2756)",
     )
     args = parser.parse_args()
 
@@ -68,6 +73,7 @@ def main() -> int:
         "dcf_computed": 0,
         "purged": 0,
     }
+    with_dcf = bool(args.with_dcf_breakdown) and not bool(args.skip_dcf_breakdown)
     with PeriodicProgressReporter(
         job_name="sync_viewer_active_properties",
         status_provider=lambda: dict(progress_state),
@@ -75,7 +81,7 @@ def main() -> int:
         stats = sync_viewer_active_properties(
             window_days=max(1, args.window_days),
             batch_size=max(1, args.batch_size),
-            with_dcf_breakdown=not args.skip_dcf_breakdown,
+            with_dcf_breakdown=with_dcf,
             progress_state=progress_state,
         )
     logger.info("sync_viewer_active_properties finished: %s", stats)

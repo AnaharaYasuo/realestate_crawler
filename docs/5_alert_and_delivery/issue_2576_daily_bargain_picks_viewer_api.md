@@ -152,32 +152,33 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
 - **保持カラム**:
   - `property_evaluation`（SSOT）からの表示属性・評価値・リスクフラグ・日次ピックアップ属性・鮮度タイムスタンプ（`first_seen_at`, `latest_price_changed_at`）をコピー保持。
   - **AI 鑑定レポート 10 列のコピー保持**: `ai_evaluation_summary` 〜 `danchou_comment` を内包し、Phase 3 以降フロント API が `property_evaluation` へ `JOIN`／直接参照しない構成を実現する。
-  - **DCF 理論価格 ＆ 10 年計算内訳のペア保存（乖離ゼロ保証）**: `dcf_price_man` と `dcf_breakdown_json` を `evaluate_dcf_with_breakdown()` の同一実行結果からペアで保存する。同期時は未算出または価格・DCF 値変動行のみ差分計算して高速化する。
+  - **DCF 理論価格のコピー保持 ＆ 詳細内訳のオンデマンド算出（Issue #2756）**:
+    - 一覧表示用の `dcf_price_man` のみ `PropertyEvaluation.dcf_theoretical_price` から軽量コピーし、4.5 KB/行（InnoDB LOB で最大 16 KB/行）の展開済み 10 年配列 `dcf_breakdown_json` はバッチ／即時同期で**事前生成・保存しない**（既定 `with_dcf_breakdown=False`、`dcf_breakdown_json=None`）。これにより `viewer_active_property` 容量を `651.67 MB → 約 30〜40 MB` へ約 1/18 に圧縮し、`db-f1-micro` の Buffer Pool（51 MB）に収まるホットテーブル構造を維持する。
 - **最小インデックス設計（計 3 本厳守・単一カラム `db_index=True` 全面禁止）**:
   1. `PRIMARY (evaluation_id)`
   2. `vap_daily_picks_idx (is_anomaly, is_site_pickup, is_slack_notified, slack_notified_at, total_investment_score)`（Issue #2732 で `is_site_pickup` 等価検索＋ソート完全カバーへ最適化）
   3. `vap_score_idx (is_anomaly, total_investment_score)`
-- **初回 ＆ 日次同期の高速化アーキテクチャ（Issue #2708）**:
-  - **外部 HTTP 遮断 ＆ 参照キャッシュ事前展開**: バッチ同期中は `ALLOW_ONDEMAND_OPEN_GEO=0` を強制して国土地理院 API への同期 HTTP リクエストを完全排除し、`_init_global_caches()` で地価・自治体・駅乗降客数マスタを一括プリロードして純インメモリ DCF 計算を行う。
+- **初回 ＆ 日次同期の高速化アーキテクチャ（Issue #2708, #2756）**:
+  - **元サイトテーブル参照・DCF 一括再計算の完全廃止**: 既定同期（`with_dcf_breakdown=False`）では `PropertyEvaluation` からの純コピーのみを行い、元 105 テーブルへの参照・DCF 再計算・LOB 書き込みをゼロ化する。
   - **2-Pass 軽量 PK ウィンドウ差分スキャン**:
-    1. Pass 1: 既存 `viewer_active_property` の軽量フィンガープリント（`evaluation_id`, `synced_at`, `price_man`, `dcf_price_man`, `is_slack_notified`, `is_anomaly`, `total_investment_score`, `has_dcf_breakdown` ブール値 — JSON 本文は転送しない）を一括取得。
-    2. Pass 2: `property_evaluation` を読み取り専用 PK ウィンドウ（`PK_SCAN_WINDOW_SIZE = 10,000`）で 7 軽量列のみ走査し、未変更の既存行は全列取得・元テーブル参照・DCF 再計算・DB 書き込みを完全スキップ（`skipped_unchanged` 計上）。
+    1. Pass 1: 既存 `viewer_active_property` の軽量フィンガープリント（`evaluation_id`, `synced_at`, `price_man`, `dcf_price_man`, `is_slack_notified`, `is_anomaly`, `total_investment_score`, `has_ai_summary` — `dcf_breakdown_json` には一切触れない）を一括取得。
+    2. Pass 2: `property_evaluation` を読み取り専用 PK ウィンドウ（`PK_SCAN_WINDOW_SIZE = 10,000`）で軽量列のみ走査し、未変更の既存行は全列取得・DB 書き込みを完全スキップ（`skipped_unchanged` 計上）。
     3. Pass 3: 差分発生行（`dirty_ids`）のみ PK 直接参照で `EVAL_DB_WRITE_BATCH_SIZE = 100` 件単位に Upsert。
-    4. Pass 4: 対象外（7 日超過・非公開・重複）行を `100` 件単位でチャンク `DELETE` パージし、`site_pickup_tracks` を再計算。
+    4. Pass 4: 対象外（7 日超過・非公開・重複）行を `100` 件単位でチャンク `DELETE` パージし、接続リフレッシュ＋MySQL 2006/2013 リトライ付きで `site_pickup_tracks` を再計算。
 - **並行同期配線**:
   - 同期モジュール: `package.ml.viewer_active_sync`（`sync_viewer_active_properties`, `sync_viewer_active_property_for_evaluation`）
-  - バッチ CLI: `scripts/maintenance/sync_viewer_active_properties.py`（30 分間隔 `PeriodicProgressReporter` 準拠）
+  - バッチ CLI: `scripts/maintenance/sync_viewer_active_properties.py`（既定で DCF 内訳事前生成なし、30 分間隔 `PeriodicProgressReporter` 準拠）
   - `run_ml_pipeline.py` では、フロント参照正本である `sync_viewer_active_properties.py`（Step 4.5a）を旧 `viewer_property_index` 同期（Step 4.5b）より**先に**実行し、3 時間ジョブ上限内での確実な完走を保証する。また `send_recommendations.py`（日次ピックアップ配信直後の即時同期）へも配線。
   - **DB 書き込みバッチサイズ統一規約（Issue #2691）**: `db-f1-micro`（RAM 614 MB / Buffer Pool 51 MB）上での過大な 1 SQL パケットおよびロック競合を防ぐため、`viewer_active_property` 同期・SSOT バックフィル・各種マスタ取込・メンテナンススクリプトの DB 一括書き込み（`bulk_create` / `bulk_update` / チャンク削除）は全ファイル共通で **`EVAL_DB_WRITE_BATCH_SIZE = 100`** を既定値とする。
 
-### 10.3 Phase 3: フロント API の参照先切替 ＆ 即時ロールバック安全弁（Issue #2685 / `VIEWER_READ_SOURCE`）
+### 10.3 Phase 3: フロント API の参照先切替 ＆ 即時ロールバック安全弁（Issue #2685, #2756 / `VIEWER_READ_SOURCE`）
 - **参照先解決（`resolve_viewer_read_source()`）**:
   - `VIEWER_READ_SOURCE=auto`（既定）: `viewer_active_property` に 1 件以上存在すれば自動的に新テーブルを参照し、初回同期前の空状態の間だけ旧 `viewer_property_index` へ無停止フォールバックする。
   - `VIEWER_READ_SOURCE=active`: 新テーブル `viewer_active_property` を強制参照。
   - `VIEWER_READ_SOURCE=legacy`: 緊急時にコード再デプロイ不要で Cloud Run 環境変数のみで旧 `viewer_property_index` へ即時切り戻し。
-- **`property_evaluation` および 105 サイト別原本テーブルへの直接参照ゼロ化**:
+- **`property_evaluation` への一覧時直接参照ゼロ化 ＆ 詳細 DCF 内訳のオンデマンド算出**:
   - `GET /api/viewer/properties`（一覧・日次ピックアップ・サマリー）および `POST /api/viewer/properties/count` は `ViewerActiveProperty` 単体を参照し、AI レポートもコピー済み列から直接返却する（`select_related("evaluation")` 廃止）。
-  - `GET /api/viewer/properties/<id>/dcf-breakdown` は `ViewerActiveProperty.dcf_breakdown_json`（`dcf_price_man` とペア保存済み）を PK 1 クエリで直接返却し、表示価格との乖離ゼロ・原本テーブルアクセスゼロを実現する。
+  - `GET /api/viewer/properties/<id>/dcf-breakdown` は個別物件の詳細画面を開いたときだけオンデマンドで参照キャッシュ（`_preload_dcf_reference_caches`）＋`evaluate_dcf_with_breakdown()` を 1 件実行して決定論的な 10 年計算内訳を返却する（事前保存済み JSON がある場合は引き続きそのまま返却）。
 
 ### 10.4 ピックアップ検索の高速化（`is_site_pickup` フラグ）＆ むやみに `COUNT(*)` を発行しない設計（Issue #2732 / Migration `0086_add_viewer_active_is_site_pickup`）
 2026-12-31 の本番タイムアウト障害（BFF 25 秒 504 / API 64〜258 秒 / MySQL 2013）の一次証跡（Cloud SQL `db-f1-micro` の `innodb_buffer_pool_size = 51 MB` に対し `viewer_active_property = 651.67 MB`）に基づき、以下の根本対策を恒久仕様とする：
@@ -192,5 +193,10 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
 3. **むやみに `COUNT(*)` を発行しないアプリ設計（ゼロ `COUNT(*)` 原則）**:
    - フロントエンド（`realestate_viewer`）は件数バッジを取得済み `items` 配列からクライアント側で算出しているため、`GET /api/viewer/properties` 実行時に毎リクエスト 4 本の DB 集計クエリ（`_get_global_viewer_summary`）を走らせ `_SUMMARY_COMPUTE_LOCK` で並列リクエストをブロックする仕組みを既定で完全廃止する。
    - `query_viewer_properties_indexed` の `summary`（`unreviewedCount`, `priceDroppedCount`, `nearPassCount`, `quarantinedAnomalyCount`, `dailyPicksCount`, `todayDailyPicksCount`, `latestSlackNotifiedAt`）は **取得済みページ配列からメモリ内で O(N) 算出**し、`GET /api/viewer/properties` における DB `COUNT(*)` クエリ発行回数を **0 回** とする（レスポンス JSON 契約のキー・型は 100% 後方互換維持）。
+
+### 10.5 `dcf_breakdown_json` 事前保存廃止によるテーブル 651 MB 肥大解消（Issue #2756）
+- 2026-12-31 の本番 DB 実測で `viewer_active_property` が `651.67 MB`（平均行長 25,375 B、`dcf_breakdown_json` 平均 4,545 B/行）まで膨張し、Step 4.5a に 51.6 分を要していた問題を根治するため、`dcf_breakdown_json` のバッチ／即時事前生成を既定無効化（`None` 保存）し、詳細画面アクセス時のオンデマンド算出へ統一する。
+- 既存本番レコードの `dcf_breakdown_json` は 100 件チャンクで `NULL` 化＋テーブル領域回収（オンラインリビルド）を行い、`viewer_active_property` を Buffer Pool（51 MB）に収まる本来の軽量サイズ（約 30〜40 MB）へ縮小する。
+
 
 
