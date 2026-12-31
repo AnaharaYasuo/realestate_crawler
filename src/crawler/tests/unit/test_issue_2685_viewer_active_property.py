@@ -71,18 +71,20 @@ def test_migration_0083_is_idempotent_on_sqlite():
     assert "latest_price_changed_at" in cols
 
 
-def test_sync_viewer_active_properties_enforces_30d_window_and_purges_expired_even_triaged():
+def test_sync_viewer_active_properties_enforces_7d_window_and_purges_expired_even_triaged():
     """
-    1 ヶ月以内（初取得 OR 最新価格変更）かつ公開中・非重複の行のみ同期され、
-    1 ヶ月超過（仕分け済み含む）・非公開・重複行がパージされること。
+    1 週間（7 日）以内（初取得 OR 最新価格変更）かつ公開中・非重複の行のみ同期され、
+    7 日超過（仕分け済み含む・10 日前など）・非公開・重複行がパージされること。
     旧 viewer_property_index は一切変更されないこと。
     """
+    assert ACTIVE_WINDOW_DAYS == 7
     now = datetime.datetime(2026, 12, 30, 12, 0, tzinfo=datetime.UTC)
-    within_10d = now - datetime.timedelta(days=10)
+    within_3d = now - datetime.timedelta(days=3)
     within_5d = now - datetime.timedelta(days=5)
+    old_10d = now - datetime.timedelta(days=10)
     old_45d = now - datetime.timedelta(days=45)
 
-    # 1. 初取得 10 日前・公開中 -> 対象
+    # 1. 初取得 3 日前・公開中 -> 対象
     ev_new = PropertyEvaluation.objects.create(
         company="kenbiya",
         property_type="invest_apartment",
@@ -93,7 +95,7 @@ def test_sync_viewer_active_properties_enforces_30d_window_and_purges_expired_ev
         prefecture="東京都",
         city="港区",
         is_published=True,
-        first_seen_at=within_10d,
+        first_seen_at=within_3d,
         dcf_theoretical_price=5400,
         total_investment_score=85.5,
         ai_evaluation_summary="好立地の優良アパート",
@@ -118,7 +120,7 @@ def test_sync_viewer_active_properties_enforces_30d_window_and_purges_expired_ev
         total_investment_score=82.0,
     )
 
-    # 3. 初取得 45 日前・価格変更なし・仕分け(shortlisted)済み -> 期限切れでパージ対象
+    # 3. 初取得 10 日前（7日超過・30日以内）・価格変更なし・仕分け(shortlisted)済み -> 7日窓超過でパージ対象
     ev_expired = PropertyEvaluation.objects.create(
         company="sumifu",
         property_type="mansion",
@@ -127,7 +129,7 @@ def test_sync_viewer_active_properties_enforces_30d_window_and_purges_expired_ev
         property_name="期限切れ物件",
         price_man=4000,
         is_published=True,
-        first_seen_at=old_45d,
+        first_seen_at=old_10d,
     )
     ViewerPropertyTriage.objects.create(
         user_email="user@example.com",
@@ -142,7 +144,7 @@ def test_sync_viewer_active_properties_enforces_30d_window_and_purges_expired_ev
         price_man=4000,
     )
 
-    # 4. 初取得 10 日前だが非公開 -> 対象外・パージ対象
+    # 4. 初取得 3 日前だが非公開 -> 対象外・パージ対象
     ev_delisted = PropertyEvaluation.objects.create(
         company="sumifu",
         property_type="mansion",
@@ -151,7 +153,7 @@ def test_sync_viewer_active_properties_enforces_30d_window_and_purges_expired_ev
         property_name="掲載終了物件",
         price_man=3800,
         is_published=False,
-        first_seen_at=within_10d,
+        first_seen_at=within_3d,
     )
     ViewerActiveProperty.objects.create(
         evaluation=ev_delisted,
@@ -161,7 +163,7 @@ def test_sync_viewer_active_properties_enforces_30d_window_and_purges_expired_ev
         price_man=3800,
     )
 
-    # 5. 初取得 10 日前だが重複子レコード -> 対象外
+    # 5. 初取得 3 日前だが重複子レコード -> 対象外
     ev_dup = PropertyEvaluation.objects.create(
         company="athome",
         property_type="invest_apartment",
@@ -171,7 +173,7 @@ def test_sync_viewer_active_properties_enforces_30d_window_and_purges_expired_ev
         price_man=5000,
         is_published=True,
         duplicate_of=ev_new,
-        first_seen_at=within_10d,
+        first_seen_at=within_3d,
     )
 
     # 旧 viewer_property_index の無変更確認用ダミー
@@ -190,12 +192,12 @@ def test_sync_viewer_active_properties_enforces_30d_window_and_purges_expired_ev
     assert is_evaluation_active(ev_dup, now - datetime.timedelta(days=ACTIVE_WINDOW_DAYS)) is False
 
     stats = sync_viewer_active_properties(
-        window_days=30,
         batch_size=100,
         with_dcf_breakdown=False,
         now_utc=now,
     )
     assert stats["upserted"] == 2
+    assert stats["skipped_unchanged"] == 0
     assert stats["purged"] == 2
     assert set(ViewerActiveProperty.objects.values_list("evaluation_id", flat=True)) == {
         ev_new.id,
@@ -208,7 +210,7 @@ def test_sync_viewer_active_properties_enforces_30d_window_and_purges_expired_ev
     assert report is not None
     assert report["summary"] == "好立地の優良アパート"
     assert report["danchouComment"] == "買い推奨"
-    assert active_new.first_seen_at == within_10d
+    assert active_new.first_seen_at == within_3d
 
     # 旧 viewer_property_index は一切変更されていないこと
     assert ViewerPropertyIndex.objects.count() == 1
@@ -251,22 +253,38 @@ def test_paired_dcf_price_and_breakdown_never_diverge_and_reuses_unchanged():
         assert obj.dcf_breakdown_json["dcf_theoretical_price_man"] == int(obj.dcf_price_man)
         assert mock_dcf.call_count == 1
 
-    # 2 回目同期: 価格・DCF 変更なしなら既存 breakdown を再利用し不要再計算しないこと
+    # 2 回目同期: 価格・DCF・その他変更なしなら差分スキャンで完全スキップされること
     with (
         patch("package.ml.viewer_active_sync._batch_fetch_raw_props", return_value={}) as mock_fetch,
         patch("package.ml.dcf_valuation.evaluate_dcf_with_breakdown") as mock_dcf_2,
     ):
         ev.dcf_theoretical_price = 5870
         ev.save(update_fields=["dcf_theoretical_price"])
-        stats = sync_viewer_active_properties(window_days=30, with_dcf_breakdown=True, now_utc=now)
-        assert stats["upserted"] == 1
+        stats = sync_viewer_active_properties(window_days=7, with_dcf_breakdown=True, now_utc=now)
+        assert stats["upserted"] == 0
+        assert stats["skipped_unchanged"] == 1
         assert stats["dcf_computed"] == 0
         mock_fetch.assert_not_called()
         mock_dcf_2.assert_not_called()
 
+    # 3 回目同期: 非DCF列（AI評価サマリー）が追加された場合は行のみUpsertし、既存DCF内訳を再利用すること
+    with (
+        patch("package.ml.viewer_active_sync._batch_fetch_raw_props", return_value={}) as mock_fetch_3,
+        patch("package.ml.dcf_valuation.evaluate_dcf_with_breakdown") as mock_dcf_3,
+    ):
+        ev.ai_evaluation_summary = "新規AIサマリー"
+        ev.save(update_fields=["ai_evaluation_summary"])
+        stats_3 = sync_viewer_active_properties(window_days=7, with_dcf_breakdown=True, now_utc=now)
+        assert stats_3["upserted"] == 1
+        assert stats_3["skipped_unchanged"] == 0
+        assert stats_3["dcf_computed"] == 0
+        mock_fetch_3.assert_not_called()
+        mock_dcf_3.assert_not_called()
+
     active_after = ViewerActiveProperty.objects.get(evaluation=ev)
     assert active_after.dcf_price_man == 5870.0
     assert active_after.dcf_breakdown_json["dcf_theoretical_price_man"] == 5870
+    assert active_after.ai_evaluation_summary == "新規AIサマリー"
 
 
 def test_single_sync_deletes_row_when_evaluation_becomes_inactive():
@@ -439,5 +457,89 @@ def test_db_write_batch_size_defaults_are_unified_to_100():
     full_cmd, _ = _build_viewer_index_sync_cmd("/tmp", force_full=True)
     assert delta_cmd[delta_cmd.index("--batch-size") + 1] == "100"
     assert full_cmd[full_cmd.index("--batch-size") + 1] == "100"
+
+
+def test_sync_viewer_active_properties_suppresses_gsi_http_and_skips_unchanged_rows(monkeypatch):
+    """
+    Issue #2708:
+    1. sync_viewer_active_properties 実行中は ALLOW_ONDEMAND_OPEN_GEO=0 が強制され、終了後に元の値へ復元されること。
+    2. 2 回目の同期では未変更行を完全スキップ（upserted=0, skipped_unchanged=2）し、
+       変更のあった 1 行のみ差分 Upsert されること。
+    """
+    import os
+
+    now = datetime.datetime(2026, 12, 30, 12, 0, tzinfo=datetime.UTC)
+    ev1 = PropertyEvaluation.objects.create(
+        company="kenbiya",
+        property_type="invest_apartment",
+        property_id=5001,
+        property_url="https://example.com/vap/5001",
+        property_name="物件1",
+        price_man=5000,
+        is_published=True,
+        first_seen_at=now - datetime.timedelta(days=1),
+        total_investment_score=80.0,
+    )
+    ev2 = PropertyEvaluation.objects.create(
+        company="kenbiya",
+        property_type="invest_apartment",
+        property_id=5002,
+        property_url="https://example.com/vap/5002",
+        property_name="物件2",
+        price_man=6000,
+        is_published=True,
+        first_seen_at=now - datetime.timedelta(days=2),
+        total_investment_score=85.0,
+    )
+
+    monkeypatch.setenv("ALLOW_ONDEMAND_OPEN_GEO", "1")
+    observed_env: list[str | None] = []
+    orig_upsert = importlib.import_module("package.ml.viewer_active_sync")._bulk_upsert_active_chunk
+
+    def _spy_upsert(*args, **kwargs):
+        observed_env.append(os.environ.get("ALLOW_ONDEMAND_OPEN_GEO"))
+        return orig_upsert(*args, **kwargs)
+
+    with patch("package.ml.viewer_active_sync._bulk_upsert_active_chunk", side_effect=_spy_upsert):
+        first = sync_viewer_active_properties(
+            with_dcf_breakdown=False,
+            now_utc=now,
+            refresh_site_pickups=False,
+        )
+
+    assert observed_env == ["0"]
+    assert os.environ.get("ALLOW_ONDEMAND_OPEN_GEO") == "1"
+    assert first["active_count"] == 2
+    assert first["upserted"] == 2
+    assert first["skipped_unchanged"] == 0
+
+    # 2 回目: 変更なし -> 全件スキップ（DB 書き込みゼロ）
+    with patch("package.ml.viewer_active_sync._bulk_upsert_active_chunk") as mock_upsert:
+        second = sync_viewer_active_properties(
+            with_dcf_breakdown=False,
+            now_utc=now,
+            refresh_site_pickups=False,
+        )
+    assert second["active_count"] == 2
+    assert second["upserted"] == 0
+    assert second["skipped_unchanged"] == 2
+    mock_upsert.assert_not_called()
+
+    # 3 回目: ev1 のみ価格変更 -> ev1 だけ差分 Upsert、ev2 はスキップ
+    ev1.price_man = 4800
+    ev1.latest_price_changed_at = now + datetime.timedelta(minutes=1)
+    ev1.save(update_fields=["price_man", "latest_price_changed_at"])
+
+    third = sync_viewer_active_properties(
+        with_dcf_breakdown=False,
+        now_utc=now + datetime.timedelta(minutes=2),
+        refresh_site_pickups=False,
+    )
+    assert third["active_count"] == 2
+    assert third["upserted"] == 1
+    assert third["skipped_unchanged"] == 1
+    assert ViewerActiveProperty.objects.get(evaluation=ev1).price_man == 4800
+    assert ViewerActiveProperty.objects.get(evaluation=ev2).price_man == 6000
+
 
 

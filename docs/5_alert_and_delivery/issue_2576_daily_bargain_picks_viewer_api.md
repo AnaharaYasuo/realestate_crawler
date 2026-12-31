@@ -144,11 +144,11 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
   - 旧 `viewer_property_index` は**読み取り専用**で参照し、チャンク単位（既定 1,000 件）で `property_evaluation` の新列へコピーする（`viewer_property_index` への書き込みは一切行わない）。
   - `property_price_history` から `latest_price_changed_at`・値下げ回数・直近値下げ額を補完し、`first_seen_at` が `NULL` の行は `days_on_market` 逆算・最古価格履歴・`analyzed_at` の優先順で補完する（30 分間隔 `PeriodicProgressReporter` 対応）。
 
-### 10.2 Phase 2: 1 ヶ月限定フロント専用テーブル `viewer_active_property` 新設 ＆ 並行同期仕様（Issue #2685 / Migration `0083_add_viewer_active_property`）
-- **目的**: 経時的に増え続ける永続 SSOT（`property_evaluation`）からフロントエンド参照対象を切り離し、常に「公開中 かつ 初取得 1 ヶ月以内 OR 最新価格変更 1 ヶ月以内」のホットデータのみを保持する小規模・高速テーブルを運用する。
+### 10.2 Phase 2: 1 週間限定フロント専用テーブル `viewer_active_property` 新設 ＆ 並行同期仕様（Issue #2685, #2708 / Migration `0083_add_viewer_active_property`）
+- **目的**: 経時的に増え続ける永続 SSOT（`property_evaluation`）からフロントエンド参照対象を切り離し、常に「公開中 かつ 初取得 1 週間（7 日）以内 OR 最新価格変更 1 週間（7 日）以内」のホットデータのみを保持する小規模・高速テーブルを運用する（Issue #2708 で 30 日 → 7 日へ絞り込み、アクティブ行数を約 64% 削減）。
 - **抽出・保持ルール（厳格な行数有界化）**:
-  - 対象条件: `is_published = 1 AND duplicate_of_id IS NULL AND (first_seen_at >= NOW() - 30d OR latest_price_changed_at >= NOW() - 30d)`
-  - 削除条件: 1 ヶ月超過・掲載終了・重複統合となったレコードは仕分け状態に関わらず同期時に `DELETE` する（永続履歴は `property_evaluation` 側に恒久保持）。
+  - 対象条件: `is_published = 1 AND duplicate_of_id IS NULL AND (first_seen_at >= NOW() - 7d OR latest_price_changed_at >= NOW() - 7d)`（`ACTIVE_WINDOW_DAYS = 7`）
+  - 削除条件: 1 週間（7 日）超過・掲載終了・重複統合となったレコードは仕分け状態に関わらず同期時に `DELETE` する（永続履歴は `property_evaluation` 側に恒久保持）。
 - **保持カラム**:
   - `property_evaluation`（SSOT）からの表示属性・評価値・リスクフラグ・日次ピックアップ属性・鮮度タイムスタンプ（`first_seen_at`, `latest_price_changed_at`）をコピー保持。
   - **AI 鑑定レポート 10 列のコピー保持**: `ai_evaluation_summary` 〜 `danchou_comment` を内包し、Phase 3 以降フロント API が `property_evaluation` へ `JOIN`／直接参照しない構成を実現する。
@@ -157,11 +157,17 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
   1. `PRIMARY (evaluation_id)`
   2. `vap_daily_picks_idx (is_anomaly, is_slack_notified, slack_notified_at)`
   3. `vap_score_idx (is_anomaly, total_investment_score)`
+- **初回 ＆ 日次同期の高速化アーキテクチャ（Issue #2708）**:
+  - **外部 HTTP 遮断 ＆ 参照キャッシュ事前展開**: バッチ同期中は `ALLOW_ONDEMAND_OPEN_GEO=0` を強制して国土地理院 API への同期 HTTP リクエストを完全排除し、`_init_global_caches()` で地価・自治体・駅乗降客数マスタを一括プリロードして純インメモリ DCF 計算を行う。
+  - **2-Pass 軽量 PK ウィンドウ差分スキャン**:
+    1. Pass 1: 既存 `viewer_active_property` の軽量フィンガープリント（`evaluation_id`, `synced_at`, `price_man`, `dcf_price_man`, `is_slack_notified`, `is_anomaly`, `total_investment_score`, `has_dcf_breakdown` ブール値 — JSON 本文は転送しない）を一括取得。
+    2. Pass 2: `property_evaluation` を読み取り専用 PK ウィンドウ（`PK_SCAN_WINDOW_SIZE = 10,000`）で 7 軽量列のみ走査し、未変更の既存行は全列取得・元テーブル参照・DCF 再計算・DB 書き込みを完全スキップ（`skipped_unchanged` 計上）。
+    3. Pass 3: 差分発生行（`dirty_ids`）のみ PK 直接参照で `EVAL_DB_WRITE_BATCH_SIZE = 100` 件単位に Upsert。
+    4. Pass 4: 対象外（7 日超過・非公開・重複）行を `100` 件単位でチャンク `DELETE` パージし、`site_pickup_tracks` を再計算。
 - **並行同期配線**:
   - 同期モジュール: `package.ml.viewer_active_sync`（`sync_viewer_active_properties`, `sync_viewer_active_property_for_evaluation`）
   - バッチ CLI: `scripts/maintenance/sync_viewer_active_properties.py`（30 分間隔 `PeriodicProgressReporter` 準拠）
-  - `run_ml_pipeline.py`（Step 4.5 並行実行）および `send_recommendations.py`（日次ピックアップ配信直後の即時同期）へ配線。Phase 2 時点では旧 `viewer_property_index` および現行 API 参照先には一切影響を与えない。
-
+  - `run_ml_pipeline.py` では、フロント参照正本である `sync_viewer_active_properties.py`（Step 4.5a）を旧 `viewer_property_index` 同期（Step 4.5b）より**先に**実行し、3 時間ジョブ上限内での確実な完走を保証する。また `send_recommendations.py`（日次ピックアップ配信直後の即時同期）へも配線。
   - **DB 書き込みバッチサイズ統一規約（Issue #2691）**: `db-f1-micro`（RAM 614 MB / Buffer Pool 51 MB）上での過大な 1 SQL パケットおよびロック競合を防ぐため、`viewer_active_property` 同期・SSOT バックフィル・各種マスタ取込・メンテナンススクリプトの DB 一括書き込み（`bulk_create` / `bulk_update` / チャンク削除）は全ファイル共通で **`EVAL_DB_WRITE_BATCH_SIZE = 100`** を既定値とする。
 
 ### 10.3 Phase 3: フロント API の参照先切替 ＆ 即時ロールバック安全弁（Issue #2685 / `VIEWER_READ_SOURCE`）
