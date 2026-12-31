@@ -178,10 +178,14 @@ class PropertyDataValidator:
             return False
         if price_num < 100000:
             return False
-        if ptype == "tochi" and price_num >= 300000:
+        if ptype == "tochi":
             return True
-        if ptype not in ("tochi", "kodate", "invest_kodate"):
+        if ptype not in ("kodate", "invest_kodate"):
             return False
+        if price_num >= 300000:
+            price_str = str(getattr(item, "priceStr", "") or "")
+            if "万円" in price_str or cls._is_aged_building(item, min_years=30):
+                return True
         addr = str(getattr(item, "address", "") or "")
         return any(rk in addr for rk in cls._RURAL_KEYWORDS)
 
@@ -193,20 +197,24 @@ class PropertyDataValidator:
         return host == "kenbiya.com" or host.endswith(".kenbiya.com")
 
     @classmethod
-    def _is_aged_low_price_mansion(cls, item: Any, ptype: str) -> bool:
-        """築40年以上かつ50万円以上100万円未満の実在する築古マンション・団地を許容"""
-        if ptype != "mansion":
-            return False
-        price_num = cls._parse_candidate_float(getattr(item, "price", None))
-        if price_num is None or price_num < 500000.0 or price_num >= 1000000.0:
-            return False
-        cutoff_year = datetime.now(UTC).year - 40
+    def _is_aged_building(cls, item: Any, min_years: int = 30) -> bool:
+        cutoff_year = datetime.now(UTC).year - min_years
         chikunengetsu = getattr(item, "chikunengetsu", None)
         if chikunengetsu and isinstance(chikunengetsu, datetime):
             return chikunengetsu.year <= cutoff_year
         chikunen_str = str(getattr(item, "chikunengetsuStr", "") or "")
         m = re.search(r"(\d{4})年", chikunen_str)
         return bool(m and int(m.group(1)) <= cutoff_year)
+
+    @classmethod
+    def _is_aged_low_price_mansion(cls, item: Any, ptype: str) -> bool:
+        """築30年以上かつ30万円以上100万円未満の実在する築古マンション・団地を許容"""
+        if ptype != "mansion":
+            return False
+        price_num = cls._parse_candidate_float(getattr(item, "price", None))
+        if price_num is None or price_num < 300000.0 or price_num >= 1000000.0:
+            return False
+        return cls._is_aged_building(item, min_years=30)
 
     @classmethod
     def _is_low_price_allowed(cls, item: Any, ptype: str) -> bool:
@@ -263,11 +271,15 @@ class PropertyDataValidator:
             price_val = 0.0
 
         price_man = price_val / 10000.0
-        # 100万円未満の価格チェック: 山林や投資用区分・持分等は1万円以上、築40年以上の実在築古マンションは50万円以上を許容
+        # 100万円未満の価格チェック: 山林や投資用区分・持分等は1万円以上（1円物件の明示表記は0.0001万円以上）、築30年以上の実在築古マンションは30万円以上を許容
         if cls._is_low_price_allowed(item, ptype):
-            min_price_man = 1.0
+            price_str = str(getattr(item, "priceStr", "") or "")
+            if 0 < price_val < 10000.0 and ("万円" in price_str or "円" in price_str):
+                min_price_man = 0.0001
+            else:
+                min_price_man = 1.0
         elif cls._is_aged_low_price_mansion(item, ptype):
-            min_price_man = 50.0
+            min_price_man = 30.0
         else:
             min_price_man = 100.0
         if price_man <= 0 or price_man < min_price_man:
@@ -351,11 +363,13 @@ class PropertyDataValidator:
 
     @staticmethod
     def _resolve_low_price_min_unit(ptype: str, price_val: float, area: float) -> float | None:
-        if not (ptype == "tochi" or "invest" in ptype or "apartment" in ptype):
+        if not (ptype in ("tochi", "kodate", "invest_kodate") or "invest" in ptype or "apartment" in ptype):
             return None
+        if 0 < price_val < 10000.0:
+            return 0.001
         if area >= 10000.0 and price_val <= 100000.0:
             return 0.1
-        if area >= 10000.0 or (price_val <= 100000.0 and area >= 1000.0):
+        if area >= 10000.0 or price_val <= 100000.0:
             return 1.0
         return None
 
@@ -399,8 +413,8 @@ class PropertyDataValidator:
     def _validate_age(cls, item: Any, ptype: str, reasons: list[str]) -> None:
         # 大規模新築タワーマンション等は竣工3〜5年前から販売開始されるため現在年+5年まで許容 (#1460)
         max_year = datetime.now(UTC).year + 5
-        # 戸建て・古民家（京町家等）は明治初期（1850年以降）を許容、マンション・投資等は1900年以降
-        min_year = 1850 if "kodate" in ptype else 1900
+        # 戸建て・古民家（京町家等）・投資用物件は明治初期（1850年以降）を許容、一般マンション等は1900年以降
+        min_year = 1850 if ("kodate" in ptype or "invest" in ptype or "apartment" in ptype) else 1900
         chikunengetsu = getattr(item, "chikunengetsu", None)
         if chikunengetsu and isinstance(chikunengetsu, datetime):
             cls._check_year_bounds(chikunengetsu.year, min_year, max_year, reasons)
@@ -482,13 +496,18 @@ class PropertyDataValidator:
         if not has_floor and not cls._is_invest_unit_mansion(item) and not is_keisei_source_blank_floor:
             reasons.append(ERR_MISSING_FLOOR)
 
-    @staticmethod
-    def _check_kodate_specs(item: Any, reasons: list[str]) -> None:
-        tatemono = getattr(item, "tatemonoMenseki", None)
-        try:
-            if not tatemono or float(tatemono) <= 0:
-                reasons.append(ERR_MISSING_TATEMONO)
-        except (ValueError, TypeError):
+    @classmethod
+    def _is_explicit_zero_tatemono(cls, item: Any) -> bool:
+        tatemono_str = str(getattr(item, "tatemonoMensekiStr", "") or "").strip()
+        if not re.match(r"^0(?:\.0+)?\s*(?:㎡|m2|平米)", tatemono_str, re.IGNORECASE):
+            return False
+        tochi_val = cls._parse_candidate_float(getattr(item, "tochiMenseki", None))
+        return tochi_val is not None and tochi_val > 0.0
+
+    @classmethod
+    def _check_kodate_specs(cls, item: Any, reasons: list[str]) -> None:
+        tatemono_val = cls._parse_candidate_float(getattr(item, "tatemonoMenseki", None))
+        if (tatemono_val is None or tatemono_val <= 0.0) and not cls._is_explicit_zero_tatemono(item):
             reasons.append(ERR_MISSING_TATEMONO)
 
         # マンション・区分所有やビル区分が混入している場合は土地面積必須チェックを免除

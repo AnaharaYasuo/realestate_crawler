@@ -26,3 +26,6 @@
 
 ## 4. 掲載終了時の挙動
 - `404 Not Found` または本文・タイトルに「お探しの物件は見つかりませんでした」「掲載を終了」「ご指定の物件は見つかりませんでした」が含まれる場合、`ListingEndedException` を送出し `closed` 処理を行う。
+
+## 5. 種別混入防衛 (#2745)
+- `MecMansionParser._reject_non_property_url` は `/house/`・`/land/` に加え、投資事業用不動産（`/biz/`）URL が混入した場合も `SkipPropertyException(..., permanent=True)` を送出して恒久スキップする。

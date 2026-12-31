@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Parser for Okuraya Jutaku (オークラヤ住宅 / ohkuraya.co.jp)."""
 from __future__ import annotations
 
@@ -13,7 +12,7 @@ from package.parser.baseParser import (
     ListItem,
     ListingEndedException,
     MansionParserBase,
-    ParserBase,
+    SkipPropertyException,
 )
 from package.utils import converter
 
@@ -172,7 +171,10 @@ class OhkurayaMansionParser(MansionParserBase):
 
     def _parseMadori(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
-        return specs.get("間取り", "").strip()
+        if "間取り" in specs:
+            val = specs.get("間取り", "").strip()
+            return val if val else "-"
+        return ""
 
     def _parseChikunengetsuStr(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
@@ -238,7 +240,16 @@ class OhkurayaMansionParser(MansionParserBase):
         check_ohkuraya_listing_ended(response, page_url)
         specs = self._get_specs(response)
 
-        item.propertyName = self._parsePropertyName(response, specs)
+        prop_name = self._parsePropertyName(response, specs)
+        has_senyu = bool(specs.get("専有面積", "").strip())
+        has_tochi = bool(specs.get("土地面積", "").strip())
+        if (not has_senyu and has_tochi) or any(kw in prop_name for kw in ("分譲地", "売地")):
+            raise SkipPropertyException(
+                f"OhkurayaMansion: Non-mansion (land) property skipped: {prop_name or page_url}",
+                permanent=True,
+            )
+
+        item.propertyName = prop_name
         item.priceStr = self._parsePriceStr(response, specs)
         item.price = self._parsePrice(response, specs) or 0
         item.address = self._parseAddress(response, specs)
