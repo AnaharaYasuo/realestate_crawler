@@ -92,26 +92,22 @@ def test_tuning_cv_mape_runs_gc_collect_each_fold():
 
 
 def test_get_evaluation_and_duplicate_caches_filters_by_property_types():
-    """Verify Issue #1871/#2039: eval_map query is scoped to target property_types to cut RAM usage."""
+    """Verify Issue #1871/#2039/#2722: eval_map query is scoped to target property_types to cut RAM usage."""
     from package.ml.training import data_loader
 
-    mock_all_qs = MagicMock()
+    mock_pk_qs = MagicMock()
     mock_filtered_qs = MagicMock()
-    mock_all_qs.filter.return_value = mock_filtered_qs
-    mock_filtered_qs.values_list.return_value = [("https://example.com/1", 4.0, 3.5)]
+    mock_pk_qs.filter.return_value = mock_filtered_qs
+    mock_filtered_qs.order_by.return_value.values_list.return_value.__getitem__.return_value = [
+        (1, "https://example.com/1", 4.0, 3.5, None, False, False, "", "healthy")
+    ]
 
-    mock_dup_qs = MagicMock()
-    mock_dup_qs.values_list.return_value = []
-
-    with (
-        patch.object(data_loader.PropertyEvaluation.objects, "all", return_value=mock_all_qs),
-        patch.object(data_loader.PropertyEvaluation.objects, "filter", return_value=mock_dup_qs),
-    ):
+    with patch.object(data_loader.PropertyEvaluation.objects, "filter", return_value=mock_pk_qs):
         eval_map, excluded = data_loader.get_evaluation_and_duplicate_caches(
             property_types=["tochi"]
         )
 
-    mock_all_qs.filter.assert_called_once_with(property_type__in=["tochi"])
+    mock_pk_qs.filter.assert_called_once_with(property_type__in=["tochi"])
     assert eval_map == {"https://example.com/1": (4.0, 3.5)}
     assert excluded == set()
 
