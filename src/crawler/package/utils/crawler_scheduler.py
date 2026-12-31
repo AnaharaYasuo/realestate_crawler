@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """クローラー会社別並行度スケジューリング制御モジュール
 
 取扱物件数およびブラウザリソース負荷に応じた階層的並行度制御:
@@ -53,9 +52,12 @@ def select_next_job(
         is_pw = c_lower in pw_set
 
         # Playwright 全体上限チェック
-        if is_pw and max_playwright_parallel is not None:
-            if current_playwright_count >= max_playwright_parallel:
-                continue
+        if (
+            is_pw
+            and max_playwright_parallel is not None
+            and current_playwright_count >= max_playwright_parallel
+        ):
+            continue
 
         # 会社別上限チェック
         c_limit = get_company_concurrency_limit(c_lower)
@@ -90,6 +92,54 @@ MAJOR_BROKER_COMPANIES: set[str] = {
     "mec",
 }
 
+# 本番DB実測・推定総物件数に基づく会社別ボリュームスコア (Issue #2744: Slowest/Largest-Site-First)
+# 同一ティア・同一種別内でのタイブレーカーとして使用し、総量の多い会社から先行起動してロングテールを抑止する。
+COMPANY_ESTIMATED_VOLUME: dict[str, int] = {
+    # ポータルサイト
+    "homes": 85_518,
+    "athome": 28_626,
+    # 主要仲介・全国大規模サイト (century21 はマンション単体1.4万件超＋戸建・土地を含め最大級)
+    "century21": 60_000,
+    "mitsui": 57_908,
+    "sumifu": 50_592,
+    "tokyu": 44_696,
+    "nomura": 27_766,
+    "fukuya": 15_000,
+    "mizuho": 12_047,
+    "daikyo": 10_190,
+    "mec": 6_975,
+    "sumai1": 5_688,
+    "smtrc": 4_912,
+    "misawa": 558,
+    # その他・中堅・電鉄・ハウスメーカー系列
+    "kenbiya": 101_074,
+    "totate": 7_151,
+    "sumirin": 6_464,
+    "ietan": 4_877,
+    "reguide": 4_820,
+    "odakyu": 4_774,
+    "daiwa": 4_089,
+    "haseko": 3_863,
+    "toho": 1_540,
+    "polus": 1_325,
+    "afr": 851,
+    "ohkuraya": 686,
+    "adcast": 632,
+    "rearie": 615,
+    "keisei": 486,
+    "keio": 451,
+    "sotetsu": 443,
+    "sekisui": 203,
+    "keikyu": 187,
+    "heim": 66,
+    "seibu": 6,
+}
+
+
+def get_company_volume_score(company: str) -> int:
+    """指定された会社の推定総物件数スコアを取得（未登録会社は 0）"""
+    return COMPANY_ESTIMATED_VOLUME.get(company.lower(), 0)
+
 
 def calculate_job_priority(
     company: str, property_type: str, host_company: str | None = None
@@ -116,11 +166,12 @@ def calculate_job_priority(
 
 
 def _job_sort_key(job: tuple[str, str], host_company: str | None = None):
-    """ソート用キー: calculate_job_priority に加え、大規模種別 (mansion ➔ kodate ➔ tochi) を優先"""
+    """ソート用キー: calculate_job_priority ➔ 大規模種別 (mansion ➔ kodate ➔ tochi) ➔ 会社別総量降順"""
     comp, ptype = job
     pri = calculate_job_priority(comp, ptype, host_company=host_company)
     type_order = {"mansion": 3, "kodate": 2, "tochi": 1}.get(ptype.lower(), 0)
-    return (pri, type_order)
+    volume_score = get_company_volume_score(comp)
+    return (pri, type_order, volume_score)
 def sort_jobs_by_priority(
     jobs: list[tuple[str, str]], host_company: str | None = None
 ) -> list[tuple[str, str]]:

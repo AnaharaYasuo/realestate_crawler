@@ -859,7 +859,8 @@ graph TD
   - `run_pipeline.py`, `run_all_crawlers.py`, `run_ml_pipeline.py`, `run_bulk_ml_evaluation.py` の CLI オプションにおいて、`skip_portals` のデフォルト値を `is_cloud_environment()` で解決。`--no-skip-portals` で明示的に無効化可能。
   - ローカル実行環境（`IS_CLOUD` 未定義）ではデフォルト `skip_portals=False` を維持し、ローカル本番実行での104ジョブ全件巡回を保証。
 - **件数規模順優先ソート (Longest-Job-First) (`package/utils/crawler_scheduler.py`)**:
-  - `calculate_job_priority(company, property_type)`: サイトの取扱物件規模（Tier 1〜5）および種別重み（mansion > kodate > tochi > invest）に基づく整数スコアを算出。
+  - `calculate_job_priority(company, property_type)`: サイトの取扱物件規模（ポータル / 主要仲介 / その他）および種別重み（mansion > kodate > tochi > invest）に基づく優先度タプルを算出。
+  - `COMPANY_ESTIMATED_VOLUME` / `get_company_volume_score(company)` (Issue #2744): 本番 DB の実測総物件数に基づく会社別ボリュームスコア（降順: `century21` 最優先、`mitsui`, `sumifu`, `tokyu`, `nomura`, `fukuya`, `mizuho`, `daikyo`, `mec`, ...、一般サイトも `kenbiya` / `totate` / `sumirin` / ... の総量降順）を定義し、`_job_sort_key` のタイブレーカー `(pri, type_order, volume_score)` として適用することで、同一ティア・同一種別内でも総量の多いサイトから先頭投入しロングテールを解消する。
   - `sort_jobs_by_priority(jobs)`: 各端末（ローカルまたは各タスクコンテナ）に割り当てられたジョブキューをスコア降順にソート。
   - `run_all_crawlers.py` のキュー初期化時に `job_queue = sort_jobs_by_priority(list(target_jobs))` を適用し、件数の多いサイトから優先して並行ワーカーに投入。
 - **集約レポート整合性 (`pipeline_coordinator.py`, `run_ml_pipeline.py`)**:
