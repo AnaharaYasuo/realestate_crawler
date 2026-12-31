@@ -121,6 +121,37 @@ def _parse_allowed_emails() -> set[str]:
     return {entry.strip().lower() for entry in raw.split(",") if entry.strip()}
 
 
+def _verify_firebase_id_token(token: str) -> tuple[dict[str, str] | None, tuple[Any, int] | None]:
+    """Verify a Firebase Authentication ID token against FIREBASE_PROJECT_ID."""
+    try:
+        from google.auth import exceptions as google_exceptions
+        from google.auth.transport import requests as google_requests
+        from google.oauth2 import id_token as google_id_token
+    except ImportError:
+        logger.error("google-auth is not installed; cannot verify Firebase ID token")
+        return None, _error_response("Server configuration error: google-auth is unavailable", 500)
+
+    project_id = os.getenv("FIREBASE_PROJECT_ID", "").strip() or None
+    try:
+        claims = google_id_token.verify_firebase_token(
+            token,
+            google_requests.Request(),
+            audience=project_id,
+        )
+    except (ValueError, google_exceptions.GoogleAuthError) as exc:
+        logger.warning("Firebase ID token verification failed: %s", exc)
+        return None, _error_response("Unauthorized: Invalid Firebase ID token", 401)
+
+    uid = str(claims.get("user_id") or claims.get("sub") or "").strip()
+    if not uid:
+        return None, _error_response("Unauthorized: Firebase ID token missing uid claim", 401)
+
+    email = str(claims.get("email") or "").strip().lower()
+    raw_role = str(claims.get("role") or "").strip().lower()
+    role = "owner" if raw_role == "owner" else "member"
+    return {"uid": uid, "email": email, "role": role}, None
+
+
 def _verify_google_id_token(token: str) -> tuple[str | None, tuple[Any, int] | None]:
     try:
         from google.auth import exceptions as google_exceptions
@@ -209,34 +240,73 @@ def _authorize_token_identity(
     return verified_email, None
 
 
+def _normalize_viewer_role(raw_role: str | None, *, default: str = "member") -> str:
+    role = (raw_role or "").strip().lower()
+    if role in ("guest", "member", "owner"):
+        return role
+    return default
+
+
 def _resolve_viewer_identity(
     allowed_emails: set[str],
-) -> tuple[str | None, tuple[Any, int] | None]:
+) -> tuple[dict[str, str] | None, tuple[Any, int] | None]:
+    require_firebase = os.getenv("REQUIRE_FIREBASE_AUTH", "").lower() in ("true", "1")
+    firebase_project_id = os.getenv("FIREBASE_PROJECT_ID", "").strip()
+
+    # 1. Authorization: Bearer <Firebase ID Token or Google ID Token>
+    bearer_token = _extract_bearer_token()
+    if bearer_token is not None:
+        if firebase_project_id or require_firebase:
+            fb_identity, fb_err = _verify_firebase_id_token(bearer_token)
+            if fb_identity is not None:
+                return fb_identity, None
+            if require_firebase:
+                return None, fb_err
+        email, err = _verify_google_id_token(bearer_token)
+        verified_email, auth_err = _authorize_token_identity(
+            email, err, allowed_emails, "Forbidden: Google account is not authorized"
+        )
+        if auth_err is not None:
+            return None, auth_err
+        resolved_email = verified_email or ""
+        return {"uid": resolved_email, "email": resolved_email, "role": _normalize_viewer_role(request.headers.get("X-Viewer-Role"))}, None
+
+    if require_firebase:
+        return None, _error_response("Unauthorized: Missing Authorization Bearer Firebase ID token", 401)
+
+    # 2. Trusted BFF header X-Viewer-User-Id (takes precedence over IAP header during closed beta)
+    header_uid = request.headers.get("X-Viewer-User-Id", "").strip()[:128]
+    if header_uid:
+        header_email = request.headers.get("X-Viewer-User-Email", "").strip().lower()[:254]
+        header_role = _normalize_viewer_role(request.headers.get("X-Viewer-Role"), default="member")
+        return {"uid": header_uid, "email": header_email, "role": header_role}, None
+
+    # 3. Legacy IAP JWT assertion (backward compatibility)
     iap_jwt = request.headers.get("X-Goog-IAP-JWT-Assertion", "").strip()
     if iap_jwt:
         email, err = _verify_iap_jwt(iap_jwt)
-        return _authorize_token_identity(
+        verified_email, auth_err = _authorize_token_identity(
             email, err, allowed_emails, "Forbidden: IAP account is not authorized"
         )
+        if auth_err is not None:
+            return None, auth_err
+        resolved_email = verified_email or ""
+        return {"uid": resolved_email, "email": resolved_email, "role": _normalize_viewer_role(request.headers.get("X-Viewer-Role"))}, None
 
     if os.getenv("REQUIRE_IAP_AUTH", "").lower() in ("true", "1"):
         return None, _error_response("Unauthorized: Missing X-Goog-IAP-JWT-Assertion header", 401)
 
-    bearer_token = _extract_bearer_token()
-    if bearer_token is not None:
-        email, err = _verify_google_id_token(bearer_token)
-        return _authorize_token_identity(
-            email, err, allowed_emails, "Forbidden: Google account is not authorized"
-        )
-
     if os.getenv("REQUIRE_GOOGLE_ID_TOKEN", "").lower() in ("true", "1"):
         return None, _error_response("Unauthorized: Missing Authorization Bearer Google ID token", 401)
 
+    # 4. Legacy X-Viewer-User-Email fallback
     user_email = request.headers.get("X-Viewer-User-Email", "").strip().lower()
     if allowed_emails and not _is_email_allowed(user_email, allowed_emails):
         return None, _error_response("Forbidden: X-Viewer-User-Email is not authorized", 403)
 
-    return user_email or DEFAULT_LOCAL_USER_EMAIL, None
+    resolved = user_email or DEFAULT_LOCAL_USER_EMAIL
+    header_role = _normalize_viewer_role(request.headers.get("X-Viewer-Role"), default="member")
+    return {"uid": resolved, "email": resolved, "role": header_role}, None
 
 
 def _check_viewer_auth() -> tuple[Any, int] | None:
@@ -251,16 +321,27 @@ def _check_viewer_auth() -> tuple[Any, int] | None:
     if required_key and not hmac.compare_digest(provided_key, required_key):
         return _error_response("Unauthorized: Invalid or missing X-API-KEY header", 401)
 
-    resolved_email, err = _resolve_viewer_identity(_parse_allowed_emails())
+    identity, err = _resolve_viewer_identity(_parse_allowed_emails())
     if err is not None:
         return err
 
-    g.viewer_user_email = resolved_email or DEFAULT_LOCAL_USER_EMAIL
+    resolved = identity or {"uid": DEFAULT_LOCAL_USER_EMAIL, "email": DEFAULT_LOCAL_USER_EMAIL, "role": "member"}
+    g.viewer_user_id = resolved.get("uid") or DEFAULT_LOCAL_USER_EMAIL
+    g.viewer_user_email = resolved.get("email", "")
+    g.viewer_role = resolved.get("role") or "member"
     return None
 
 
+def _current_viewer_user_id() -> str:
+    return str(getattr(g, "viewer_user_id", "") or _current_viewer_email() or DEFAULT_LOCAL_USER_EMAIL).strip()
+
+
 def _current_viewer_email() -> str:
-    return str(getattr(g, "viewer_user_email", "") or DEFAULT_LOCAL_USER_EMAIL).strip().lower()
+    return str(getattr(g, "viewer_user_email", "") or "").strip().lower()
+
+
+def _current_viewer_role() -> str:
+    return str(getattr(g, "viewer_role", "") or "member").strip().lower()
 
 
 @viewer_api_bp.before_request
@@ -772,6 +853,7 @@ def get_viewer_properties():
 
             result = query_viewer_properties_indexed(
                 user_email=_current_viewer_email(),
+                user_id=_current_viewer_user_id(),
                 company=company,
                 property_type=property_type,
                 query_text=query_text,
@@ -798,6 +880,77 @@ def get_viewer_properties():
         return jsonify({"items": items, "syncedAt": synced_at}), 200
     except Exception:
         logger.exception("Failed to fetch viewer properties")
+        return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+    finally:
+        close_old_connections()
+
+
+@viewer_api_bp.route("/api/viewer/me", methods=["GET", "OPTIONS"])
+def get_viewer_me():
+    """Return authenticated viewer user profile and linked external identities (Issue #2711)."""
+    close_old_connections()
+    try:
+        from package.ml.viewer_service import get_viewer_user_profile
+
+        profile = get_viewer_user_profile(
+            user_id=_current_viewer_user_id(),
+            email=_current_viewer_email(),
+            role=_current_viewer_role(),
+        )
+        return jsonify(profile), 200
+    except Exception:
+        logger.exception("Failed to fetch viewer user profile")
+        return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+    finally:
+        close_old_connections()
+
+
+@viewer_api_bp.route("/api/viewer/users/sync", methods=["POST", "OPTIONS"])
+def post_viewer_users_sync():
+    """Upsert ViewerUser and link provider identity on authenticated login (Issue #2711)."""
+    close_old_connections()
+    try:
+        from package.ml.viewer_service import sync_viewer_user
+
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return _error_response(JSON_PAYLOAD_REQUIRED_MSG, 400)
+        synced = sync_viewer_user(
+            user_id=_current_viewer_user_id(),
+            role=_current_viewer_role(),
+            email=str(payload.get("email") or _current_viewer_email() or ""),
+            display_name=str(payload.get("displayName") or ""),
+            provider=str(payload.get("provider") or ""),
+            provider_sub=str(payload.get("providerSub") or ""),
+        )
+        return jsonify(synced), 200
+    except ValueError as exc:
+        logger.warning("Invalid viewer user sync payload: %s", exc)
+        return _error_response("Invalid user sync payload.", 400)
+    except Exception:
+        logger.exception("Failed to sync viewer user")
+        return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+    finally:
+        close_old_connections()
+
+
+@viewer_api_bp.route("/api/viewer/users/me", methods=["DELETE", "OPTIONS"])
+def delete_viewer_user_me():
+    """Delete all persisted user data and mark ViewerUser as deleted on account withdrawal (Issue #2711)."""
+    close_old_connections()
+    try:
+        from package.ml.viewer_service import delete_viewer_user_data
+
+        result = delete_viewer_user_data(
+            user_id=_current_viewer_user_id(),
+            user_email=_current_viewer_email(),
+        )
+        return jsonify(result), 200
+    except ValueError as exc:
+        logger.warning("Invalid viewer user delete request: %s", exc)
+        return _error_response("Invalid user delete request.", 400)
+    except Exception:
+        logger.exception("Failed to delete viewer user data")
         return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
     finally:
         close_old_connections()
@@ -830,13 +983,14 @@ def handle_viewer_profiles():
         from package.ml.viewer_service import create_user_profile, list_user_profiles
 
         user_email = _current_viewer_email()
+        user_id = _current_viewer_user_id()
         if request.method == "GET":
-            return jsonify({"profiles": list_user_profiles(user_email)}), 200
+            return jsonify({"profiles": list_user_profiles(user_email, user_id=user_id)}), 200
 
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             return _error_response(JSON_PAYLOAD_REQUIRED_MSG, 400)
-        created = create_user_profile(user_email, payload)
+        created = create_user_profile(user_email, payload, user_id=user_id)
         return jsonify(created), 201
     except ValueError as exc:
         logger.warning("Invalid viewer profile payload: %s", exc)
@@ -856,8 +1010,9 @@ def handle_viewer_profile_detail(profile_id: int):
         from package.ml.viewer_service import delete_user_profile, update_user_profile
 
         user_email = _current_viewer_email()
+        user_id = _current_viewer_user_id()
         if request.method == "DELETE":
-            deleted = delete_user_profile(user_email, profile_id)
+            deleted = delete_user_profile(user_email, profile_id, user_id=user_id)
             if not deleted:
                 return _error_response("Profile not found.", 404)
             return jsonify({"success": True, "id": profile_id}), 200
@@ -865,7 +1020,7 @@ def handle_viewer_profile_detail(profile_id: int):
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             return _error_response(JSON_PAYLOAD_REQUIRED_MSG, 400)
-        updated = update_user_profile(user_email, profile_id, payload)
+        updated = update_user_profile(user_email, profile_id, payload, user_id=user_id)
         if updated is None:
             return _error_response("Profile not found.", 404)
         return jsonify(updated), 200
@@ -889,7 +1044,12 @@ def put_viewer_triage(evaluation_id: int):
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             return _error_response(JSON_PAYLOAD_REQUIRED_MSG, 400)
-        result = upsert_user_triage(_current_viewer_email(), evaluation_id, payload)
+        result = upsert_user_triage(
+            _current_viewer_email(),
+            evaluation_id,
+            payload,
+            user_id=_current_viewer_user_id(),
+        )
         if result is None:
             return _error_response("Property evaluation not found.", 404)
         return jsonify(result), 200
@@ -1014,7 +1174,11 @@ def _handle_recommendation_filters_write(config_key: str) -> tuple[Any, int]:
     if not isinstance(payload, dict):
         return _error_response(JSON_PAYLOAD_REQUIRED_MSG, 400)
 
-    actor = (request.headers.get("X-Viewer-User-Email") or "api").strip()[:255]
+    actor = (
+        request.headers.get("X-Viewer-User-Email")
+        or request.headers.get("X-Viewer-User-Id")
+        or "api"
+    ).strip()[:255]
     note = str(payload.get("note") or "").strip()
 
     try:

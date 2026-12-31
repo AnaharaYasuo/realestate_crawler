@@ -254,12 +254,82 @@ class ViewerActiveProperty(models.Model):
 
 
 VERBOSE_USER_EMAIL = "ユーザーメールアドレス"
+VERBOSE_USER_ID = "ユーザー識別ID (firebase_uid)"
+
+
+class ViewerUser(models.Model):
+    """EstateScope 認証済みユーザー正本（Firebase UID 主キー・メール任意）。"""
+
+    ROLE_CHOICES = (
+        ("member", "一般会員"),
+        ("owner", "オーナー"),
+    )
+    STATUS_CHOICES = (
+        ("active", "有効"),
+        ("deleted", "退会済み"),
+    )
+
+    id = models.CharField(max_length=128, primary_key=True, verbose_name=VERBOSE_USER_ID)
+    role = models.CharField(max_length=20, choices=ROLE_CHOICES, default="member", verbose_name="ロール")
+    email = models.CharField(max_length=254, blank=True, default="", db_index=True, verbose_name=VERBOSE_USER_EMAIL)
+    display_name = models.CharField(max_length=120, blank=True, default="", verbose_name="表示名")
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default="active",
+        db_index=True,
+        verbose_name="アカウント状態",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="作成日時")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="更新日時")
+    deleted_at = models.DateTimeField(null=True, blank=True, verbose_name="退会日時")
+
+    class Meta:
+        db_table = "viewer_user"
+        verbose_name = "ビューワーユーザー"
+        verbose_name_plural = "ビューワーユーザー"
+
+    def __str__(self) -> str:
+        return f"ViewerUser({self.id}, role={self.role}, status={self.status})"
+
+
+class ViewerUserIdentity(models.Model):
+    """外部ログインプロバイダ（Google / LINE / Apple）と ViewerUser の紐付けテーブル。"""
+
+    PROVIDER_CHOICES = (
+        ("google", "Google"),
+        ("line", "LINE"),
+        ("apple", "Apple"),
+    )
+
+    user = models.ForeignKey(
+        ViewerUser,
+        on_delete=models.CASCADE,
+        related_name="identities",
+        verbose_name="ビューワーユーザー",
+    )
+    provider = models.CharField(max_length=32, choices=PROVIDER_CHOICES, verbose_name="認証プロバイダ")
+    provider_sub = models.CharField(max_length=255, verbose_name="プロバイダ固有不変ID")
+    provider_email = models.CharField(max_length=254, blank=True, default="", verbose_name="プロバイダメール")
+    linked_at = models.DateTimeField(auto_now_add=True, verbose_name="連携日時")
+
+    class Meta:
+        db_table = "viewer_user_identity"
+        verbose_name = "外部認証プロバイダ連携"
+        verbose_name_plural = "外部認証プロバイダ連携"
+        unique_together = ("provider", "provider_sub")
+
+    def __str__(self) -> str:
+        return f"ViewerUserIdentity({self.provider}:{self.provider_sub} -> {self.user_id})"
 
 
 class ViewerSearchProfile(models.Model):
     """ユーザー別の事前条件3点セット（物件制約・融資/税務前提・合格ライン）永続化モデル。"""
 
-    user_email = models.CharField(max_length=254, db_index=True, verbose_name=VERBOSE_USER_EMAIL)
+    user_id = models.CharField(max_length=128, blank=True, default="", db_index=True, verbose_name=VERBOSE_USER_ID)
+    user_email = models.CharField(
+        max_length=254, blank=True, default="", db_index=True, verbose_name=VERBOSE_USER_EMAIL
+    )
     name = models.CharField(max_length=100, verbose_name="プロファイル名")
     is_default = models.BooleanField(default=False, verbose_name="デフォルトプロファイルフラグ")
     constraints_json = models.JSONField(default=dict, blank=True, verbose_name="物件制約条件JSON")
@@ -274,10 +344,11 @@ class ViewerSearchProfile(models.Model):
         verbose_name_plural = "投資家事前条件プロファイル"
         indexes = [  # noqa: RUF012
             models.Index(fields=["user_email", "is_default"], name="vsp_user_default_idx"),
+            models.Index(fields=["user_id", "is_default"], name="vsp_uid_default_idx"),
         ]
 
     def __str__(self) -> str:
-        return f"ViewerSearchProfile({self.user_email}: {self.name})"
+        return f"ViewerSearchProfile({self.user_id or self.user_email}: {self.name})"
 
 
 class ViewerPropertyTriage(models.Model):
@@ -296,7 +367,10 @@ class ViewerPropertyTriage(models.Model):
         ("failed", "生成失敗"),
     )
 
-    user_email = models.CharField(max_length=254, db_index=True, verbose_name=VERBOSE_USER_EMAIL)
+    user_id = models.CharField(max_length=128, blank=True, default="", db_index=True, verbose_name=VERBOSE_USER_ID)
+    user_email = models.CharField(
+        max_length=254, blank=True, default="", db_index=True, verbose_name=VERBOSE_USER_EMAIL
+    )
     evaluation = models.ForeignKey(
         PropertyEvaluation,
         on_delete=models.CASCADE,
@@ -327,13 +401,14 @@ class ViewerPropertyTriage(models.Model):
         db_table = "viewer_property_triage"
         verbose_name = "物件仕分け状態"
         verbose_name_plural = "物件仕分け状態"
-        unique_together = ("user_email", "evaluation")
+        unique_together = ("user_id", "evaluation")
         indexes = [  # noqa: RUF012
             models.Index(fields=["user_email", "status", "updated_at"], name="vpt_user_status_upd_idx"),
+            models.Index(fields=["user_id", "status", "updated_at"], name="vpt_uid_status_upd_idx"),
         ]
 
     def __str__(self) -> str:
-        return f"ViewerTriage({self.user_email}, eval={self.evaluation_id}, {self.status})"
+        return f"ViewerTriage({self.user_id or self.user_email}, eval={self.evaluation_id}, {self.status})"
 
 
 class ViewerPropertyNote(models.Model):
@@ -346,7 +421,10 @@ class ViewerPropertyNote(models.Model):
         ("general", "一般メモ"),
     )
 
-    user_email = models.CharField(max_length=254, db_index=True, verbose_name=VERBOSE_USER_EMAIL)
+    user_id = models.CharField(max_length=128, blank=True, default="", db_index=True, verbose_name=VERBOSE_USER_ID)
+    user_email = models.CharField(
+        max_length=254, blank=True, default="", db_index=True, verbose_name=VERBOSE_USER_EMAIL
+    )
     evaluation = models.ForeignKey(
         PropertyEvaluation,
         on_delete=models.CASCADE,
@@ -368,7 +446,8 @@ class ViewerPropertyNote(models.Model):
         verbose_name_plural = "物件メモ"
         indexes = [  # noqa: RUF012
             models.Index(fields=["user_email", "evaluation", "created_at"], name="vpn_user_eval_dt_idx"),
+            models.Index(fields=["user_id", "evaluation", "created_at"], name="vpn_uid_eval_dt_idx"),
         ]
 
     def __str__(self) -> str:
-        return f"ViewerNote({self.user_email}, eval={self.evaluation_id}, {self.category})"
+        return f"ViewerNote({self.user_id or self.user_email}, eval={self.evaluation_id}, {self.category})"

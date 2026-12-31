@@ -23,8 +23,11 @@ from package.models.evaluation import PropertyEvaluation
 from package.models.viewer import (
     ViewerActiveProperty,
     ViewerPropertyIndex,
+    ViewerPropertyNote,
     ViewerPropertyTriage,
     ViewerSearchProfile,
+    ViewerUser,
+    ViewerUserIdentity,
 )
 
 VIEWER_READ_SOURCE_AUTO = "auto"
@@ -575,10 +578,32 @@ def _matches_tab(
     return True
 
 
-def _load_profile_dict(user_email: str, profile_id: int | None) -> dict[str, Any] | None:
+def _normalize_user_key(user_id: str | None = None, user_email: str | None = None) -> tuple[str, str]:
+    uid = (user_id or "").strip()[:128]
+    email = (user_email or "").strip().lower()[:254]
+    effective_uid = uid or email
+    return effective_uid, email
+
+
+def _user_scope_q(user_id: str | None = None, user_email: str | None = None) -> Q:
+    effective_uid, email = _normalize_user_key(user_id, user_email)
+    if not effective_uid:
+        return Q(pk__isnull=True)
+    q = Q(user_id=effective_uid)
+    if email and email == effective_uid:
+        q |= Q(user_id="", user_email=email)
+    return q
+
+
+def _load_profile_dict(
+    user_email: str,
+    profile_id: int | None,
+    *,
+    user_id: str | None = None,
+) -> dict[str, Any] | None:
     if profile_id is None:
         return None
-    prof = ViewerSearchProfile.objects.filter(id=profile_id, user_email=user_email).first()
+    prof = ViewerSearchProfile.objects.filter(_user_scope_q(user_id, user_email), id=profile_id).first()
     if prof is None:
         return None
     return serialize_profile(prof)
@@ -768,7 +793,8 @@ def _collect_indexed_page(
 
 def query_viewer_properties_indexed(
     *,
-    user_email: str,
+    user_email: str = "",
+    user_id: str | None = None,
     company: str = "",
     property_type: str = "",
     query_text: str = "",
@@ -792,7 +818,7 @@ def query_viewer_properties_indexed(
     global_summary = _get_global_viewer_summary(base_published)
     user_triages = {
         row.evaluation_id: row
-        for row in ViewerPropertyTriage.objects.filter(user_email=user_email)
+        for row in ViewerPropertyTriage.objects.filter(_user_scope_q(user_id, user_email))
     }
 
     normalized_track = (pickup_track or "").strip().lower()
@@ -822,7 +848,7 @@ def query_viewer_properties_indexed(
             "-evaluation_id",
         )
 
-    profile_dict = _load_profile_dict(user_email, profile_id)
+    profile_dict = _load_profile_dict(user_email, profile_id, user_id=user_id)
     clamped_limit = max(MIN_VIEWER_LIMIT, min(MAX_VIEWER_LIMIT, limit))
     needs_wide_window = (
         tab not in ("", "all", "daily_picks") or profile_dict is not None or has_track_filter
@@ -887,22 +913,33 @@ def serialize_profile(profile: ViewerSearchProfile) -> dict[str, Any]:
     }
 
 
-def list_user_profiles(user_email: str) -> list[dict[str, Any]]:
-    rows = ViewerSearchProfile.objects.filter(user_email=user_email).order_by("-is_default", "-updated_at")
+def list_user_profiles(user_email: str = "", *, user_id: str | None = None) -> list[dict[str, Any]]:
+    rows = ViewerSearchProfile.objects.filter(_user_scope_q(user_id, user_email)).order_by(
+        "-is_default", "-updated_at"
+    )
     return [serialize_profile(row) for row in rows]
 
 
 @transaction.atomic
-def create_user_profile(user_email: str, payload: dict[str, Any]) -> dict[str, Any]:
+def create_user_profile(
+    user_email: str,
+    payload: dict[str, Any],
+    *,
+    user_id: str | None = None,
+) -> dict[str, Any]:
     name = str(payload.get("name") or "").strip()
     if not name:
         raise ValueError("'name' is required.")
+    effective_uid, clean_email = _normalize_user_key(user_id, user_email)
     is_default = bool(payload.get("isDefault", False))
     if is_default:
-        ViewerSearchProfile.objects.filter(user_email=user_email, is_default=True).update(is_default=False)
+        ViewerSearchProfile.objects.filter(_user_scope_q(effective_uid, clean_email), is_default=True).update(
+            is_default=False
+        )
 
     prof = ViewerSearchProfile.objects.create(
-        user_email=user_email,
+        user_id=effective_uid,
+        user_email=clean_email,
         name=name[:100],
         is_default=is_default,
         constraints_json=payload.get("constraints") if isinstance(payload.get("constraints"), dict) else {},
@@ -913,8 +950,15 @@ def create_user_profile(user_email: str, payload: dict[str, Any]) -> dict[str, A
 
 
 @transaction.atomic
-def update_user_profile(user_email: str, profile_id: int, payload: dict[str, Any]) -> dict[str, Any] | None:
-    prof = ViewerSearchProfile.objects.filter(id=profile_id, user_email=user_email).first()
+def update_user_profile(
+    user_email: str,
+    profile_id: int,
+    payload: dict[str, Any],
+    *,
+    user_id: str | None = None,
+) -> dict[str, Any] | None:
+    effective_uid, clean_email = _normalize_user_key(user_id, user_email)
+    prof = ViewerSearchProfile.objects.filter(_user_scope_q(effective_uid, clean_email), id=profile_id).first()
     if prof is None:
         return None
     if "name" in payload:
@@ -925,9 +969,9 @@ def update_user_profile(user_email: str, profile_id: int, payload: dict[str, Any
     if "isDefault" in payload:
         new_default = bool(payload["isDefault"])
         if new_default:
-            ViewerSearchProfile.objects.filter(user_email=user_email, is_default=True).exclude(
-                id=prof.id
-            ).update(is_default=False)
+            ViewerSearchProfile.objects.filter(
+                _user_scope_q(effective_uid, clean_email), is_default=True
+            ).exclude(id=prof.id).update(is_default=False)
         prof.is_default = new_default
     if isinstance(payload.get("constraints"), dict):
         prof.constraints_json = payload["constraints"]
@@ -935,12 +979,16 @@ def update_user_profile(user_email: str, profile_id: int, payload: dict[str, Any
         prof.financing_json = payload["financing"]
     if isinstance(payload.get("criteria"), dict):
         prof.criteria_json = payload["criteria"]
+    if not prof.user_id and effective_uid:
+        prof.user_id = effective_uid
     prof.save()
     return serialize_profile(prof)
 
 
-def delete_user_profile(user_email: str, profile_id: int) -> bool:
-    deleted_count, _ = ViewerSearchProfile.objects.filter(id=profile_id, user_email=user_email).delete()
+def delete_user_profile(user_email: str, profile_id: int, *, user_id: str | None = None) -> bool:
+    deleted_count, _ = ViewerSearchProfile.objects.filter(
+        _user_scope_q(user_id, user_email), id=profile_id
+    ).delete()
     return deleted_count > 0
 
 
@@ -948,6 +996,8 @@ def upsert_user_triage(
     user_email: str,
     evaluation_id: int,
     payload: dict[str, Any],
+    *,
+    user_id: str | None = None,
 ) -> dict[str, Any] | None:
     eval_rec = PropertyEvaluation.objects.filter(id=evaluation_id).first()
     if eval_rec is None:
@@ -957,8 +1007,9 @@ def upsert_user_triage(
     if status not in VALID_TRIAGE_STATUSES:
         raise ValueError(f"Invalid triage status: {status}")
 
+    effective_uid, clean_email = _normalize_user_key(user_id, user_email)
     existing = ViewerPropertyTriage.objects.filter(
-        user_email=user_email, evaluation=eval_rec
+        _user_scope_q(effective_uid, clean_email), evaluation=eval_rec
     ).first()
     current_brief_status = existing.brief_status if existing is not None else BRIEF_NOT_STARTED
     trigger_brief = bool(payload.get("triggerAiBrief", True))
@@ -968,19 +1019,180 @@ def upsert_user_triage(
         else current_brief_status
     )
 
-    triage, _ = ViewerPropertyTriage.objects.update_or_create(
-        user_email=user_email,
-        evaluation=eval_rec,
-        defaults={
-            "status": status,
-            "pass_reason": str(payload.get("passReason") or "")[:50],
-            "pass_reason_memo": str(payload.get("passReasonMemo") or ""),
-            "target_bid_price_man": _to_int(payload.get("targetBidPriceMan")),
-            "reappear_price_man": _to_int(payload.get("reappearPriceMan")),
-            "brief_status": next_brief_status,
-        },
-    )
+    defaults = {
+        "user_email": clean_email,
+        "status": status,
+        "pass_reason": str(payload.get("passReason") or "")[:50],
+        "pass_reason_memo": str(payload.get("passReasonMemo") or ""),
+        "target_bid_price_man": _to_int(payload.get("targetBidPriceMan")),
+        "reappear_price_man": _to_int(payload.get("reappearPriceMan")),
+        "brief_status": next_brief_status,
+    }
+    if existing is not None and not existing.user_id:
+        existing.user_id = effective_uid
+        for field_name, value in defaults.items():
+            setattr(existing, field_name, value)
+        existing.save()
+        triage = existing
+    else:
+        triage, _ = ViewerPropertyTriage.objects.update_or_create(
+            user_id=effective_uid,
+            evaluation=eval_rec,
+            defaults=defaults,
+        )
     return {
         "evaluationId": evaluation_id,
         **_serialize_triage_dict(triage),
+    }
+
+
+VALID_IDENTITY_PROVIDERS = {"google", "line", "apple"}
+
+
+def _serialize_viewer_user(user: ViewerUser) -> dict[str, Any]:
+    identities = [
+        {
+            "provider": ident.provider,
+            "providerSub": ident.provider_sub,
+            "email": ident.provider_email or None,
+            "linkedAt": ident.linked_at.isoformat() if ident.linked_at else None,
+        }
+        for ident in user.identities.all().order_by("linked_at")
+    ]
+    return {
+        "uid": user.id,
+        "role": user.role,
+        "email": user.email,
+        "displayName": user.display_name,
+        "status": user.status,
+        "identities": identities,
+        "createdAt": user.created_at.isoformat() if user.created_at else None,
+        "updatedAt": user.updated_at.isoformat() if user.updated_at else None,
+    }
+
+
+def get_viewer_user_profile(
+    *,
+    user_id: str,
+    email: str = "",
+    role: str = "member",
+) -> dict[str, Any]:
+    clean_uid = user_id.strip()[:128]
+    user = ViewerUser.objects.prefetch_related("identities").filter(id=clean_uid).first()
+    if user is not None:
+        data = _serialize_viewer_user(user)
+        if role in ("owner", "member"):
+            data["role"] = role
+        return data
+    return {
+        "uid": clean_uid,
+        "role": role if role in ("owner", "member", "guest") else "member",
+        "email": (email or "").strip().lower(),
+        "displayName": "",
+        "status": "active",
+        "identities": [],
+        "createdAt": None,
+        "updatedAt": None,
+    }
+
+
+@transaction.atomic
+def sync_viewer_user(
+    *,
+    user_id: str,
+    role: str = "member",
+    email: str = "",
+    display_name: str = "",
+    provider: str = "",
+    provider_sub: str = "",
+) -> dict[str, Any]:
+    clean_uid = user_id.strip()[:128]
+    if not clean_uid:
+        raise ValueError("'user_id' is required.")
+    normalized_role = "owner" if role == "owner" else "member"
+    clean_email = (email or "").strip().lower()[:254]
+    clean_name = (display_name or "").strip()[:120]
+
+    user, created = ViewerUser.objects.get_or_create(
+        id=clean_uid,
+        defaults={
+            "role": normalized_role,
+            "email": clean_email,
+            "display_name": clean_name,
+            "status": "active",
+        },
+    )
+    if not created:
+        changed_fields: list[str] = []
+        if user.role != normalized_role:
+            user.role = normalized_role
+            changed_fields.append("role")
+        if clean_email and user.email != clean_email:
+            user.email = clean_email
+            changed_fields.append("email")
+        if clean_name and user.display_name != clean_name:
+            user.display_name = clean_name
+            changed_fields.append("display_name")
+        if user.status != "active":
+            user.status = "active"
+            user.deleted_at = None
+            changed_fields.extend(["status", "deleted_at"])
+        if changed_fields:
+            user.save(update_fields=[*changed_fields, "updated_at"])
+
+    clean_provider = (provider or "").strip().lower()
+    clean_sub = (provider_sub or "").strip()[:255]
+    if clean_provider and clean_sub:
+        if clean_provider not in VALID_IDENTITY_PROVIDERS:
+            raise ValueError(f"Unsupported provider: {clean_provider}")
+        existing_ident = ViewerUserIdentity.objects.filter(
+            provider=clean_provider, provider_sub=clean_sub
+        ).first()
+        if existing_ident is not None and existing_ident.user_id != user.id:
+            raise ValueError("Identity is already linked to another user.")
+        if existing_ident is None:
+            ViewerUserIdentity.objects.create(
+                user=user,
+                provider=clean_provider,
+                provider_sub=clean_sub,
+                provider_email=clean_email,
+            )
+        elif clean_email and existing_ident.provider_email != clean_email:
+            existing_ident.provider_email = clean_email
+            existing_ident.save(update_fields=["provider_email"])
+
+    user = ViewerUser.objects.prefetch_related("identities").get(id=user.id)
+    return _serialize_viewer_user(user)
+
+
+@transaction.atomic
+def delete_viewer_user_data(*, user_id: str, user_email: str = "") -> dict[str, Any]:
+    effective_uid, clean_email = _normalize_user_key(user_id, user_email)
+    if not effective_uid:
+        raise ValueError("'user_id' is required.")
+
+    scope = _user_scope_q(effective_uid, clean_email)
+    profiles_deleted, _ = ViewerSearchProfile.objects.filter(scope).delete()
+    triages_deleted, _ = ViewerPropertyTriage.objects.filter(scope).delete()
+    notes_deleted, _ = ViewerPropertyNote.objects.filter(scope).delete()
+    identities_deleted, _ = ViewerUserIdentity.objects.filter(user_id=effective_uid).delete()
+
+    now = datetime.datetime.now(datetime.UTC)
+    user = ViewerUser.objects.filter(id=effective_uid).first()
+    if user is not None:
+        user.status = "deleted"
+        user.email = ""
+        user.display_name = ""
+        user.deleted_at = now
+        user.save(update_fields=["status", "email", "display_name", "deleted_at", "updated_at"])
+
+    return {
+        "deleted": True,
+        "uid": effective_uid,
+        "deletedCounts": {
+            "profiles": profiles_deleted,
+            "triages": triages_deleted,
+            "notes": notes_deleted,
+            "identities": identities_deleted,
+        },
     }
