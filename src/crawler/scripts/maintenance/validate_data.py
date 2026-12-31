@@ -201,7 +201,7 @@ _TRACKED_EVAL_FIELDS = (
 
 def _has_eval_changed(orig: PropertyEvaluation | None, updated: PropertyEvaluation) -> bool:
     """Return True if updated differs from orig on any tracked validation field (Issue #2713)."""
-    if orig is None or getattr(updated, "pk", None) is None:
+    if orig is None or not isinstance(getattr(updated, "pk", None), int):
         return True
     return any(getattr(orig, f, None) != getattr(updated, f, None) for f in _TRACKED_EVAL_FIELDS)
 
@@ -248,7 +248,7 @@ def _persist_eval_changes(
         if not _has_eval_changed(orig, eval_rec):
             skipped_unchanged += 1
             continue
-        if getattr(eval_rec, "pk", None) is not None:
+        if isinstance(getattr(eval_rec, "pk", None), int):
             dirty_existing.append((res, eval_rec))
         else:
             new_records.append((res, eval_rec))
