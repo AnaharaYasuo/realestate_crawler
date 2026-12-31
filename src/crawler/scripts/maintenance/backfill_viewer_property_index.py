@@ -11,8 +11,10 @@ import argparse
 import logging
 import os
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 _CRAWLER_DIR = Path(__file__).resolve().parents[2]
 if str(_CRAWLER_DIR) not in sys.path:
@@ -22,12 +24,46 @@ from realestateSettings import configure
 
 configure()
 
-from django.db import close_old_connections
+from django.db import InterfaceError, OperationalError, close_old_connections, connection
 from package.ml.viewer_index_sync import bulk_sync_viewer_index
 from package.models.evaluation import PropertyEvaluation
 from package.site_registry import SiteRegistry
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
+
+
+def _execute_with_db_retry(
+    fn: Callable[[], _T],
+    *,
+    label: str = "viewer_index_query",
+    max_retries: int = 3,
+    base_delay: float = 2.0,
+) -> _T:
+    """DB 一時切断 (OperationalError 2013/2006 等) 時に接続をリセットして指数バックオフ再試行する (Issue #2753)。"""
+    last_exc: Exception | None = None
+    for attempt in range(max_retries):
+        try:
+            return fn()
+        except (OperationalError, InterfaceError) as exc:
+            last_exc = exc
+            logger.warning(
+                "[ViewerIndexSync] Transient DB error during %s (attempt %d/%d): %s",
+                label,
+                attempt + 1,
+                max_retries,
+                exc,
+            )
+            try:
+                close_old_connections()
+                connection.close()
+            except Exception as close_exc:  # noqa: BLE001
+                logger.debug("Ignoring connection close error during retry: %s", close_exc)
+            if attempt + 1 < max_retries:
+                time.sleep(base_delay * (2**attempt))
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError(f"Unexpected retry termination for {label}")
 
 
 def _fetch_props_for_batch(evaluations: list[PropertyEvaluation]) -> dict[int, Any]:
@@ -76,12 +112,21 @@ def _sync_queryset_in_chunks(
         if remaining <= 0:
             break
         fetch_size = min(batch_size, remaining)
-        batch = list(qs.filter(id__gt=last_id)[:fetch_size])
+        batch = _execute_with_db_retry(
+            lambda lid=last_id, fsz=fetch_size: list(qs.filter(id__gt=lid)[:fsz]),
+            label=f"sync_chunk(id>{last_id})",
+        )
         if not batch:
             break
         last_id = batch[-1].id
-        prop_map = _fetch_props_for_batch(batch)
-        synced = bulk_sync_viewer_index(batch, prop_map, batch_size=batch_size)
+        prop_map = _execute_with_db_retry(
+            lambda b=batch: _fetch_props_for_batch(b),
+            label=f"fetch_props(last_id={last_id})",
+        )
+        synced = _execute_with_db_retry(
+            lambda b=batch, pm=prop_map: bulk_sync_viewer_index(b, pm, batch_size=batch_size),
+            label=f"bulk_sync(last_id={last_id})",
+        )
         total_synced += synced
         if progress_state is not None:
             progress_state["synced"] = total_synced
@@ -120,32 +165,40 @@ def backfill_viewer_index(
     )
 
 
+def _reconcile_delisted_condition(ViewerPropertyIndex, cond_kwargs: dict[str, Any], ts, chunk_limit: int) -> int:
+    total_updated = 0
+    last_pk = 0
+    base_qs = ViewerPropertyIndex.objects.filter(is_published=True, **cond_kwargs).order_by("pk")
+    while True:
+        chunk_pks = _execute_with_db_retry(
+            lambda lp=last_pk: list(base_qs.filter(pk__gt=lp).values_list("pk", flat=True)[:chunk_limit]),
+            label=f"delist_scan({cond_kwargs}, pk>{last_pk})",
+        )
+        if not chunk_pks:
+            break
+        last_pk = chunk_pks[-1]
+        updated = _execute_with_db_retry(
+            lambda pks=chunk_pks: ViewerPropertyIndex.objects.filter(pk__in=pks).update(
+                is_published=False, delisted_at=ts, synced_at=ts
+            ),
+            label=f"delist_update(last_pk={last_pk})",
+        )
+        total_updated += int(updated)
+        close_old_connections()
+    return total_updated
+
+
 def reconcile_delisted_viewer_index(*, now_utc=None, batch_size: int = 100) -> int:
-    """掲載終了または名寄せ重複統合された PropertyEvaluation を ViewerPropertyIndex へチャンク単位で反映する (Issue #2615, #2635)。"""
+    """掲載終了または名寄せ重複統合された PropertyEvaluation を ViewerPropertyIndex へチャンク単位で反映する (Issue #2615, #2635, #2753)。"""
     import datetime
 
-    from django.db.models import Q
     from package.models.viewer import ViewerPropertyIndex
 
     ts = now_utc or datetime.datetime.now(datetime.UTC)
     chunk_limit = max(1, int(batch_size))
     total_updated = 0
-    last_pk = 0
-    base_qs = (
-        ViewerPropertyIndex.objects.filter(is_published=True)
-        .filter(Q(evaluation__is_published=False) | Q(evaluation__duplicate_of__isnull=False))
-        .order_by("pk")
-    )
-    while True:
-        chunk_pks = list(base_qs.filter(pk__gt=last_pk).values_list("pk", flat=True)[:chunk_limit])
-        if not chunk_pks:
-            break
-        last_pk = chunk_pks[-1]
-        updated = ViewerPropertyIndex.objects.filter(pk__in=chunk_pks).update(
-            is_published=False, delisted_at=ts, synced_at=ts
-        )
-        total_updated += int(updated)
-        close_old_connections()
+    for cond in ({"evaluation__is_published": False}, {"evaluation__duplicate_of__isnull": False}):
+        total_updated += _reconcile_delisted_condition(ViewerPropertyIndex, cond, ts, chunk_limit)
     logger.info("Reconciled delisted/duplicated ViewerPropertyIndex rows: %d", total_updated)
     return total_updated
 
