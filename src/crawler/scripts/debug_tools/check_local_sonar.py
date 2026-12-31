@@ -40,6 +40,7 @@ class CognitiveComplexityVisitor(ast.NodeVisitor):
         """Initialize complexity score and nesting tracking state."""
         self.complexity = 0
         self.nesting_level = 0
+        self._current_bool_op: type[ast.boolop] | None = None
         self.increments: list[tuple[int, str, int]] = []
 
     def _add_increment(self, node: ast.AST, desc: str, nesting_cost: bool = True):
@@ -72,28 +73,43 @@ class CognitiveComplexityVisitor(ast.NodeVisitor):
             orelse = elif_node.orelse
 
         if orelse:
+            self._add_increment(orelse[0], "else clause", nesting_cost=False)
             self._visit_block(orelse)
 
-    def visit_For(self, node: ast.For):
-        """Score for loop and traverse its body."""
-        self._add_increment(node, "for loop", nesting_cost=True)
+    def visit_IfExp(self, node: ast.IfExp):
+        """Score ternary conditional expression (a if cond else b) per Sonar S3776."""
+        self._add_increment(node, "ternary expression", nesting_cost=True)
+        self.visit(node.test)
         self.nesting_level += 1
-        self.generic_visit(node)
+        self.visit(node.body)
+        self.visit(node.orelse)
         self.nesting_level -= 1
+
+    def visit_For(self, node: ast.For):
+        """Score for loop, iterable, body, and optional else clause."""
+        self._add_increment(node, "for loop", nesting_cost=True)
+        self.visit(node.iter)
+        self._visit_block(node.body)
+        if node.orelse:
+            self._add_increment(node.orelse[0], "else clause", nesting_cost=False)
+            self._visit_block(node.orelse)
 
     def visit_AsyncFor(self, node: ast.AsyncFor):
-        """Score async for loop and traverse its body."""
+        """Score async for loop, iterable, body, and optional else clause."""
         self._add_increment(node, "async for loop", nesting_cost=True)
-        self.nesting_level += 1
-        self.generic_visit(node)
-        self.nesting_level -= 1
+        self.visit(node.iter)
+        self._visit_block(node.body)
+        if node.orelse:
+            self._add_increment(node.orelse[0], "else clause", nesting_cost=False)
+            self._visit_block(node.orelse)
 
     def visit_While(self, node: ast.While):
-        """Score while loop, test condition, body, and orelse block."""
+        """Score while loop, test condition, body, and optional else clause."""
         self._add_increment(node, "while loop", nesting_cost=True)
         self.visit(node.test)
         self._visit_block(node.body)
         if node.orelse:
+            self._add_increment(node.orelse[0], "else clause", nesting_cost=False)
             self._visit_block(node.orelse)
 
     def visit_ExceptHandler(self, node: ast.ExceptHandler):
@@ -104,11 +120,15 @@ class CognitiveComplexityVisitor(ast.NodeVisitor):
         self.nesting_level -= 1
 
     def visit_BoolOp(self, node: ast.BoolOp):
-        """Score each boolean operator (and / or) in a compound expression."""
-        op_count = len(node.values) - 1
-        for _ in range(op_count):
-            self._add_increment(node, f"{node.op.__class__.__name__.lower()} operator", nesting_cost=False)
-        self.generic_visit(node)
+        """Score logical operator sequences per Sonar S3776 (same operator chain = +1, switch = +1)."""
+        op_type = type(node.op)
+        prev_op = self._current_bool_op
+        if op_type is not prev_op:
+            self._add_increment(node, f"{op_type.__name__.lower()} operator", nesting_cost=False)
+        for value in node.values:
+            self._current_bool_op = op_type if isinstance(value, ast.BoolOp) else None
+            self.visit(value)
+        self._current_bool_op = prev_op
 
     def visit_FunctionDef(self, node: ast.FunctionDef):
         """Stop traversing into nested function definitions so each function is scored independently."""

@@ -115,6 +115,85 @@ def outer_func(a):
     assert score == 1
 
 
+def test_cognitive_complexity_else_and_ifexp_and_chained_boolops_match_sonarcloud():
+    """Issue #2739: else (+1), IfExp (+1+nesting), 連続同一 BoolOp 集約が SonarCloud S3776 と一致すること。"""
+    # 1. if / elif / else => if(+1) + elif(+1) + else(+1) = 3
+    code_else = """
+def branch_func(x):
+    if x == 1:
+        return 1
+    elif x == 2:
+        return 2
+    else:
+        return 3
+"""
+    score_else, _ = calculate_cognitive_complexity(ast.parse(code_else).body[0])
+    assert score_else == 3
+
+    # 2. 三項演算子 IfExp: トップレベル (+1)、if 内ネスト (+2) => 合計 1 + 1 + 2 = 4
+    code_ternary = """
+def ternary_func(a, b):
+    x = 1 if a else 2
+    if b:
+        y = 3 if a else 4
+        return x + y
+    return x
+"""
+    score_ternary, _ = calculate_cognitive_complexity(ast.parse(code_ternary).body[0])
+    assert score_ternary == 4
+
+    # 3. 連続同一 BoolOp: `a or b or c` は +1、`a and b and c` も +1、混在 `a and b or c` は +2
+    code_bool = """
+def chained_bool_func(a, b, c):
+    x = a or b or c
+    y = a and b and c
+    z = a and b or c
+    return x, y, z
+"""
+    score_bool, _ = calculate_cognitive_complexity(ast.parse(code_bool).body[0])
+    assert score_bool == 4
+
+    # 4. PR #2737 すり抜け再現ケース: SonarCloud 公式と同じく 16 (> 15) を検出すること
+    code_repro = """
+def repro_pr_2737(
+    use_active,
+    read_source,
+    pickup_track,
+    recommended_only,
+    tab,
+    has_track_filter,
+    profile_dict,
+    has_more,
+    last_idx,
+):
+    effective = read_source or "auto"
+    base = 1 if use_active else 2
+    normalized = (pickup_track or "").strip()
+    is_daily = recommended_only or tab == "daily_picks" or has_track_filter
+    if is_daily:
+        if use_active:
+            ordered = base
+        else:
+            ordered = base + 1
+    else:
+        ordered = base + 2
+    needs_wide = tab not in ("", "all", "daily_picks") or profile_dict is not None or has_track_filter
+    if has_track_filter:
+        window = 4
+    elif needs_wide:
+        window = 3
+    else:
+        window = 1
+    track_arg = normalized if has_track_filter else ""
+    next_cursor = "c" if (has_more and last_idx is not None and not is_daily) else None
+    return ordered, window, track_arg, next_cursor
+"""
+    score_repro, _ = calculate_cognitive_complexity(ast.parse(code_repro).body[0])
+    assert score_repro == 16
+    issues = scan_source_code(code_repro, filename="repro.py")
+    assert any(i["rule"] == "python:S3776" for i in issues)
+
+
 def test_detect_regex_redos_risks():
     code = r'''
 import re
