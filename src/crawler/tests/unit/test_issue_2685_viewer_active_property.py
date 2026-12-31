@@ -46,7 +46,13 @@ def test_viewer_active_property_has_strictly_3_indexes():
 
     idx_map = {idx.name: tuple(idx.fields) for idx in ViewerActiveProperty._meta.indexes}
     assert idx_map == {
-        "vap_daily_picks_idx": ("is_anomaly", "is_slack_notified", "slack_notified_at"),
+        "vap_daily_picks_idx": (
+            "is_anomaly",
+            "is_site_pickup",
+            "is_slack_notified",
+            "slack_notified_at",
+            "total_investment_score",
+        ),
         "vap_score_idx": ("is_anomaly", "total_investment_score"),
     }
 
@@ -386,6 +392,7 @@ def test_phase3_api_reads_viewer_active_property_without_touching_pe_and_support
         slack_notified_at=now,
         pickup_tracks=["asset_bargain"],
         primary_pickup_track="asset_bargain",
+        is_site_pickup=True,
         ai_evaluation_summary="コピー済みAIサマリー",
         danchou_comment="コピー済み団長コメント",
     )
