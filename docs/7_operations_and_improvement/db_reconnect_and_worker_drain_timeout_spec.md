@@ -144,6 +144,17 @@ Cloud Run Job `realestate-ml-pipeline-prod` の `Step 2/5: ML Model Re-Training`
   2. **一括更新 (`bulk_update`)**: 変更があった既存レコードは共通定数 `EVAL_DB_WRITE_BATCH_SIZE`（`package.ml.constants`、原則 `100`）のチャンク単位で `PropertyEvaluation.objects.bulk_update(..., batch_size=EVAL_DB_WRITE_BATCH_SIZE)` を実行する。チャンク単位で `OperationalError` が発生した場合のみ、該当チャンクを個別の `_save_eval_with_retry()` へフォールバックする。
   3. **`--skip-validate`**: `run_ml_pipeline.py --skip-validate` 指定時は Step 1/5（データ検証）をスキップし、Step 2/5（ML モデル再学習）から迅速に開始できる。
 
+---
+
+## `data_loader.py` の `PropertyEvaluation` キーセットページネーション単一走査化 (Issue #2722)
+
+`get_evaluation_and_duplicate_caches()` 内の `_load_invalid_urls()` が 4 条件 `OR` の単一 SQL で `PropertyEvaluation` 全件をフルスキャンし、ProxySQL のクエリタイムアウト（`MySQL 2013: Lost connection to server during query`）で毎回失敗していた問題を解消するため、以下の仕様を適用する。
+
+- **対象箇所**: `src/crawler/package/ml/training/data_loader.py`（`get_evaluation_and_duplicate_caches`, `_fetch_eval_cache_chunk`）
+- **動作**:
+  1. `eval_map`・`duplicate_urls`・`invalid_urls` の 3 回の独立スキャンを、`pk__gt=last_pk` によるキーセットページネーション（`EVAL_CACHE_CHUNK_SIZE = 50_000` 件単位）の **1 回の PK 順走査**に統合する。
+  2. `property_types` 指定時は `property_type__in=property_types` で絞り込み、各チャンクを `_execute_with_db_retry()` で保護する。
+
 - **対象箇所**: `src/crawler/scripts/maintenance/recrawl_anomalies.py` (`fetch_assigned_targets`)
 - **動作**:
   1. `django.db.utils.OperationalError` / `InterfaceError` 発生時、`close_old_connections()` および `connection.close()` を実行して切断済みセッションを破棄する。

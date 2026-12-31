@@ -15,7 +15,6 @@ from django.db import (
     close_old_connections,
     connection,
 )
-from django.db.models import Q
 from package.ml.constants import COMPANIES
 from package.ml.features import build_features_batch
 from package.models.evaluation import PropertyEvaluation
@@ -59,55 +58,108 @@ def _execute_with_db_retry(
     raise RuntimeError(f"Unexpected retry termination for {label}")
 
 
-def _load_eval_map(property_types: list[str] | None) -> dict[str, tuple[float, float]]:
-    result: dict[str, tuple[float, float]] = {}
-    base_qs = PropertyEvaluation.objects.all()
+EVAL_CACHE_CHUNK_SIZE = 50_000
+_INVALID_HEAL_STATUSES = frozenset({"detected", "heal_requested", "ready_for_recrawl", "source_data_invalid"})
+
+
+def _fetch_eval_cache_chunk(
+    property_types: list[str] | None,
+    last_pk: int,
+    chunk_size: int = EVAL_CACHE_CHUNK_SIZE,
+) -> list[tuple[Any, ...]]:
+    """PK キーセットページネーションで PropertyEvaluation の評価・除外情報をチャンク取得する (Issue #2722)。"""
+    base_qs = PropertyEvaluation.objects.filter(pk__gt=last_pk)
     if property_types:
         base_qs = base_qs.filter(property_type__in=property_types)
-    qs_eval = base_qs.values_list("property_url", "interior_score", "layout_score")
-    for prop_url, int_score, lay_score in qs_eval:
-        if prop_url:
-            result[prop_url] = (
-                float(int_score) if int_score is not None else 3.0,
-                float(lay_score) if lay_score is not None else 3.0,
-            )
-    return result
-
-
-def _load_duplicate_urls() -> set[str]:
-    return set(
-        PropertyEvaluation.objects.filter(duplicate_of__isnull=False)
-        .values_list("property_url", flat=True)
+    return list(
+        base_qs.order_by("pk").values_list(
+            "pk",
+            "property_url",
+            "interior_score",
+            "layout_score",
+            "duplicate_of_id",
+            "needs_parser_fix",
+            "needs_recrawl",
+            "data_quality_issue",
+            "heal_status",
+        )[:chunk_size]
     )
 
 
-def _load_invalid_urls() -> set[str]:
-    return set(
-        PropertyEvaluation.objects.filter(
-            Q(needs_parser_fix=True)
-            | Q(needs_recrawl=True)
-            | ~Q(data_quality_issue="")
-            | Q(heal_status__in=["detected", "heal_requested", "ready_for_recrawl", "source_data_invalid"])
-        ).values_list("property_url", flat=True)
+def _is_invalid_eval_row(
+    needs_parser_fix: Any,
+    needs_recrawl: Any,
+    data_quality_issue: Any,
+    heal_status: Any,
+) -> bool:
+    return bool(
+        needs_parser_fix
+        or needs_recrawl
+        or (data_quality_issue or "") != ""
+        or heal_status in _INVALID_HEAL_STATUSES
     )
+
+
+def _accumulate_eval_cache_rows(
+    rows: list[tuple[Any, ...]],
+    eval_map: dict[str, tuple[float, float]],
+    duplicate_urls: set[str],
+    invalid_urls: set[str],
+) -> int:
+    last_pk = 0
+    for (
+        pk,
+        prop_url,
+        int_score,
+        lay_score,
+        dup_id,
+        needs_parser_fix,
+        needs_recrawl,
+        data_quality_issue,
+        heal_status,
+    ) in rows:
+        last_pk = pk
+        if not prop_url:
+            continue
+        eval_map[prop_url] = (
+            float(int_score) if int_score is not None else 3.0,
+            float(lay_score) if lay_score is not None else 3.0,
+        )
+        if dup_id is not None:
+            duplicate_urls.add(prop_url)
+        if _is_invalid_eval_row(needs_parser_fix, needs_recrawl, data_quality_issue, heal_status):
+            invalid_urls.add(prop_url)
+    return last_pk
 
 
 def get_evaluation_and_duplicate_caches(
     property_types: list[str] | None = None,
 ) -> tuple[dict[str, tuple[float, float]], set[str]]:
-    """PropertyEvaluation から values_list を用いて軽量に評価・重複 URL をロード"""
-    logger.info("Caching property evaluations (property_types=%s)...", property_types or "all")
-    eval_map = _execute_with_db_retry(lambda: _load_eval_map(property_types), label="get_evaluation_caches")
-    logger.info("Cached %d evaluations.", len(eval_map))
+    """PropertyEvaluation から PK チャンク単一走査で軽量に評価・重複・異常 URL をロード (Issue #2722)"""
+    logger.info("Caching property evaluations and exclusions (property_types=%s)...", property_types or "all")
+    eval_map: dict[str, tuple[float, float]] = {}
+    duplicate_urls: set[str] = set()
+    invalid_urls: set[str] = set()
 
-    logger.info("Caching duplicate and invalid property URLs to exclude...")
-    duplicate_urls = _execute_with_db_retry(_load_duplicate_urls, label="get_duplicate_urls")
-    # Issue #773, #969, #1410: 不整合フラグ・自律治癒中・元サイト情報不備物件を学習データから除外
-    invalid_urls = _execute_with_db_retry(_load_invalid_urls, label="get_invalid_urls")
+    last_pk = 0
+    while True:
+        rows = _execute_with_db_retry(
+            lambda lp=last_pk: _fetch_eval_cache_chunk(property_types, lp),
+            label=f"get_eval_cache_chunk(pk>{last_pk})",
+        )
+        if not rows:
+            break
+        last_pk = _accumulate_eval_cache_rows(rows, eval_map, duplicate_urls, invalid_urls)
+        if len(rows) < EVAL_CACHE_CHUNK_SIZE:
+            break
+
     excluded_urls = duplicate_urls | invalid_urls
     logger.info(
-        "Found %d excluded properties (%d duplicates, %d invalid/anomalies).",
-        len(excluded_urls), len(duplicate_urls), len(invalid_urls)
+        "Cached %d evaluations; found %d excluded properties (%d duplicates, %d invalid/anomalies).",
+        len(eval_map),
+        len(excluded_urls),
+        len(duplicate_urls),
+        len(invalid_urls),
     )
     return eval_map, excluded_urls
 
