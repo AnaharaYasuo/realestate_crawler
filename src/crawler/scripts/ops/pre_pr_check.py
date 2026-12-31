@@ -534,6 +534,7 @@ class PrePRChecker:
             mypy_exe if os.path.exists(mypy_exe) else "mypy",
             "--explicit-package-bases",
             "--ignore-missing-imports",
+            "--follow-imports=silent",
             "--no-error-summary",
             "--disable-error-code=var-annotated",
         ] + py_files

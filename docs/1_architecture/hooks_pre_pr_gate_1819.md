@@ -11,4 +11,9 @@
    - **Per-PR Automatic & Label-Based Check ON/OFF**: `changes` uses granular `paths-filter` categories (`unit`, `integration`, `ml`, `live_crawl`, `mutation`) so unmodified subsystems skip Docker build & execution in ~2s. PR labels (`ci:full`, `ci:run-<cat>`, `ci:skip-<cat>`) override per-PR, while `production` push always runs all categories.
    - **Local Fail-Fast Ordering**: `pre_pr_check.py` runs `Stage 3 (Linter & Local Sonar S3776/S8786)` synchronously immediately after `Stage 1-2` and aborts before launching heavy parallel stages (`Pytest`, `CodeRabbit`, `Security`) when Sonar or Linter fails.
    - **Ahead-PR Queue Gate (`wait-for-ahead-pr`, `strict: true` maintained)**: `master` branch protection keeps `required_status_checks.strict = true`. Before launching heavy `test-matrix` jobs, `test.yml` waits for active earlier non-draft, non-bot PRs targeting `master` (updated within 15 min, max wait 20 min) to complete, and exits early if `master` advances during the wait so runners are not wasted on stale base commits.
+6. **Local SonarLint Enforcement via Git Hooks & Agent Hooks (Issue #2719)**:
+   - **Git `pre-commit` Hook (`.githooks/pre-commit`, mode `100755`)**: Runs `src/crawler/scripts/debug_tools/check_local_sonar.py` (S3776 cognitive complexity `<= 15` and S8786 ReDoS) on all staged Python files before every `git commit`.
+   - **Executable Git Hooks (`100755`)**: `.githooks/pre-commit`, `.githooks/pre-push`, `.githooks/post-checkout`, and `.githooks/post-merge` are committed with executable permissions so Linux/macOS/remote VMs never ignore them.
+   - **Agent PreToolUse Hook (`.agents/scripts/hook_guard.py`)**: Enforces local Sonar checks (S3776 + S8786) on both `git commit` (staged files) and `git push` (`origin/master...HEAD`) and denies the tool call on any violation.
+
 
