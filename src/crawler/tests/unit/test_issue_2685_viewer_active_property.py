@@ -252,7 +252,9 @@ def test_paired_dcf_price_and_breakdown_never_diverge_and_reuses_unchanged():
         "package.ml.dcf_valuation.evaluate_dcf_with_breakdown",
         return_value=(fake_res, fake_bd),
     ) as mock_dcf:
-        obj = sync_viewer_active_property_for_evaluation(ev, prop=prop, now_utc=now)
+        obj = sync_viewer_active_property_for_evaluation(
+            ev, prop=prop, compute_dcf_breakdown=True, now_utc=now
+        )
         assert obj is not None
         assert obj.dcf_price_man == 5870.0
         assert obj.dcf_breakdown_json is not None
@@ -547,6 +549,110 @@ def test_sync_viewer_active_properties_suppresses_gsi_http_and_skips_unchanged_r
     assert third["skipped_unchanged"] == 1
     assert ViewerActiveProperty.objects.get(evaluation=ev1).price_man == 4800
     assert ViewerActiveProperty.objects.get(evaluation=ev2).price_man == 6000
+
+
+def test_issue_2756_default_sync_skips_dcf_json_and_api_computes_ondemand(monkeypatch):
+    """
+    Issue #2756:
+    1. 既定の sync_viewer_active_properties() および sync_viewer_active_property_for_evaluation() は
+       dcf_breakdown_json を事前生成せず None とし、元テーブル参照・DCF 計算を行わないこと。
+    2. 詳細画面 API (/api/viewer/properties/<id>/dcf-breakdown) は dcf_breakdown_json=None 時に
+       参照キャッシュプリロード＋evaluate_dcf_with_breakdown() でオンデマンド返却すること。
+    """
+    import inspect
+    from flask import Flask
+    from package.ml.viewer_active_sync import build_active_property_defaults
+    from routes.viewer_api_routes import viewer_api_bp
+
+    assert inspect.signature(sync_viewer_active_properties).parameters["with_dcf_breakdown"].default is False
+    assert (
+        inspect.signature(sync_viewer_active_property_for_evaluation).parameters["compute_dcf_breakdown"].default
+        is False
+    )
+    assert (
+        inspect.signature(build_active_property_defaults).parameters["compute_dcf_breakdown"].default
+        is False
+    )
+
+    now = datetime.datetime(2026, 12, 31, 12, 0, tzinfo=datetime.UTC)
+    ev = PropertyEvaluation.objects.create(
+        company="kenbiya",
+        property_type="invest_apartment",
+        property_id=6001,
+        property_url="https://example.com/vap/6001",
+        property_name="オンデマンドDCF検証物件",
+        price_man=5000,
+        dcf_theoretical_price=5600,
+        is_published=True,
+        first_seen_at=now - datetime.timedelta(days=1),
+    )
+
+    with (
+        patch("package.ml.viewer_active_sync._batch_fetch_raw_props") as mock_raw_fetch,
+        patch("package.ml.dcf_valuation.evaluate_dcf_with_breakdown") as mock_dcf,
+    ):
+        stats = sync_viewer_active_properties(now_utc=now, refresh_site_pickups=False)
+
+    assert stats["upserted"] == 1
+    assert stats["dcf_computed"] == 0
+    mock_raw_fetch.assert_not_called()
+    mock_dcf.assert_not_called()
+
+    active = ViewerActiveProperty.objects.get(evaluation=ev)
+    assert active.dcf_price_man == 5600.0
+    assert active.dcf_breakdown_json is None
+
+    # 詳細 API は dcf_breakdown_json=None の行に対してオンデマンド算出を返却する
+    monkeypatch.delenv("VIEWER_READ_SOURCE", raising=False)
+    monkeypatch.delenv("ESTIMATION_API_KEY", raising=False)
+    monkeypatch.delenv("ALLOWED_GOOGLE_EMAILS", raising=False)
+    monkeypatch.delenv("REQUIRE_GOOGLE_ID_TOKEN", raising=False)
+    monkeypatch.delenv("REQUIRE_IAP_AUTH", raising=False)
+
+    fake_prop = SimpleNamespace(id=6001, propertyName="オンデマンドDCF検証物件", pageUrl=ev.property_url)
+    fake_bd = SimpleNamespace(
+        to_dict=lambda: {"dcf_theoretical_price_man": 5600, "holding_years": 10}
+    )
+    app = Flask(__name__)
+    app.register_blueprint(viewer_api_bp)
+    client = app.test_client()
+
+    with (
+        patch("routes.viewer_api_routes._batch_fetch_properties", return_value={ev.id: fake_prop}),
+        patch("package.ml.viewer_active_sync._preload_dcf_reference_caches") as mock_preload,
+        patch(
+            "package.ml.dcf_valuation.evaluate_dcf_with_breakdown",
+            return_value=(SimpleNamespace(dcf_theoretical_price=5600), fake_bd),
+        ) as mock_ondemand_dcf,
+    ):
+        resp = client.get(f"/api/viewer/properties/{ev.id}/dcf-breakdown")
+
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["stored_dcf_theoretical_price_man"] == 5600
+    assert body["breakdown"]["dcf_theoretical_price_man"] == 5600
+    mock_preload.assert_called_once()
+    mock_ondemand_dcf.assert_called_once()
+
+
+def test_issue_2756_refresh_site_pickups_retries_once_on_operational_error():
+    """_refresh_site_pickups_safe が一時的な MySQL 2013 OperationalError で 1 回リトライ復旧すること。"""
+    from django.db import OperationalError
+    from package.ml.viewer_active_sync import _refresh_site_pickups_safe
+
+    side_effects = [
+        OperationalError(2013, "Lost connection to server during query"),
+        {"updated_rows": 42},
+    ]
+    with patch(
+        "package.ml.site_pickup_selector.refresh_site_pickup_tracks",
+        side_effect=side_effects,
+    ) as mock_refresh:
+        updated = _refresh_site_pickups_safe({1, 2, 3}, enabled=True)
+
+    assert updated == 42
+    assert mock_refresh.call_count == 2
+
 
 
 
