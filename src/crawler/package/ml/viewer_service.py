@@ -1047,6 +1047,7 @@ def upsert_user_triage(
 
 
 VALID_IDENTITY_PROVIDERS = {"google", "line", "apple"}
+USER_ID_REQUIRED_MSG = "'user_id' is required."
 
 
 def _serialize_viewer_user(user: ViewerUser) -> dict[str, Any]:
@@ -1163,7 +1164,7 @@ def sync_viewer_user(
 ) -> dict[str, Any]:
     clean_uid = user_id.strip()[:128]
     if not clean_uid:
-        raise ValueError("'user_id' is required.")
+        raise ValueError(USER_ID_REQUIRED_MSG)
     normalized_role = "owner" if role == "owner" else "member"
     clean_email = (email or "").strip().lower()[:254]
     clean_name = (display_name or "").strip()[:120]
@@ -1190,7 +1191,7 @@ def sync_viewer_user(
 def delete_viewer_user_data(*, user_id: str, user_email: str = "") -> dict[str, Any]:
     effective_uid, clean_email = _normalize_user_key(user_id, user_email)
     if not effective_uid:
-        raise ValueError("'user_id' is required.")
+        raise ValueError(USER_ID_REQUIRED_MSG)
 
     scope = _user_scope_q(effective_uid, clean_email)
     profiles_deleted, _ = ViewerSearchProfile.objects.filter(scope).delete()
@@ -1216,4 +1217,149 @@ def delete_viewer_user_data(*, user_id: str, user_email: str = "") -> dict[str, 
             "notes": notes_deleted,
             "identities": identities_deleted,
         },
+    }
+
+
+class IdentityConflictError(ValueError):
+    """Raised when an external provider identity is already linked to a different user."""
+
+
+def _validate_provider_and_sub(provider: str, provider_sub: str) -> tuple[str, str]:
+    clean_provider = (provider or "").strip().lower()
+    clean_sub = (provider_sub or "").strip()[:255]
+    if clean_provider not in VALID_IDENTITY_PROVIDERS:
+        raise ValueError(f"Unsupported provider: {clean_provider}")
+    if not clean_sub:
+        raise ValueError("'providerSub' is required.")
+    return clean_provider, clean_sub
+
+
+def _link_identity_to_existing_user(
+    *,
+    link_uid: str,
+    provider: str,
+    provider_sub: str,
+    email: str,
+    display_name: str,
+) -> dict[str, Any]:
+    existing_ident = (
+        ViewerUserIdentity.objects.select_related("user")
+        .filter(provider=provider, provider_sub=provider_sub)
+        .first()
+    )
+    if existing_ident is not None and existing_ident.user_id != link_uid:
+        raise IdentityConflictError("Identity is already linked to another user.")
+
+    user, created = ViewerUser.objects.get_or_create(
+        id=link_uid,
+        defaults={
+            "role": "member",
+            "email": email,
+            "display_name": display_name,
+            "status": "active",
+        },
+    )
+    if not created and display_name and not user.display_name:
+        user.display_name = display_name
+        user.save(update_fields=["display_name", "updated_at"])
+
+    _upsert_viewer_user_identity(user, provider=provider, provider_sub=provider_sub, email=email)
+    refreshed = ViewerUser.objects.prefetch_related("identities").get(id=user.id)
+    return {
+        "uid": refreshed.id,
+        "created": False,
+        "linked": True,
+        "user": _serialize_viewer_user(refreshed),
+    }
+
+
+@transaction.atomic
+def resolve_or_link_viewer_identity(
+    *,
+    provider: str,
+    provider_sub: str,
+    email: str = "",
+    display_name: str = "",
+    link_to_user_id: str = "",
+) -> dict[str, Any]:
+    """Resolve (provider, provider_sub) to canonical firebase_uid or explicitly link to an authenticated user."""
+    clean_provider, clean_sub = _validate_provider_and_sub(provider, provider_sub)
+    clean_email = (email or "").strip().lower()[:254]
+    clean_name = (display_name or "").strip()[:120]
+    clean_link_uid = (link_to_user_id or "").strip()[:128]
+
+    if clean_link_uid:
+        return _link_identity_to_existing_user(
+            link_uid=clean_link_uid,
+            provider=clean_provider,
+            provider_sub=clean_sub,
+            email=clean_email,
+            display_name=clean_name,
+        )
+
+    existing_ident = (
+        ViewerUserIdentity.objects.select_related("user")
+        .filter(provider=clean_provider, provider_sub=clean_sub)
+        .first()
+    )
+    if existing_ident is not None:
+        user = existing_ident.user
+        if clean_name and not user.display_name:
+            user.display_name = clean_name
+            user.save(update_fields=["display_name", "updated_at"])
+        if clean_email and existing_ident.provider_email != clean_email:
+            existing_ident.provider_email = clean_email
+            existing_ident.save(update_fields=["provider_email"])
+        refreshed = ViewerUser.objects.prefetch_related("identities").get(id=user.id)
+        return {
+            "uid": refreshed.id,
+            "created": False,
+            "linked": False,
+            "user": _serialize_viewer_user(refreshed),
+        }
+
+    # Never auto-merge by email: mint a dedicated canonical UID for new external accounts
+    canonical_uid = f"{clean_provider}:{clean_sub}"[:128]
+    user, created = ViewerUser.objects.get_or_create(
+        id=canonical_uid,
+        defaults={
+            "role": "member",
+            "email": clean_email,
+            "display_name": clean_name,
+            "status": "active",
+        },
+    )
+    _upsert_viewer_user_identity(user, provider=clean_provider, provider_sub=clean_sub, email=clean_email)
+    refreshed = ViewerUser.objects.prefetch_related("identities").get(id=user.id)
+    return {
+        "uid": refreshed.id,
+        "created": created,
+        "linked": False,
+        "user": _serialize_viewer_user(refreshed),
+    }
+
+
+@transaction.atomic
+def unlink_viewer_identity(*, user_id: str, provider: str) -> dict[str, Any]:
+    """Unlink a provider from a ViewerUser while preventing lockout of the last remaining provider."""
+    clean_uid = (user_id or "").strip()[:128]
+    clean_provider = (provider or "").strip().lower()
+    if not clean_uid:
+        raise ValueError(USER_ID_REQUIRED_MSG)
+    if clean_provider not in VALID_IDENTITY_PROVIDERS:
+        raise ValueError(f"Unsupported provider: {clean_provider}")
+
+    identities = list(ViewerUserIdentity.objects.filter(user_id=clean_uid))
+    matching = [ident for ident in identities if ident.provider == clean_provider]
+    if not matching:
+        raise LookupError(f"Provider '{clean_provider}' is not linked.")
+    if len(identities) <= len(matching):
+        raise ValueError("Cannot unlink the last remaining authentication provider.")
+
+    ViewerUserIdentity.objects.filter(user_id=clean_uid, provider=clean_provider).delete()
+    refreshed = ViewerUser.objects.prefetch_related("identities").get(id=clean_uid)
+    return {
+        "unlinked": True,
+        "provider": clean_provider,
+        "user": _serialize_viewer_user(refreshed),
     }

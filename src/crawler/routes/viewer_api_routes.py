@@ -975,6 +975,64 @@ def delete_viewer_user_me():
         close_old_connections()
 
 
+@viewer_api_bp.route("/api/viewer/identities/resolve", methods=["POST", "OPTIONS"])
+def post_viewer_identities_resolve():
+    """Resolve external provider identity (e.g. LINE) to canonical firebase_uid or link explicitly (Issue #2725)."""
+    close_old_connections()
+    try:
+        from package.ml.viewer_service import (
+            IdentityConflictError,
+            resolve_or_link_viewer_identity,
+        )
+
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return _error_response(JSON_PAYLOAD_REQUIRED_MSG, 400)
+        resolved = resolve_or_link_viewer_identity(
+            provider=str(payload.get("provider") or ""),
+            provider_sub=str(payload.get("providerSub") or ""),
+            email=str(payload.get("email") or ""),
+            display_name=str(payload.get("displayName") or ""),
+            link_to_user_id=str(payload.get("linkToUserId") or ""),
+        )
+        return jsonify(resolved), 200
+    except IdentityConflictError as exc:
+        logger.warning("Viewer identity link conflict: %s", exc)
+        return _error_response("This external account is already linked to another user.", 409)
+    except ValueError as exc:
+        logger.warning("Invalid viewer identity resolve payload: %s", exc)
+        return _error_response("Invalid identity resolve payload.", 400)
+    except Exception:
+        logger.exception("Failed to resolve viewer identity")
+        return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+    finally:
+        close_old_connections()
+
+
+@viewer_api_bp.route("/api/viewer/identities/<string:provider>", methods=["DELETE", "OPTIONS"])
+def delete_viewer_identity(provider: str):
+    """Unlink a linked external identity provider from the authenticated user (Issue #2725)."""
+    close_old_connections()
+    try:
+        from package.ml.viewer_service import unlink_viewer_identity
+
+        result = unlink_viewer_identity(
+            user_id=_current_viewer_user_id(),
+            provider=provider,
+        )
+        return jsonify(result), 200
+    except LookupError:
+        return _error_response("Linked provider identity not found.", 404)
+    except ValueError as exc:
+        logger.warning("Invalid viewer identity unlink request: %s", exc)
+        return _error_response("Cannot unlink the specified authentication provider.", 400)
+    except Exception:
+        logger.exception("Failed to unlink viewer identity")
+        return _error_response(INTERNAL_SERVER_ERROR_MSG, 500)
+    finally:
+        close_old_connections()
+
+
 @viewer_api_bp.route("/api/viewer/properties/count", methods=["POST", "OPTIONS"])
 def post_viewer_properties_count():
     """Simulate hit counts (exact pass / near pass / quarantined anomaly) for a search profile (Issue #2504)."""
