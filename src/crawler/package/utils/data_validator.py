@@ -170,17 +170,19 @@ class PropertyDataValidator:
                 continue
         return False
 
+    @staticmethod
+    def _has_explicit_yen_unit(item: Any) -> bool:
+        price_str = str(getattr(item, "priceStr", "") or "")
+        return "万円" in price_str or "円" in price_str
+
     @classmethod
     def _is_rural_or_tochi_low_price(cls, item: Any, ptype: str, _full_text: str) -> bool:
-        try:
-            price_num = float(getattr(item, "price", 0) or 0)
-        except (ValueError, TypeError):
-            return False
-        if price_num < 100000:
+        price_num = cls._parse_candidate_float(getattr(item, "price", 0))
+        if price_num is None or price_num <= 0:
             return False
         if ptype == "tochi":
-            return True
-        if ptype not in ("kodate", "invest_kodate"):
+            return price_num >= 100000 or cls._has_explicit_yen_unit(item)
+        if price_num < 100000 or ptype not in ("kodate", "invest_kodate"):
             return False
         if price_num >= 300000:
             price_str = str(getattr(item, "priceStr", "") or "")
