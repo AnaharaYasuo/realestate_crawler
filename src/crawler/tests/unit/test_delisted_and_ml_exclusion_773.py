@@ -79,37 +79,18 @@ def test_data_loader_excludes_invalid_properties():
         _collect_lightweight_records_for_ptype,
     )
 
-    # 1. キャッシュ収集の検証
-    mock_evals = [
-        ("https://example.com/normal", 4.0, 4.0),
-        ("https://example.com/invalid_flag", 3.0, 3.0),
-        ("https://example.com/invalid_issue", 3.0, 3.0),
+    # 1. キャッシュ収集の検証 (PK チャンク単一走査: Issue #2722)
+    mock_rows = [
+        (1, "https://example.com/normal", 4.0, 4.0, None, False, False, "", "healthy"),
+        (2, "https://example.com/invalid_flag", 3.0, 3.0, None, True, False, "", "healthy"),
+        (3, "https://example.com/invalid_issue", 3.0, 3.0, None, False, False, "価格異常", "healthy"),
+        (4, "https://example.com/dup1", 3.0, 3.0, 1, False, False, "", "healthy"),
     ]
 
-    mock_invalid_qs = [
-        "https://example.com/invalid_flag",
-        "https://example.com/invalid_issue",
-    ]
-
-    mock_duplicate_qs = [
-        "https://example.com/dup1",
-    ]
-
-    with patch("package.models.evaluation.PropertyEvaluation.objects.all") as mock_all, \
-         patch("package.models.evaluation.PropertyEvaluation.objects.filter") as mock_filter:
-
-        mock_all.return_value.values_list.return_value = mock_evals
-
-        # filter 呼出の分岐: duplicate_of__isnull=False と needs_parser_fix=True / data_quality_issue
-        def filter_side_effect(*args, **kwargs):
-            m = MagicMock()
-            if "duplicate_of__isnull" in kwargs:
-                m.values_list.return_value = mock_duplicate_qs
-            else:
-                m.values_list.return_value = mock_invalid_qs
-            return m
-
-        mock_filter.side_effect = filter_side_effect
+    with patch("package.models.evaluation.PropertyEvaluation.objects.filter") as mock_filter:
+        mock_qs = MagicMock()
+        mock_qs.order_by.return_value.values_list.return_value.__getitem__.return_value = mock_rows
+        mock_filter.return_value = mock_qs
 
         eval_map, excluded_urls = get_evaluation_and_duplicate_caches()
 
