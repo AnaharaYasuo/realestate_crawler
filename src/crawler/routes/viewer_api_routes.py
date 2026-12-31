@@ -121,6 +121,9 @@ def _parse_allowed_emails() -> set[str]:
     return {entry.strip().lower() for entry in raw.split(",") if entry.strip()}
 
 
+GOOGLE_AUTH_UNAVAILABLE_MSG = "Server configuration error: google-auth is unavailable"
+
+
 def _verify_firebase_id_token(token: str) -> tuple[dict[str, str] | None, tuple[Any, int] | None]:
     """Verify a Firebase Authentication ID token against FIREBASE_PROJECT_ID."""
     try:
@@ -129,7 +132,7 @@ def _verify_firebase_id_token(token: str) -> tuple[dict[str, str] | None, tuple[
         from google.oauth2 import id_token as google_id_token
     except ImportError:
         logger.error("google-auth is not installed; cannot verify Firebase ID token")
-        return None, _error_response("Server configuration error: google-auth is unavailable", 500)
+        return None, _error_response(GOOGLE_AUTH_UNAVAILABLE_MSG, 500)
 
     project_id = os.getenv("FIREBASE_PROJECT_ID", "").strip() or None
     try:
@@ -159,7 +162,7 @@ def _verify_google_id_token(token: str) -> tuple[str | None, tuple[Any, int] | N
         from google.oauth2 import id_token as google_id_token
     except ImportError:
         logger.error("google-auth is not installed; cannot verify Google ID token")
-        return None, _error_response("Server configuration error: google-auth is unavailable", 500)
+        return None, _error_response(GOOGLE_AUTH_UNAVAILABLE_MSG, 500)
 
     audience = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip() or None
     try:
@@ -194,7 +197,7 @@ def _verify_iap_jwt(token: str) -> tuple[str | None, tuple[Any, int] | None]:
         from google.oauth2 import id_token as google_id_token
     except ImportError:
         logger.error("google-auth is not installed; cannot verify IAP JWT")
-        return None, _error_response("Server configuration error: google-auth is unavailable", 500)
+        return None, _error_response(GOOGLE_AUTH_UNAVAILABLE_MSG, 500)
 
     try:
         claims = google_id_token.verify_token(
@@ -247,66 +250,82 @@ def _normalize_viewer_role(raw_role: str | None, *, default: str = "member") -> 
     return default
 
 
+def _build_email_identity(email: str) -> dict[str, str]:
+    role = _normalize_viewer_role(request.headers.get("X-Viewer-Role"), default="member")
+    return {"uid": email, "email": email, "role": role}
+
+
+def _resolve_bearer_identity(
+    bearer_token: str,
+    allowed_emails: set[str],
+    *,
+    firebase_enabled: bool,
+    require_firebase: bool,
+) -> tuple[dict[str, str] | None, tuple[Any, int] | None]:
+    if firebase_enabled:
+        fb_identity, fb_err = _verify_firebase_id_token(bearer_token)
+        if fb_identity is not None:
+            return fb_identity, None
+        if require_firebase:
+            return None, fb_err
+
+    email, err = _verify_google_id_token(bearer_token)
+    verified_email, auth_err = _authorize_token_identity(
+        email, err, allowed_emails, "Forbidden: Google account is not authorized"
+    )
+    if auth_err is not None:
+        return None, auth_err
+    return _build_email_identity(verified_email or ""), None
+
+
+def _resolve_iap_identity(
+    iap_jwt: str,
+    allowed_emails: set[str],
+) -> tuple[dict[str, str] | None, tuple[Any, int] | None]:
+    email, err = _verify_iap_jwt(iap_jwt)
+    verified_email, auth_err = _authorize_token_identity(
+        email, err, allowed_emails, "Forbidden: IAP account is not authorized"
+    )
+    if auth_err is not None:
+        return None, auth_err
+    return _build_email_identity(verified_email or ""), None
+
+
 def _resolve_viewer_identity(
     allowed_emails: set[str],
 ) -> tuple[dict[str, str] | None, tuple[Any, int] | None]:
     require_firebase = os.getenv("REQUIRE_FIREBASE_AUTH", "").lower() in ("true", "1")
-    firebase_project_id = os.getenv("FIREBASE_PROJECT_ID", "").strip()
+    firebase_enabled = bool(os.getenv("FIREBASE_PROJECT_ID", "").strip()) or require_firebase
 
-    # 1. Authorization: Bearer <Firebase ID Token or Google ID Token>
     bearer_token = _extract_bearer_token()
     if bearer_token is not None:
-        if firebase_project_id or require_firebase:
-            fb_identity, fb_err = _verify_firebase_id_token(bearer_token)
-            if fb_identity is not None:
-                return fb_identity, None
-            if require_firebase:
-                return None, fb_err
-        email, err = _verify_google_id_token(bearer_token)
-        verified_email, auth_err = _authorize_token_identity(
-            email, err, allowed_emails, "Forbidden: Google account is not authorized"
+        return _resolve_bearer_identity(
+            bearer_token,
+            allowed_emails,
+            firebase_enabled=firebase_enabled,
+            require_firebase=require_firebase,
         )
-        if auth_err is not None:
-            return None, auth_err
-        resolved_email = verified_email or ""
-        return {"uid": resolved_email, "email": resolved_email, "role": _normalize_viewer_role(request.headers.get("X-Viewer-Role"))}, None
-
     if require_firebase:
         return None, _error_response("Unauthorized: Missing Authorization Bearer Firebase ID token", 401)
 
-    # 2. Trusted BFF header X-Viewer-User-Id (takes precedence over IAP header during closed beta)
     header_uid = request.headers.get("X-Viewer-User-Id", "").strip()[:128]
     if header_uid:
         header_email = request.headers.get("X-Viewer-User-Email", "").strip().lower()[:254]
         header_role = _normalize_viewer_role(request.headers.get("X-Viewer-Role"), default="member")
         return {"uid": header_uid, "email": header_email, "role": header_role}, None
 
-    # 3. Legacy IAP JWT assertion (backward compatibility)
     iap_jwt = request.headers.get("X-Goog-IAP-JWT-Assertion", "").strip()
     if iap_jwt:
-        email, err = _verify_iap_jwt(iap_jwt)
-        verified_email, auth_err = _authorize_token_identity(
-            email, err, allowed_emails, "Forbidden: IAP account is not authorized"
-        )
-        if auth_err is not None:
-            return None, auth_err
-        resolved_email = verified_email or ""
-        return {"uid": resolved_email, "email": resolved_email, "role": _normalize_viewer_role(request.headers.get("X-Viewer-Role"))}, None
-
+        return _resolve_iap_identity(iap_jwt, allowed_emails)
     if os.getenv("REQUIRE_IAP_AUTH", "").lower() in ("true", "1"):
         return None, _error_response("Unauthorized: Missing X-Goog-IAP-JWT-Assertion header", 401)
-
     if os.getenv("REQUIRE_GOOGLE_ID_TOKEN", "").lower() in ("true", "1"):
         return None, _error_response("Unauthorized: Missing Authorization Bearer Google ID token", 401)
 
-    # 4. Legacy X-Viewer-User-Email fallback
     user_email = request.headers.get("X-Viewer-User-Email", "").strip().lower()
     if allowed_emails and not _is_email_allowed(user_email, allowed_emails):
         return None, _error_response("Forbidden: X-Viewer-User-Email is not authorized", 403)
-
-    resolved = user_email or DEFAULT_LOCAL_USER_EMAIL
-    header_role = _normalize_viewer_role(request.headers.get("X-Viewer-Role"), default="member")
-    return {"uid": resolved, "email": resolved, "role": header_role}, None
+    return _build_email_identity(user_email or DEFAULT_LOCAL_USER_EMAIL), None
 
 
 def _check_viewer_auth() -> tuple[Any, int] | None:

@@ -1096,6 +1096,61 @@ def get_viewer_user_profile(
     }
 
 
+def _update_existing_viewer_user(
+    user: ViewerUser,
+    *,
+    role: str,
+    email: str,
+    display_name: str,
+) -> None:
+    changed_fields: list[str] = []
+    if user.role != role:
+        user.role = role
+        changed_fields.append("role")
+    if email and user.email != email:
+        user.email = email
+        changed_fields.append("email")
+    if display_name and user.display_name != display_name:
+        user.display_name = display_name
+        changed_fields.append("display_name")
+    if user.status != "active":
+        user.status = "active"
+        user.deleted_at = None
+        changed_fields.extend(["status", "deleted_at"])
+    if changed_fields:
+        user.save(update_fields=[*changed_fields, "updated_at"])
+
+
+def _upsert_viewer_user_identity(
+    user: ViewerUser,
+    *,
+    provider: str,
+    provider_sub: str,
+    email: str,
+) -> None:
+    clean_provider = (provider or "").strip().lower()
+    clean_sub = (provider_sub or "").strip()[:255]
+    if not clean_provider or not clean_sub:
+        return
+    if clean_provider not in VALID_IDENTITY_PROVIDERS:
+        raise ValueError(f"Unsupported provider: {clean_provider}")
+    existing_ident = ViewerUserIdentity.objects.filter(
+        provider=clean_provider, provider_sub=clean_sub
+    ).first()
+    if existing_ident is not None and existing_ident.user_id != user.id:
+        raise ValueError("Identity is already linked to another user.")
+    if existing_ident is None:
+        ViewerUserIdentity.objects.create(
+            user=user,
+            provider=clean_provider,
+            provider_sub=clean_sub,
+            provider_email=email,
+        )
+    elif email and existing_ident.provider_email != email:
+        existing_ident.provider_email = email
+        existing_ident.save(update_fields=["provider_email"])
+
+
 @transaction.atomic
 def sync_viewer_user(
     *,
@@ -1123,43 +1178,9 @@ def sync_viewer_user(
         },
     )
     if not created:
-        changed_fields: list[str] = []
-        if user.role != normalized_role:
-            user.role = normalized_role
-            changed_fields.append("role")
-        if clean_email and user.email != clean_email:
-            user.email = clean_email
-            changed_fields.append("email")
-        if clean_name and user.display_name != clean_name:
-            user.display_name = clean_name
-            changed_fields.append("display_name")
-        if user.status != "active":
-            user.status = "active"
-            user.deleted_at = None
-            changed_fields.extend(["status", "deleted_at"])
-        if changed_fields:
-            user.save(update_fields=[*changed_fields, "updated_at"])
+        _update_existing_viewer_user(user, role=normalized_role, email=clean_email, display_name=clean_name)
 
-    clean_provider = (provider or "").strip().lower()
-    clean_sub = (provider_sub or "").strip()[:255]
-    if clean_provider and clean_sub:
-        if clean_provider not in VALID_IDENTITY_PROVIDERS:
-            raise ValueError(f"Unsupported provider: {clean_provider}")
-        existing_ident = ViewerUserIdentity.objects.filter(
-            provider=clean_provider, provider_sub=clean_sub
-        ).first()
-        if existing_ident is not None and existing_ident.user_id != user.id:
-            raise ValueError("Identity is already linked to another user.")
-        if existing_ident is None:
-            ViewerUserIdentity.objects.create(
-                user=user,
-                provider=clean_provider,
-                provider_sub=clean_sub,
-                provider_email=clean_email,
-            )
-        elif clean_email and existing_ident.provider_email != clean_email:
-            existing_ident.provider_email = clean_email
-            existing_ident.save(update_fields=["provider_email"])
+    _upsert_viewer_user_identity(user, provider=provider, provider_sub=provider_sub, email=clean_email)
 
     user = ViewerUser.objects.prefetch_related("identities").get(id=user.id)
     return _serialize_viewer_user(user)

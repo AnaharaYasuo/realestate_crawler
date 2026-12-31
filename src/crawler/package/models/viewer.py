@@ -255,6 +255,7 @@ class ViewerActiveProperty(models.Model):
 
 VERBOSE_USER_EMAIL = "ユーザーメールアドレス"
 VERBOSE_USER_ID = "ユーザー識別ID (firebase_uid)"
+VERBOSE_VIEWER_USER = "ビューワーユーザー"
 
 
 class ViewerUser(models.Model):
@@ -286,8 +287,8 @@ class ViewerUser(models.Model):
 
     class Meta:
         db_table = "viewer_user"
-        verbose_name = "ビューワーユーザー"
-        verbose_name_plural = "ビューワーユーザー"
+        verbose_name = VERBOSE_VIEWER_USER
+        verbose_name_plural = VERBOSE_VIEWER_USER
 
     def __str__(self) -> str:
         return f"ViewerUser({self.id}, role={self.role}, status={self.status})"
@@ -306,7 +307,7 @@ class ViewerUserIdentity(models.Model):
         ViewerUser,
         on_delete=models.CASCADE,
         related_name="identities",
-        verbose_name="ビューワーユーザー",
+        verbose_name=VERBOSE_VIEWER_USER,
     )
     provider = models.CharField(max_length=32, choices=PROVIDER_CHOICES, verbose_name="認証プロバイダ")
     provider_sub = models.CharField(max_length=255, verbose_name="プロバイダ固有不変ID")
