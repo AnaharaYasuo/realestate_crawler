@@ -82,9 +82,13 @@ def homes_invest_apartment_start():
         pass
 
     if not handled_explicit_url:
-        for url in HOMES_INVEST_APARTMENT_PREF_URLS:
-            ParseHomesInvestApartmentStartAsync().main(url)
+        ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=13&tbg[]=2/")
+        ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=14&tbg[]=2/")
+        ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=11&tbg[]=2/")
+        ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=12&tbg[]=2/")
+        ParseHomesInvestApartmentStartAsync().main("https://toushi.homes.co.jp/bukkensearch/addr11=23&tbg[]=2/")
     return "finish", 200
+
 
 
 
