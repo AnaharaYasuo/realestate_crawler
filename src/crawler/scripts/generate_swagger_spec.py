@@ -38,8 +38,9 @@ FORMAT_DATE_TIME = "date-time"
 
 def _get_viewer_api_paths():
     viewer_security = [
-        {"ApiKeyAuth": [], "IapJwtAuth": []},
         {"ApiKeyAuth": [], "BearerAuth": []},
+        {"ApiKeyAuth": [], "ViewerUserId": []},
+        {"ApiKeyAuth": [], "IapJwtAuth": []},
         {"ApiKeyAuth": [], "ViewerUserEmail": []},
     ]
     error_responses = {
@@ -196,11 +197,137 @@ def _get_viewer_api_paths():
                 },
             }
         },
+        "/api/viewer/me": {
+            "get": {
+                "tags": [TAG_VIEWER],
+                "summary": "認証済みビューワーユーザー情報と外部プロバイダ連携一覧を取得",
+                "description": "Firebase ID Token / X-Viewer-User-Id で識別された現在のユーザー情報（uid, role, email, identities）を返却します (Issue #2711)。",
+                "security": viewer_security,
+                "responses": {
+                    "200": {
+                        "description": "ユーザー情報取得成功",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {
+                                    "type": TYPE_OBJECT,
+                                    "required": ["uid", "role", "email", "status", "identities"],
+                                    "properties": {
+                                        "uid": {"type": TYPE_STRING},
+                                        "role": {"type": TYPE_STRING, "enum": ["guest", "member", "owner"]},
+                                        "email": {"type": TYPE_STRING},
+                                        "displayName": {"type": TYPE_STRING},
+                                        "status": {"type": TYPE_STRING, "enum": ["active", "deleted"]},
+                                        "identities": {
+                                            "type": TYPE_ARRAY,
+                                            "items": {
+                                                "type": TYPE_OBJECT,
+                                                "properties": {
+                                                    "provider": {"type": TYPE_STRING, "enum": ["google", "line", "apple"]},
+                                                    "providerSub": {"type": TYPE_STRING},
+                                                    "email": {"type": TYPE_STRING, "nullable": True},
+                                                    "linkedAt": {"type": TYPE_STRING, "format": FORMAT_DATE_TIME, "nullable": True},
+                                                },
+                                            },
+                                        },
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "401": {"$ref": REF_ERROR_RESPONSE},
+                    "403": {"$ref": REF_ERROR_RESPONSE},
+                    "500": {"$ref": REF_ERROR_RESPONSE},
+                },
+            }
+        },
+        "/api/viewer/users/sync": {
+            "post": {
+                "tags": [TAG_VIEWER],
+                "summary": "ログイン成功時のユーザー情報・外部プロバイダ紐付けを同期（Upsert）",
+                "description": "Firebase Authentication ログイン後に BFF から ViewerUser / ViewerUserIdentity を Upsert します (Issue #2711)。",
+                "security": viewer_security,
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        MIME_APPLICATION_JSON: {
+                            "schema": {
+                                "type": TYPE_OBJECT,
+                                "properties": {
+                                    "email": {"type": TYPE_STRING},
+                                    "displayName": {"type": TYPE_STRING},
+                                    "provider": {"type": TYPE_STRING, "enum": ["google", "line", "apple"]},
+                                    "providerSub": {"type": TYPE_STRING},
+                                },
+                            }
+                        }
+                    },
+                },
+                "responses": {
+                    "200": {
+                        "description": "ユーザー同期成功",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {
+                                    "type": TYPE_OBJECT,
+                                    "required": ["uid", "role", "status", "identities"],
+                                    "properties": {
+                                        "uid": {"type": TYPE_STRING},
+                                        "role": {"type": TYPE_STRING},
+                                        "email": {"type": TYPE_STRING},
+                                        "displayName": {"type": TYPE_STRING},
+                                        "status": {"type": TYPE_STRING},
+                                        "identities": {"type": TYPE_ARRAY, "items": {"type": TYPE_OBJECT}},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    **error_responses,
+                },
+            }
+        },
+        "/api/viewer/users/me": {
+            "delete": {
+                "tags": [TAG_VIEWER],
+                "summary": "退会処理（ユーザー紐付けデータの削除およびアカウント削除マーク）",
+                "description": "認証済みユーザーの検索プロファイル・トリアージ・メモ・外部ID紐付けを削除し、ViewerUser を退会状態に更新します (Issue #2711)。",
+                "security": viewer_security,
+                "responses": {
+                    "200": {
+                        "description": "退会データ削除完了",
+                        "content": {
+                            MIME_APPLICATION_JSON: {
+                                "schema": {
+                                    "type": TYPE_OBJECT,
+                                    "required": ["deleted", "uid", "deletedCounts"],
+                                    "properties": {
+                                        "deleted": {"type": TYPE_BOOLEAN},
+                                        "uid": {"type": TYPE_STRING},
+                                        "deletedCounts": {
+                                            "type": TYPE_OBJECT,
+                                            "properties": {
+                                                "profiles": {"type": TYPE_INTEGER},
+                                                "triages": {"type": TYPE_INTEGER},
+                                                "notes": {"type": TYPE_INTEGER},
+                                                "identities": {"type": TYPE_INTEGER},
+                                            },
+                                        },
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "401": {"$ref": REF_ERROR_RESPONSE},
+                    "403": {"$ref": REF_ERROR_RESPONSE},
+                    "500": {"$ref": REF_ERROR_RESPONSE},
+                },
+            }
+        },
         "/api/viewer/profiles": {
             "get": {
                 "tags": [TAG_VIEWER],
                 "summary": "ログインユーザーの事前条件プロファイル一覧を取得",
-                "description": "IAP JWT / Bearer / X-Viewer-User-Email で識別されたユーザー自身の事前条件プロファイル一覧を返却します (Issue #2504)。",
+                "description": "Firebase ID Token / X-Viewer-User-Id / IAP JWT / X-Viewer-User-Email で識別されたユーザー自身の事前条件プロファイル一覧を返却します (Issue #2504, #2711)。",
                 "security": viewer_security,
                 "responses": {
                     "200": {
@@ -1764,13 +1891,19 @@ def get_openapi_spec_dict():
                     "type": "http",
                     "scheme": "bearer",
                     "bearerFormat": "JWT",
-                    "description": "Google OAuth2 / OIDC ID Token (Authorization: Bearer <token>)"
+                    "description": "Firebase Authentication ID Token or Google OAuth2 / OIDC ID Token (Authorization: Bearer <token>)"
+                },
+                "ViewerUserId": {
+                    "type": "apiKey",
+                    "in": "header",
+                    "name": "X-Viewer-User-Id",
+                    "description": "BFF-forwarded authenticated Firebase UID header (takes precedence over IAP/email headers)"
                 },
                 "ViewerUserEmail": {
                     "type": "apiKey",
                     "in": "header",
                     "name": "X-Viewer-User-Email",
-                    "description": "BFF-forwarded authenticated viewer email header (allowed list verified)"
+                    "description": "BFF-forwarded authenticated viewer email header (optional / legacy fallback)"
                 }
             }
         }
