@@ -89,8 +89,62 @@ def _load_local_sonar_module(cwd: str):
     return mod
 
 
+def _find_sonar_cli_and_env() -> tuple[str | None, dict[str, str]]:
+    import shutil
+
+    sonar_bin = shutil.which("sonar")
+    if not sonar_bin:
+        candidate = os.path.expanduser("~/.local/share/sonarqube-cli/bin/sonar")
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            sonar_bin = candidate
+    env = os.environ.copy()
+    token = env.get("SONARQUBE_CLI_TOKEN") or env.get("SONAR_TOKEN")
+    if not token:
+        token_file = os.path.expanduser("~/.config/sonar/token")
+        if os.path.isfile(token_file):
+            with open(token_file, encoding="utf-8") as tf:
+                token = tf.read().strip()
+    if token:
+        env["SONARQUBE_CLI_TOKEN"] = token
+        env.setdefault("SONARQUBE_CLI_ORG", "anaharayasuo")
+    return (sonar_bin if token else None), env
+
+
+def _run_official_sonar_cli_secrets(cwd: str, rel_files: list[str], action_label: str) -> dict | None:
+    """Invoke official SonarQube CLI (sonar analyze secrets) on target files when installed & authenticated."""
+    existing = [f.strip() for f in rel_files if f.strip() and os.path.isfile(os.path.join(cwd, f.strip()))]
+    if not existing:
+        return None
+    sonar_bin, env = _find_sonar_cli_and_env()
+    if not sonar_bin:
+        return None
+    try:
+        proc = subprocess.run(
+            [sonar_bin, "analyze", "secrets", *existing],
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if proc.returncode != 0:
+            msg = (proc.stdout or proc.stderr or "Secrets detected").strip()
+            return {
+                "decision": "deny",
+                "reason": f"Official SonarQube CLI (sonar analyze secrets) blocked {action_label}:\n{msg[:400]}",
+            }
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
 def _scan_files_with_local_sonar(cwd: str, rel_files: list[str], action_label: str) -> dict | None:
-    """Run local SonarLint checks (S3776 cognitive complexity & S8786 ReDoS) on target Python files."""
+    """Run official SonarQube CLI secrets scan + local Sonar S3776/S8786 checks on target files."""
+    cli_verdict = _run_official_sonar_cli_secrets(cwd, rel_files, action_label)
+    if cli_verdict is not None:
+        return cli_verdict
+
     py_files = [
         f.strip()
         for f in rel_files

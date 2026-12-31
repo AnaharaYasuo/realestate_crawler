@@ -14,6 +14,7 @@
 6. **Local SonarLint Enforcement via Git Hooks & Agent Hooks (Issue #2719)**:
    - **Git `pre-commit` Hook (`.githooks/pre-commit`, mode `100755`)**: Runs `src/crawler/scripts/debug_tools/check_local_sonar.py` (S3776 cognitive complexity `<= 15` and S8786 ReDoS) on all staged Python files before every `git commit`.
    - **Executable Git Hooks (`100755`)**: `.githooks/pre-commit`, `.githooks/pre-push`, `.githooks/post-checkout`, and `.githooks/post-merge` are committed with executable permissions so Linux/macOS/remote VMs never ignore them.
-   - **Agent PreToolUse Hook (`.agents/scripts/hook_guard.py`)**: Enforces local Sonar checks (S3776 + S8786) on both `git commit` (staged files) and `git push` (`origin/master...HEAD`) and denies the tool call on any violation.
+   - **Agent PreToolUse Hook (`.agents/scripts/hook_guard.py`)**: Enforces local Sonar checks (S3776 + S8786) and official SonarQube CLI (`sonar analyze secrets`, Issue #2727) on both `git commit` (staged files) and `git push` (`origin/master...HEAD`) and denies the tool call on any violation.
+   - **Official SonarQube CLI Integration (Issue #2727)**: `.githooks/pre-commit` and `.agents/scripts/hook_guard.py` invoke SonarSource's official `sonar analyze secrets` (auto-loading `SONARQUBE_CLI_TOKEN` / `SONAR_TOKEN` / `~/.config/sonar/token` with `SONARQUBE_CLI_ORG=anaharayasuo`) alongside `check_local_sonar.py`.
 
 
