@@ -70,7 +70,7 @@ def _parse_jsonl_content(content: str) -> list[dict[str, Any]]:
 
 
 def _load_rent_mesh_from_gcs() -> list[dict[str, Any]]:
-    gcs_bucket = os.getenv("GCS_BUCKET_NAME", "realestate-images-sumifu-prod")
+    gcs_bucket = os.getenv("GCS_BUCKET_NAME", "realestate-artifacts-sumifu-prod")
     if not gcs_bucket:
         return []
     try:

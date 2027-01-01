@@ -398,6 +398,20 @@ class PropertyEvaluation(models.Model):
         return f"[{self.company}/{self.property_type}] URL: {self.property_url} (一次合格: {self.is_first_stage_passed}, ステータス: {self.analysis_status})"
 
 
+IMAGE_AI_LABEL_CHOICES = [
+    ("plot_plan", "区画図・敷地配置図・測量図"),
+    ("floor_plan", "間取り図"),
+    ("exterior_building", "建物外観"),
+    ("front_road_and_access", "前面道路・アプローチ・駐車場・高低差"),
+    ("retaining_wall_or_slope", "擁壁・法面・崖・現地地形"),
+    ("common_area", "共用部・エントランス・廊下・ゴミ置場"),
+    ("interior_living", "居室・リビング・ダイニング"),
+    ("interior_water", "浴室・トイレ・キッチン・洗面・洗濯機置場"),
+    ("view_or_balcony", "バルコニー・眺望・日当たり"),
+    ("noise_or_surroundings", "案内地図・周辺施設・ロゴ・不要画像"),
+]
+
+
 class PropertyImage(models.Model):
     """
     クレンジング済み物件画像モデル
@@ -420,6 +434,30 @@ class PropertyImage(models.Model):
             ('interior', '内装')
         ],
         verbose_name="画像カテゴリ"
+    )
+    ai_label = models.CharField(
+        max_length=50,
+        choices=IMAGE_AI_LABEL_CHOICES,
+        blank=True,
+        default="",
+        db_index=True,
+        verbose_name="AI詳細画像ラベル",
+    )
+    ai_label_confidence = models.FloatField(
+        null=True,
+        blank=True,
+        verbose_name="AIラベル信頼度",
+    )
+    ai_labeled_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name="AIラベリング日時",
+    )
+    ai_label_model = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        verbose_name="AIラベリングモデル",
     )
     is_cleaned = models.BooleanField(default=True, verbose_name="クレンジングフラグ")
 

@@ -2026,29 +2026,62 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
             del page_res
             gc.collect()
 
+    async def _safe_flush_middle_page_chunk(
+        self, chunk_buffer: list[Any], all_results: list[Any], current_url: str
+    ) -> list[Any]:
+        """Issue #2794: チャンクフラッシュ（差分判定DBクエリ・詳細ディスパッチ）を一過性DB例外に対しバックオフ再試行し、
+        パーサーHTMLパースエラーから関心事を分離する。
+        """
+        from django.db import DatabaseError, OperationalError
+        from package.api.adaptive_concurrency import AdaptiveConcurrencyController
+
+        max_flush_retries = 3
+        flush_retry_delays = (2.0, 5.0, 10.0)
+
+        for attempt in range(1, max_flush_retries + 1):
+            try:
+                return await self._flush_middle_page_chunk(chunk_buffer, all_results)
+            except (OperationalError, DatabaseError) as db_exc:
+                err_str = str(db_exc).lower()
+                is_retryable_db = (
+                    AdaptiveConcurrencyController.is_db_overload_error(db_exc)
+                    or any(k in err_str for k in ("2013", "2006", "2002", "10061", "lost connection", "timeout"))
+                )
+                if is_retryable_db and attempt < max_flush_retries:
+                    delay = flush_retry_delays[attempt - 1]
+                    logger.warning(
+                        "[MiddlePageStream] Transient DB error during chunk flush for %s: %s. Retrying in %.1fs (attempt %d/%d)...",
+                        current_url,
+                        db_exc,
+                        delay,
+                        attempt,
+                        max_flush_retries,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                logger.exception(
+                    "[MiddlePageStream] Non-recoverable DB error during chunk flush for %s",
+                    current_url,
+                )
+                raise
+            except Exception:
+                logger.exception(
+                    "[MiddlePageStream] Downstream error during chunk flush for %s",
+                    current_url,
+                )
+                raise
+        return []
+
     async def _process_middle_page_stream(self, response, current_url: str, all_results: list[Any]) -> str:
+        # Phase 1: Pure HTML Parsing Phase
+        # Only exceptions from parser_func are treated as Middle Page Parse Failures.
+        collected_items = []
         try:
             check_site_maintenance(response, site_name=self.__class__.__name__)
             parser_func = self._getParserFunc()
-            chunk_buffer = []
-            total_streamed_items = 0
             if parser_func:
                 async for detail_url in self._iter_allowed_detail_urls(parser_func, response):
-                    chunk_buffer.append(detail_url)
-                    total_streamed_items += 1
-                    if len(chunk_buffer) >= 200:
-                        chunk_buffer = await self._flush_middle_page_chunk(chunk_buffer, all_results)
-
-            if chunk_buffer:
-                self._touch_watchdog_progress()
-                await self._flush_middle_page_chunk(chunk_buffer, all_results)
-            else:
-                self._touch_watchdog_progress()
-
-            if total_streamed_items == 0:
-                await self._handle_zero_middle_page_items(response, current_url)
-
-            return await self._extract_next_page_url(response, current_url)
+                    collected_items.append(detail_url)
         except SkipPropertyException:
             # サイトメンテナンスやアクセスブロック等のスキップ時はエラーログやエラーHTML保存を行わず上位へ伝播
             raise
@@ -2062,6 +2095,20 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
                 raw_html=raw_html_content,
             )
             raise
+
+        if not collected_items:
+            await self._handle_zero_middle_page_items(response, current_url)
+
+        # Phase 2: Downstream Chunk Flush / Dispatch Phase
+        # Sliced in chunks of 200 items. Downstream DB / network errors are isolated from parse failures.
+        chunk_size = 200
+        for idx in range(0, len(collected_items), chunk_size):
+            chunk = collected_items[idx : idx + chunk_size]
+            self._touch_watchdog_progress()
+            await self._safe_flush_middle_page_chunk(chunk, all_results, current_url)
+
+        self._touch_watchdog_progress()
+        return await self._extract_next_page_url(response, current_url)
 
     async def _detail_worker(self, queue: asyncio.Queue, all_results: list[Any]):
         """キューから詳細URLを取り出し、クラス並行度(semaphore)で順次実行するワーカー"""
@@ -3016,7 +3063,9 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
                     ext = ".jpg"
                 object_key = f"{property_type}/{eval_record.id}_{idx}_{uuid.uuid4().hex}{ext}"
                 content_type = "image/jpeg" if ext == ".jpg" else f"image/{ext[1:]}"
-                storage_url = get_storage_manager().upload_image_bytes(img_bytes, object_key, content_type)
+                from package.utils.storage import get_image_storage_manager
+
+                storage_url = get_image_storage_manager().upload_image_bytes(img_bytes, object_key, content_type)
                 await sync_to_async(property_image_cls.objects.create)(
                     evaluation=eval_record, image_url=storage_url, local_path=object_key,
                     category=img["category"], is_cleaned=True
@@ -3162,19 +3211,17 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
 
         interior_score = analysis_res['interior_score']
         layout_score = analysis_res['layout_score']
+        item._image_analysis = analysis_res
 
         price_stage2 = await sync_to_async(predict_second_stage)(item, interior_score, layout_score)
         ratio = (price_stage2 / asking_price) if asking_price > 0 else 0.0
         investment_score = min(100.0, max(0.0, ratio * 50.0))
 
         eval_record.second_stage_predicted_price = price_stage2
+        eval_record.investment_score = investment_score
+        eval_record.apply_image_analysis(analysis_res)
         eval_record.interior_score = interior_score
         eval_record.layout_score = layout_score
-        eval_record.investment_score = investment_score
-        eval_record.plot_shape_type = analysis_res['plot_shape_type']
-        eval_record.plot_shape_description = analysis_res['plot_shape_description']
-        eval_record.maintenance_score = analysis_res['maintenance_score']
-        eval_record.maintenance_comment = analysis_res['maintenance_comment']
         eval_record.analysis_status = "completed"
         eval_record.analyzed_at = timezone.now()
 

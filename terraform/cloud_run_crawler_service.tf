@@ -80,7 +80,12 @@ resource "google_cloud_run_v2_service" "crawler_worker_service" {
       # Cloud Storage 画像保存バケット
       env {
         name  = "STORAGE_BUCKET"
-        value = google_storage_bucket.property_images.name
+        value = google_storage_bucket.artifacts.name
+      }
+
+      env {
+        name  = "IMAGE_STORAGE_BUCKET"
+        value = google_storage_bucket.property_images_dedicated.name
       }
 
       # Secret Manager からのシークレット注入

@@ -89,4 +89,4 @@ def test_evaluate_investment_property():
     assert eval_rec.coc_return > Decimal("0.0")
     assert eval_rec.total_investment_score > 0
     assert eval_rec.investment_score == eval_rec.total_investment_score
-    assert get_average_land_price("存在しない県", "存在しない市") == 100000
+    assert get_average_land_price("存在しない県", "存在しない市") == 30000

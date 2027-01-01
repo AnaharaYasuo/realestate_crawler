@@ -31,12 +31,13 @@ def _load_gcs_storage():
 MINIO_DEFAULT_HOST = "minio:9000"
 MINIO_LOCAL_HOST = "localhost:9000"
 MINIO_DEFAULT_ENDPOINT = f"http://{MINIO_DEFAULT_HOST}"  # NOSONAR
-DEFAULT_GCS_BUCKET = "realestate-images-sumifu-prod"
+DEFAULT_GCS_BUCKET = "realestate-artifacts-sumifu-prod"
+DEFAULT_GCS_IMAGE_BUCKET = "realestate-property-images-sumifu-prod"
 DEFAULT_MINIO_BUCKET = "realestate-images"
 
 
 class ObjectStorageManager:
-    def __init__(self):
+    def __init__(self, bucket_name_override: str | None = None):
         raw_backend = os.getenv("STORAGE_BACKEND")
         if raw_backend:
             self.backend = raw_backend.lower()
@@ -56,7 +57,8 @@ class ObjectStorageManager:
         is_gcs_mode = self.backend == "gcs" or (is_cloud_env and not has_endpoint)
         if is_gcs_mode:
             self.bucket_name = (
-                os.getenv("STORAGE_BUCKET")
+                bucket_name_override
+                or os.getenv("STORAGE_BUCKET")
                 or os.getenv("GCS_BUCKET_NAME")
                 or DEFAULT_GCS_BUCKET
             )
@@ -66,7 +68,7 @@ class ObjectStorageManager:
             self.gcs_bucket = self.gcs_client.bucket(self.bucket_name)
             self.s3_client = None
         else:
-            self.bucket_name = os.getenv("STORAGE_BUCKET") or DEFAULT_MINIO_BUCKET
+            self.bucket_name = bucket_name_override or os.getenv("STORAGE_BUCKET") or DEFAULT_MINIO_BUCKET
             self.is_gcs = False
             self.gcs_client = None
             self.gcs_bucket = None
@@ -293,6 +295,35 @@ class ObjectStorageManager:
             logger.exception("Failed to download storage file '%s' to '%s'", key, local_path)
             raise
 
+    def _download_gcs_bytes(self, key: str, ignore_not_found: bool) -> bytes | None:
+        try:
+            blob = self.gcs_bucket.blob(key)
+            if ignore_not_found and not blob.exists():
+                return None
+            return self._execute_gcs_with_retry(blob.download_as_bytes, f"download_bytes({key})")
+        except Exception:
+            if ignore_not_found:
+                logger.warning("Failed to download GCS bytes for '%s'", key)
+                return None
+            raise
+
+    def _download_s3_bytes(self, key: str, ignore_not_found: bool) -> bytes | None:
+        try:
+            return self.s3_client.get_object(Bucket=self.bucket_name, Key=key)["Body"].read()
+        except Exception as exc:
+            if ignore_not_found:
+                logger.warning("Failed to download storage bytes for '%s': %s", key, exc)
+                return None
+            raise
+
+    def download_bytes(self, key: str, ignore_not_found: bool = True) -> bytes | None:
+        """ストレージ上のオブジェクトをバイト列として直接取得する (Issue #2799)。"""
+        if not key:
+            return None
+        if self.is_gcs:
+            return self._download_gcs_bytes(key, ignore_not_found)
+        return self._download_s3_bytes(key, ignore_not_found)
+
     def list_files(self, prefix: str, raise_on_error: bool = False) -> list:
         """
         指定したプレフィックスに一致するオブジェクトキー一覧を取得します。
@@ -373,9 +404,32 @@ class ObjectStorageManager:
             raise
 
 _storage_manager = None
+_image_storage_manager = None
+
 
 def get_storage_manager() -> ObjectStorageManager:
+    """MLモデル・RAG・監視・バックアップ等のアーティファクト用ストレージマネージャを返す。"""
     global _storage_manager
     if _storage_manager is None:
         _storage_manager = ObjectStorageManager()
     return _storage_manager
+
+
+def get_image_storage_manager() -> ObjectStorageManager:
+    """物件画像専用バケット (IMAGE_STORAGE_BUCKET) 向けのストレージマネージャを返す (Issue #2804)。"""
+    global _image_storage_manager
+    if _image_storage_manager is None:
+        raw_backend = (os.getenv("STORAGE_BACKEND") or "").lower()
+        is_cloud_env = os.getenv("IS_CLOUD", "").strip().lower() in ("true", "1")
+        has_endpoint = bool(os.getenv("STORAGE_ENDPOINT", "").strip())
+        is_gcs_mode = (
+            raw_backend == "gcs"
+            or (not raw_backend and os.getenv("DB_PORT") == "6033")
+            or (is_cloud_env and not has_endpoint)
+        )
+        override = (
+            os.getenv("IMAGE_STORAGE_BUCKET")
+            or (DEFAULT_GCS_IMAGE_BUCKET if is_gcs_mode else DEFAULT_MINIO_BUCKET)
+        )
+        _image_storage_manager = ObjectStorageManager(bucket_name_override=override)
+    return _image_storage_manager

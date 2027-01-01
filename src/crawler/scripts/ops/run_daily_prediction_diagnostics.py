@@ -508,7 +508,7 @@ def _upload_prediction_anomalies_to_gcs(payload: dict) -> bool:
     try:
         from google.cloud import storage
 
-        bucket_name = os.getenv("GCS_BUCKET_NAME", "realestate-images-sumifu-prod")
+        bucket_name = os.getenv("GCS_BUCKET_NAME", "realestate-artifacts-sumifu-prod")
         client = storage.Client()
         blob = client.bucket(bucket_name).blob(PREDICTION_ANOMALIES_GCS_KEY)
         blob.upload_from_string(

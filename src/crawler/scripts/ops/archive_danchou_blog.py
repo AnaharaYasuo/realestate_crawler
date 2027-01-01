@@ -3,7 +3,7 @@
 (Issue #1191)
 
 元祖ブログ（http://siokaraiookami.blog.fc2.com/）の全アーカイブから記事URLを網羅抽出し、
-生HTMLをGCS (gs://realestate-images-sumifu-prod/danchou_raw_html/) に保存するとともに、
+生HTMLをGCS (gs://realestate-artifacts-sumifu-prod/danchou_raw_html/) に保存するとともに、
 本文テキスト・タイトル・カテゴリ・キーワードを抽出した danchou_kb_full.jsonl を生成する。
 """
 
@@ -21,7 +21,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger(__name__)
 
 BASE_URL = "http://siokaraiookami.blog.fc2.com/"
-GCS_BUCKET_NAME = "realestate-images-sumifu-prod"
+GCS_BUCKET_NAME = "realestate-artifacts-sumifu-prod"
 RAW_HTML_PREFIX = "danchou_raw_html"
 KB_GCS_PATH = "rag/danchou_kb_full.jsonl"
 LOCAL_KB_PATH = "src/crawler/data/rag/danchou_kb_full.jsonl"

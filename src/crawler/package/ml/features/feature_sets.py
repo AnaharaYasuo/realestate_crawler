@@ -1,6 +1,12 @@
 """
-ML 特徴量セット定義 (Issue #713, Epic #710, Issue #1360)
+ML 特徴量セット定義 (Issue #713, Epic #710, Issue #1360, Issue #2801)
 """
+
+from .image_features import (
+    STAGE2_IMAGE_FULL_FEATURES,
+    STAGE2_IMAGE_LAND_FEATURES,
+    STAGE2_IMAGE_MANSION_FEATURES,
+)
 
 _COMMON_SPATIAL_AND_ANCHOR_FEATURES = [
     "micro_land_price",
@@ -69,6 +75,9 @@ _MANSION_FIRST = [
     "company_tier", "is_major_company",
     "is_residential_zone", "is_commercial_zone", "is_industrial_zone", "zone_rank",
     "is_shigaika_chousei", "rights_ratio",
+    "is_leasehold", "monthly_land_rent", "land_rent_liability",
+    "has_psychological_defect", "has_negative_special_condition",
+    "hoa_per_sqm", "total_units", "is_owner_change", "is_self_managed", "is_terrace_or_townhouse",
     "potential_floor_area",
     "mansion_vintage_floor", "scale_vintage_interaction",
     "walk_min_elasticity", "effective_station_distance", "chikunen_depreciation_resistance", "area_value_intensity",
@@ -127,6 +136,7 @@ _APARTMENT_FIRST = [
     "estimated_rosenka_price", "estimated_fixed_asset_price",
     "digest_volume_ratio", "surplus_volume_potential", "non_conforming_flag",
     "annual_rent",
+    "total_units", "area_per_unit", "occupancy_rate_est", "land_to_building_area_ratio",
     "cost_approach_value", "mkt_comparison_value", "income_approach_value",
     "is_shin_taishin", "flood_risk_level", "landslide_risk_level",
     "max_youseki", "max_kenpei",
@@ -203,19 +213,19 @@ _TOCHI_FIRST = [
 FEATURE_SETS = {
     "mansion": {
         "first": list(_MANSION_FIRST),
-        "second": [*_MANSION_FIRST, "interior_score", "layout_score"],
+        "second": [*_MANSION_FIRST, "interior_score", "layout_score", *STAGE2_IMAGE_MANSION_FEATURES],
     },
     "kodate": {
         "first": list(_KODATE_FIRST),
-        "second": [*_KODATE_FIRST, "interior_score", "layout_score"],
+        "second": [*_KODATE_FIRST, "interior_score", "layout_score", *STAGE2_IMAGE_FULL_FEATURES],
     },
     "apartment": {
         "first": list(_APARTMENT_FIRST),
-        "second": [*_APARTMENT_FIRST, "interior_score", "layout_score"],
+        "second": [*_APARTMENT_FIRST, "interior_score", "layout_score", *STAGE2_IMAGE_FULL_FEATURES],
     },
     "tochi": {
         "first": list(_TOCHI_FIRST),
-        # 土地は内装・間取り課金AIを使用しないため、一次・二次とも同一の決定論的特徴量セットとする (Issue #1360)
-        "second": list(_TOCHI_FIRST),
+        # 土地は内装・間取り課金AIを使用しない (Issue #1360) が、Stage 2 では区画・擁壁・道路等の画像リスク特徴量を接続 (Issue #2801)
+        "second": [*_TOCHI_FIRST, *STAGE2_IMAGE_LAND_FEATURES],
     },
 }

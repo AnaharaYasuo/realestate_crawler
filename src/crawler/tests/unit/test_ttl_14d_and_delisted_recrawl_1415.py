@@ -671,7 +671,7 @@ class TestIssue1421ColdBootAndWorkerPool:
                 import os
 
                 assert os.environ.get("STORAGE_BACKEND") == "gcs"
-                assert os.environ.get("GCS_BUCKET_NAME") == "realestate-images-sumifu-prod"
+                assert os.environ.get("GCS_BUCKET_NAME") == "realestate-artifacts-sumifu-prod"
                 restarted = ctx.ensure_tunnel_alive()
                 assert restarted is True
 

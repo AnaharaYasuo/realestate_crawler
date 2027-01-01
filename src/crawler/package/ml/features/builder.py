@@ -15,9 +15,11 @@ from .building import (
     _calculate_kanri_and_lifespan,
     _extract_building_master_and_amenity_features,
     _prefetch_building_masters,
+    extract_mansion_and_apartment_quality_features,
 )
 from .bias_correction import calculate_bias_correction_features
 from .feature_sets import FEATURE_SETS
+from .image_features import extract_stage2_image_features
 from .land_valuation_extras import LandValuationContext, extract_land_valuation_extras
 from .legal_furuya import (
     _extract_combined_text_for_prop,
@@ -323,6 +325,19 @@ def build_features(property_obj, property_type, base_date=None, mkt_comparison_m
     feats.update(shape_feats)
     feats.update(legal_furuya_feats)
     feats.update(bm_amenity_feats)
+    feats.update(extract_stage2_image_features(property_obj))
+    feats.update(
+        extract_mansion_and_apartment_quality_features(
+            property_obj=property_obj,
+            combined_text=combined_text,
+            area=target_area,
+            tatemono_area=tatemono_area,
+            tochi_area=tochi_area,
+            kanrihi=kanrihi,
+            syuzen=syuzen,
+            bm_lookup=building_master_lookup,
+        )
+    )
 
     feats.update(parse_road_direction_features(road_direction_str))
     feats.update(parse_road_type_features(road_type_str))
@@ -366,7 +381,7 @@ def build_features(property_obj, property_type, base_date=None, mkt_comparison_m
                 latitude=lat_val,
                 longitude=lon_val,
                 station_name=station1,
-                walk_min=safe_float(walk_min, 0.0),
+                walk_min=safe_float(walk_min, 20.0),
                 mkt_comparison_value=float(feats["mkt_comparison_value"]),
                 building_depreciation_ratio=float(feats["building_depreciation_ratio"]),
                 demolition_cost_discount=float(feats["demolition_cost_discount"]),

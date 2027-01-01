@@ -37,7 +37,10 @@ def _build_shape_metrics_features(shape_metrics: Any) -> tuple[dict[str, float],
 
 
 def _build_fallback_shape_features(is_hatasao: bool, is_fuseigei: bool, kagechi_ratio: float) -> tuple[dict[str, float], float]:
-    shape_penalty = round(max(0.60, min(1.0, 1.0 - (kagechi_ratio * 0.35))), 4)
+    # 形状未確認時の「100点満点・最高ランク5整形地」楽観フォールバックを廃止し保守化 (Issue #2791)
+    is_unknown_shape = not is_hatasao and not is_fuseigei and kagechi_ratio <= 0.0
+    base_penalty = 0.95 if is_unknown_shape else (1.0 - (kagechi_ratio * 0.35))
+    shape_penalty = round(max(0.60, min(1.0, base_penalty)), 4)
     if is_hatasao:
         s_type = 'flagpole'
     elif is_fuseigei:
@@ -45,23 +48,25 @@ def _build_fallback_shape_features(is_hatasao: bool, is_fuseigei: bool, kagechi_
     else:
         s_type = 'regular'
     shape_code_map = {'regular': 1.0, 'irregular': 2.0, 'slender': 3.0, 'flagpole': 4.0}
+    grade_num = 3.0 if (is_fuseigei or is_hatasao) else 3.5
+    score_100 = 85.0 if is_unknown_shape else round(shape_penalty * 100.0, 1)
     return {
         "kagechi_ratio": kagechi_ratio,
         "plot_shadow_ratio": kagechi_ratio,
-        "plot_aspect_ratio": 0.5 if is_fuseigei else 1.0,
+        "plot_aspect_ratio": 0.5 if is_fuseigei else 0.85,
         "plot_effective_ratio": max(0.0, 1.0 - kagechi_ratio),
         "plot_shape_penalty": shape_penalty,
-        "plot_mic_diameter": 6.0 if is_fuseigei else 10.0,
-        "plot_bottleneck_width": 4.0 if is_fuseigei else 10.0,
-        "plot_solidity": 0.85 if is_fuseigei else 1.0,
-        "plot_compactness": 0.70 if is_fuseigei else 1.0,
+        "plot_mic_diameter": 6.0 if is_fuseigei else 8.0,
+        "plot_bottleneck_width": 4.0 if is_fuseigei else 6.0,
+        "plot_solidity": 0.85 if is_fuseigei else 0.92,
+        "plot_compactness": 0.70 if is_fuseigei else 0.85,
         "plot_nta_discount": shape_penalty,
         "plot_acute_angles": 0.0,
         "plot_flagpole_ratio": 0.0,
-        "plot_shape_grade_num": 3.0 if is_fuseigei else 5.0,
-        "plot_shape_score_100": round(shape_penalty * 100.0, 1),
+        "plot_shape_grade_num": grade_num,
+        "plot_shape_score_100": score_100,
         "shape_type_code": shape_code_map.get(s_type, 1.0),
-        "is_regular_shape": 1.0 if s_type == 'regular' else 0.0
+        "is_regular_shape": 0.0,
     }, shape_penalty
 
 

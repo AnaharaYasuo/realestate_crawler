@@ -164,4 +164,87 @@ evaluation_id	teacher_verdict	teacher_score	teacher_fair_price_man	failure_layer
    - 異常値（`dscr > 5.0`、一棟物件の `land_area_m2 == building_area_m2` 完全一致）の遮断
    - 立地・旧耐震・最低実質利回りガード（徒歩 14 分超・乗降 1 万人未満※高CF優良物件は5,000人以上許容・築 45 年超旧耐震・区分マンション実質利回り 5.0% 未満・投資物件実質利回り 6.5% 未満を遮断）
 
+---
+
+## 8. Round 3 楽観デフォルト補完撤廃・バス徒歩誤パース修正・教師 ML バイアス補正仕様 (Issue #2791)
+
+1. **過剰ポジティブデフォルト補完の保守化・撤廃**:
+   - `features/parsers.py`: `calculate_chikunen(..., default=...)` で欠損補完を制御可能化し、`extract_traffic_and_walk_min` でバス便の「停歩〇分」を駅徒歩と誤パースするバグを修正（バス便時は等価徒歩 `max(20, bus_min*2 + bus_walk)`、欠損時も保守的 20 分）。
+   - `features/builder.py`: `walk_min` 欠損時の `0.0` 分（駅直結扱い）を `20.0` 分へ修正。
+   - `dcf_valuation.py`: 区分マンションの管理費・修繕積立金欠損時に 0 円とせず、面積ベース保守的 HOA（`max(15,000円, 専有面積×400円)/月`）を充当。
+   - `investment_evaluator.py`: 築古木造（築 35 年以上→10 年、築 25 年以上→15 年）の融資期間 20 年固定底上げを是正し、地価マスタ未ヒット時の 10 万円/㎡補完を保守的 3 万円/㎡へ引き下げ。
+2. **品質ガード追加 (`pickup_quality_guard.py`)**:
+   - 直線距離 vs 記載徒歩分数の物理不整合検知 (`detect_walk_distance_mismatch`)
+   - 見落とし借地権・再建築不可テキストキーワード検知 (`detect_hidden_legal_risk_in_text`)
+   - 売出価格 / 積算価格 < 0.25 の極端な激安ワケあり疑い遮断 (`detect_extreme_below_sekisan_risk`)
+3. **教師妥当価格ベースの ML バイアス補正 (`daily_feedback.compute_teacher_price_bias_table`)**:
+   - 教師フィードバックの `teacher_fair_price_man / ml_predicted_price_man` から種別別 Empirical-Bayes 補正係数を算出するクローズドループ基盤を追加。
+
+---
+
+## 9. Round 4-A ML 特徴量拡張・学習データクレンジング・パーサー抽出精度向上仕様 (Issue #2793)
+
+ダミー値による欠損埋めは行わず、パーサーの実データ抽出精度向上と ML 特徴量・学習データ品質の改善を同時に実施する：
+
+1. **ML 特徴量セット拡張 (`features/feature_sets.py`, `features/building.py`, `features/builder.py`, `features/legal_furuya.py`)**:
+   - `_MANSION_FIRST` へ 10 特徴量を追加: `is_leasehold`, `monthly_land_rent`, `land_rent_liability`, `has_psychological_defect`, `has_negative_special_condition`, `hoa_per_sqm`, `total_units`, `is_owner_change`, `is_self_managed`, `is_terrace_or_townhouse`。
+   - `_APARTMENT_FIRST` へ 4 特徴量を追加: `total_units`, `area_per_unit`, `occupancy_rate_est`, `land_to_building_area_ratio`。
+   - `_COMBINED_TEXT_ATTRS` へ `kanriKeitai`, `managementType`, `management_type`, `torihikiTaiyo`, `tochiKenri`, `landRight`, `kenri`, `soukosuStr`, `soukosu` を追加し、テキスト由来属性の取りこぼしを解消。
+   - 未取得項目に対して架空のダミー定数は補完せず、実測値のみを特徴量化（未取得時は `0.0`）。
+2. **学習データクレンジング強化 (`training/cleaning.py`)**:
+   - `_is_non_detail_listing_url` で `pickup_quality_guard.is_non_detail_listing_url` を共通利用し、`nomu.com/pro/special/` 等の特集・検索一覧ページを学習データから完全除外。
+   - `apartment` 学習データから、土地面積と建物面積が完全一致する異常行（`abs(tochi_menseki - area) < 0.01`）および戸当たり面積が物理的に破綻した区分混入行（`total_units >= 4` かつ `area / total_units < 8.0`）を除外。
+3. **パーサー実データ抽出精度向上 (`kenbiyaParser.py`, `tokyuParser.py`)**:
+   - `kenbiyaParser.py` の `_parse_tr_specs` で 1 行に複数組ある `<th>/<td>` ペアを全件走査するよう修正（4 列スペック表の 2 組目欠損バグ解消）。
+   - `kenbiyaParser.py` の一棟アパート・区分マンション双方で `specs["総戸数"]` / `specs["戸数"]` 単独表記（例: `"12戸"`）からも `soukosu` を正確に抽出。
+   - `tokyuParser.py` の `TokyuInvestmentApartmentParser` で戸当たり面積破綻（区分専有面積＋棟総戸数の混入）を `SkipPropertyException` で遮断。
+
+---
+
+## 10. Round 4-B Phase 1: PropertyImage 10カテゴリ AI 詳細ラベリング基盤仕様 (Issue #2799)
+
+Stage 1 通過（日次上限 200 件/日）で保存される `PropertyImage`（GCS `realestate-images-sumifu-prod` 紐付け済み）を対象に、後段のマルチモーダル属性抽出・OpenCV 画地解析へ正確な画像を振り分けるための低コスト AI ラベリング基盤を整備する：
+
+1. **正本スキーマ拡張 (`package/models/evaluation.py`, `migrations/0088_propertyimage_ai_label_fields.py`)**:
+   - `PropertyImage` に `ai_label`（10カテゴリ・index 付）、`ai_label_confidence`、`ai_labeled_at`、`ai_label_model` を追加。
+   - 10 カテゴリ: `plot_plan`, `floor_plan`, `exterior_building`, `front_road_and_access`, `retaining_wall_or_slope`, `common_area`, `interior_living`, `interior_water`, `view_or_balcony`, `noise_or_surroundings`。
+   - 既存 4 分類 `category` は後方互換のため保持する。
+2. **前面道路・擁壁写真の誤除外解消 (`package/utils/image_handler.py`)**:
+   - `REJECT_KEYWORDS` から `'道路'` を外し、`EXTERIOR_KEYWORDS` に `'前面道路'`, `'接道'`, `'擁壁'`, `'駐車場'`, `'現地'` を追加して保存・解析対象に含める。
+3. **1物件1AIリクエスト低コスト分類器 (`package/utils/image_labeler.py`)**:
+   - `gemini-2.5-flash-lite`（長辺 512px リサイズ）を用い、1 物件の全画像を 1 回の JSON 配列分類リクエストでまとめてラベリングする。判定不能・不正ラベル時はダミー値を入れず空文字/`None` のままとする。
+4. **既存保存画像のバックフィル＆内訳レポート (`scripts/ops/label_property_images.py`)**:
+   - `ai_labeled_at IS NULL` の `PropertyImage` を GCS（`local_path`）優先で読み込み、`evaluation_id` 単位で 1 コール分類して書き戻し、全体・種別別・旧カテゴリ比較の内訳レポートを出力する。
+
+---
+
+## 11. Round 4-B Phase 2: 既解析画像 14 項目の DB 永続化＆Stage 2 ML 特徴量配線仕様 (Issue #2801)
+
+`image_handler.py` の Gemini 画像解析で既に算出されていた 14 項目（`maintenance_score`, `frontage_length_est`, `road_width_est`, `passage_width`, `retaining_wall_risk`, `ground_elevation_diff_m`, `demolition_difficulty`, `utility_pole_risk`, `foundation_crack_risk`, `water_leak_risk`, `stair_steepness`, `indoor_washing_machine_space`, `exposed_pipes_risk`, `renovation_budget_tier`）を、DB 保存から Stage 2 学習・推論まで一気通貫で配線する：
+
+1. **DB 永続化＆推論受け渡し (`package/api/api.py`)**:
+   - `_run_stage2_and_notify` 内で `item._image_analysis = analysis_res` を設定してから `predict_second_stage` を呼び出し、保存時は `eval_record.apply_image_analysis(analysis_res)` を呼び出して 14 項目すべてを `PropertyEvaluation` へ永続化する。
+2. **Stage 2 専用特徴量エンコーダ (`package/ml/features/image_features.py`, `builder.py`, `feature_sets.py`)**:
+   - 14 項目を数値特徴量へ変換（未取得時はダミー値を使わず `0.0`）。
+   - Stage 1 学習母集団への選択バイアスを防ぐため、`FEATURE_SETS[ptype]["first"]` には一切混入させず、**`FEATURE_SETS[ptype]["second"]`（Stage 2 専用）** に種別最適に配線する（区分マンション 5 項目・戸建/アパート 14 項目・土地 7 項目）。
+3. **ストリーミング学習ローダー統合 (`package/ml/training/data_loader.py`)**:
+   - `PropertyEvaluation` から 14 項目をチャンク取得し、`extract_stage2_image_features` で数値化して Stage 2 学習データへ供給する（既存 2-tuple / 9-column テスト互換維持）。
+
+---
+
+## 12. GCS バケット責務分離仕様 (Issue #2804)
+
+実態（あり様）に合わせて GCS バケットを以下の 2 バケット体制へ分離する：
+
+1. **アーティファクト・データ用バケット**: `realestate-artifacts-${project_id}-${environment}`（本番: `realestate-artifacts-sumifu-prod`、環境変数 `STORAGE_BUCKET` / `GCS_BUCKET_NAME`）
+   - 格納対象: `ml_models/`, `ml_reference_data/`, `rag/`, `danchou_raw_html/`, `auto_heal/`, `runs/`, `db-backups/`, `legacy_dump/`, `monitoring/`。
+   - 旧 `realestate-images-sumifu-prod` の全 51,000 オブジェクトをサーバーサイドコピーで移行済み（旧バケットは安全のため保持）。
+2. **物件画像専用バケット**: `realestate-property-images-${project_id}-${environment}`（本番: `realestate-property-images-sumifu-prod`、環境変数 `IMAGE_STORAGE_BUCKET`）
+   - 格納対象: Stage 2 で保存される物件画像専用（`package/utils/storage.py` の `get_image_storage_manager()` 経由で `api.py` および `scripts/ops/label_property_images.py` が参照）。
+
+
+
+
+
+
 

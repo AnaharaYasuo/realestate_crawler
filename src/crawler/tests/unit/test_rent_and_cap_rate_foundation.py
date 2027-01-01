@@ -516,9 +516,9 @@ def test_parsers_edge_cases_and_crawler_storage_and_rate_limit():
         patch.dict("os.environ", {"GCS_BUCKET_NAME": "", "STORAGE_BUCKET": ""}, clear=False),
     ):
         gcs = GcsArchiveStorage(bucket_name=None)
-        assert gcs.bucket_name == "realestate-images-sumifu-prod"
+        assert gcs.bucket_name == "realestate-artifacts-sumifu-prod"
         uri = gcs.upload_bytes(b"hello", "rag/test.txt", content_type="text/plain")
-        assert uri == "gs://realestate-images-sumifu-prod/rag/test.txt"
+        assert uri == "gs://realestate-artifacts-sumifu-prod/rag/test.txt"
         assert gcs.list_files("rag/") == ["rag/raw/rent_mesh/sample.html"]
         assert gcs.read_bytes("rag/raw/rent_mesh/sample.html") == b"raw-bytes"
 
