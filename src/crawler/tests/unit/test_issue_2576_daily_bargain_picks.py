@@ -10,10 +10,12 @@ from unittest.mock import patch
 
 import pytest
 from main import app
-from package.ml.viewer_index_sync import sync_viewer_index_for_evaluation
+from package.ml.evaluation_ssot import populate_evaluation_ssot_fields
+from package.ml.viewer_active_sync import sync_viewer_active_property_for_evaluation
+from package.ml.viewer_service import clear_viewer_summary_cache
 from package.models.evaluation import PropertyEvaluation
 from package.models.sumifu import SumifuInvestmentApartment
-from package.models.viewer import ViewerPropertyIndex
+from package.models.viewer import ViewerActiveProperty, ViewerPropertyIndex
 
 
 @pytest.fixture
@@ -34,10 +36,13 @@ def clean_env_and_db(monkeypatch):
         "REQUIRE_GOOGLE_ID_TOKEN",
     ):
         monkeypatch.delenv(key, raising=False)
+    clear_viewer_summary_cache()
+    ViewerActiveProperty.objects.all().delete()
     ViewerPropertyIndex.objects.all().delete()
     PropertyEvaluation.objects.all().delete()
     SumifuInvestmentApartment.objects.all().delete()
     yield
+    clear_viewer_summary_cache()
 
 
 def _make_prop(idx: int, price: int = 54_800_000) -> SumifuInvestmentApartment:
@@ -99,6 +104,7 @@ def _make_eval(
         total_investment_score=88.0,
         investment_rating=investment_rating,
         is_published=True,
+        first_seen_at=datetime.datetime.now(datetime.UTC),
         is_slack_notified=is_slack_notified,
         slack_notified_at=slack_notified_at,
         recommendation_reason=recommendation_reason,
@@ -107,6 +113,12 @@ def _make_eval(
         area_evaluation=area_evaluation,
         danchou_comment=danchou_comment,
     )
+
+
+def _sync_active(ev: PropertyEvaluation, prop: SumifuInvestmentApartment) -> None:
+    populate_evaluation_ssot_fields(ev, prop)
+    ev.save()
+    sync_viewer_active_property_for_evaluation(ev, prop)
 
 
 def test_indexed_daily_picks_filters_orders_and_includes_ai_report(client):
@@ -126,7 +138,7 @@ def test_indexed_daily_picks_filters_orders_and_includes_ai_report(client):
         danchou_comment="5,100万指値で一撃で仕留めろ。",
         investment_rating="A",
     )
-    sync_viewer_index_for_evaluation(ev_old, prop_old)
+    _sync_active(ev_old, prop_old)
 
     prop_new = _make_prop(2)
     ev_new = _make_eval(
@@ -139,11 +151,11 @@ def test_indexed_daily_picks_filters_orders_and_includes_ai_report(client):
         danchou_comment="レントロール原契約日を穴が開くほど見ろ。",
         investment_rating="S",
     )
-    sync_viewer_index_for_evaluation(ev_new, prop_new)
+    _sync_active(ev_new, prop_new)
 
     prop_unnotified = _make_prop(3)
     ev_unnotified = _make_eval(prop_unnotified, is_slack_notified=False)
-    sync_viewer_index_for_evaluation(ev_unnotified, prop_unnotified)
+    _sync_active(ev_unnotified, prop_unnotified)
 
     resp = client.get("/api/viewer/properties?recommended_only=true&limit=20")
     assert resp.status_code == 200
@@ -167,7 +179,7 @@ def test_indexed_daily_picks_filters_orders_and_includes_ai_report(client):
 
 
 def test_legacy_fallback_daily_picks_includes_ai_report(client):
-    """ViewerPropertyIndex が空でもレガシー経路で recommended_only=true と AIレポートが動作する。"""
+    """ViewerActiveProperty が空でもフォールバック経路で recommended_only=true と AIレポートが動作する。"""
     now = datetime.datetime.now(datetime.UTC)
     prop = _make_prop(10)
     ev = _make_eval(
@@ -181,7 +193,7 @@ def test_legacy_fallback_daily_picks_includes_ai_report(client):
     prop_other = _make_prop(11)
     _make_eval(prop_other, is_slack_notified=False)
 
-    assert ViewerPropertyIndex.objects.count() == 0
+    assert ViewerActiveProperty.objects.count() == 0
     resp = client.get("/api/viewer/properties?recommended_only=true&limit=20")
     assert resp.status_code == 200
     items = resp.get_json()["items"]
@@ -193,7 +205,7 @@ def test_legacy_fallback_daily_picks_includes_ai_report(client):
 
 
 def test_dispatch_single_recommendation_skips_partial_sync_when_viewer_index_empty():
-    """Issue #2579: ViewerPropertyIndex が空(未バックフィル)時は部分同期を行わずレガシーフォールバックを維持する。"""
+    """Issue #2579 / Phase 4: send_recommendations は旧 ViewerPropertyIndex へ一切書き込まない。"""
     from scripts.ops import send_recommendations as sr
 
     prop = _make_prop(20)
@@ -220,12 +232,12 @@ def test_dispatch_single_recommendation_skips_partial_sync_when_viewer_index_emp
 
 
 def test_dispatch_single_recommendation_sets_timestamp_and_syncs_viewer_index():
-    """send_recommendations の Slack 配信成功時、バックフィル済みなら slack_notified_at と ViewerPropertyIndex が即時同期される。"""
+    """send_recommendations の Slack 配信成功時、slack_notified_at と ViewerActiveProperty が即時同期される。"""
     from scripts.ops import send_recommendations as sr
 
     seed_prop = _make_prop(21)
     seed_ev = _make_eval(seed_prop, is_slack_notified=False)
-    sync_viewer_index_for_evaluation(seed_ev, seed_prop)
+    _sync_active(seed_ev, seed_prop)
 
     prop = _make_prop(22)
     ev = _make_eval(prop, is_slack_notified=False)
@@ -247,10 +259,11 @@ def test_dispatch_single_recommendation_sets_timestamp_and_syncs_viewer_index():
     assert ev.slack_notified_at is not None
     assert ev.recommendation_reason == "P10割安テスト"
 
-    idx = ViewerPropertyIndex.objects.get(evaluation=ev)
+    idx = ViewerActiveProperty.objects.get(evaluation=ev)
     assert idx.is_slack_notified is True
     assert idx.slack_notified_at is not None
     assert idx.recommendation_reason == "P10割安テスト"
+    assert ViewerPropertyIndex.objects.count() == 0
 
 
 def test_bulk_sync_viewer_index_upserts_in_single_bulk_query():

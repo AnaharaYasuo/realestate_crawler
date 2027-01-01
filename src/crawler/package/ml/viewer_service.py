@@ -22,7 +22,6 @@ from django.db.models import F, Q, QuerySet
 from package.models.evaluation import PropertyEvaluation
 from package.models.viewer import (
     ViewerActiveProperty,
-    ViewerPropertyIndex,
     ViewerPropertyNote,
     ViewerPropertyTriage,
     ViewerSearchProfile,
@@ -36,55 +35,21 @@ VIEWER_READ_SOURCE_LEGACY = "legacy"
 VIEWER_READ_SOURCE_FALLBACK = "fallback"
 
 
-def _detect_viewer_table_presence() -> tuple[bool, bool]:
-    """1 クエリで (has_active, has_legacy) の存在を同時判定する（余分な DB ラウンドトリップを削減）。"""
-    with connection.cursor() as cursor:
-        cursor.execute(
-            "SELECT EXISTS(SELECT 1 FROM viewer_active_property), "
-            "EXISTS(SELECT 1 FROM viewer_property_index)"
-        )
-        row = cursor.fetchone()
-    if not row:
-        return False, False
-    return bool(row[0]), bool(row[1])
-
-
 def resolve_viewer_read_source() -> str:
-    """
-    Phase 3 参照先解決（VIEWER_READ_SOURCE 環境変数対応）:
-      - 'legacy': 旧 viewer_property_index へ強制切り戻し（即時ロールバック用）
-      - 'active': 新 1ヶ月ホットテーブル viewer_active_property を強制使用
-      - 'auto' (既定): viewer_active_property にデータがあれば新テーブル、空の間は旧テーブルへ無停止フォールバック
-    """
+    """Phase 4 (Issue #2775): 参照先を 7 日ホットテーブル viewer_active_property へ単一正本化。"""
+    return VIEWER_READ_SOURCE_ACTIVE
+
+
+def resolve_viewer_api_source() -> str:
+    """API エントリポイント用に 'active' / 'fallback' を 1 クエリで決定する（viewer_property_index 無参照）。"""
     mode = os.environ.get("VIEWER_READ_SOURCE", VIEWER_READ_SOURCE_AUTO).strip().lower()
-    if mode == VIEWER_READ_SOURCE_LEGACY:
-        return VIEWER_READ_SOURCE_LEGACY
     if mode == VIEWER_READ_SOURCE_ACTIVE:
         return VIEWER_READ_SOURCE_ACTIVE
     return (
         VIEWER_READ_SOURCE_ACTIVE
         if ViewerActiveProperty.objects.exists()
-        else VIEWER_READ_SOURCE_LEGACY
+        else VIEWER_READ_SOURCE_FALLBACK
     )
-
-
-def resolve_viewer_api_source() -> str:
-    """API エントリポイント用に 'active' / 'legacy' / 'fallback' を 1 クエリで決定する。"""
-    mode = os.environ.get("VIEWER_READ_SOURCE", VIEWER_READ_SOURCE_AUTO).strip().lower()
-    if mode == VIEWER_READ_SOURCE_ACTIVE:
-        return VIEWER_READ_SOURCE_ACTIVE
-    if mode == VIEWER_READ_SOURCE_LEGACY:
-        return (
-            VIEWER_READ_SOURCE_LEGACY
-            if ViewerPropertyIndex.objects.exists()
-            else VIEWER_READ_SOURCE_FALLBACK
-        )
-    has_active, has_legacy = _detect_viewer_table_presence()
-    if has_active:
-        return VIEWER_READ_SOURCE_ACTIVE
-    if has_legacy:
-        return VIEWER_READ_SOURCE_LEGACY
-    return VIEWER_READ_SOURCE_FALLBACK
 
 
 STATUS_UNREVIEWED = "unreviewed"
@@ -347,10 +312,7 @@ _ACTIVE_LIST_DEFERRED_AI_FIELDS: tuple[str, ...] = (
 
 def count_properties_for_profile(profile_payload: dict[str, Any]) -> dict[str, int]:
     """事前条件3点セットに対する市場ヒット件数（即時合格・準合格・隔離件数）をシミュレーションする。"""
-    if resolve_viewer_read_source() == VIEWER_READ_SOURCE_ACTIVE:
-        published_qs: QuerySet[Any] = ViewerActiveProperty.objects.all()
-    else:
-        published_qs = ViewerPropertyIndex.objects.filter(is_published=True)
+    published_qs: QuerySet[Any] = ViewerActiveProperty.objects.all()
     quarantined_count = published_qs.filter(is_anomaly=True).count()
     healthy_rows = list(published_qs.filter(is_anomaly=False).only(*_PROFILE_COUNT_ONLY_FIELDS))
 
@@ -885,19 +847,13 @@ def _apply_active_list_defer(
 def _build_ordered_viewer_queryset(
     qs: QuerySet[Any],
     *,
-    use_active: bool,
+    use_active: bool = True,
     is_daily_picks_mode: bool,
     cursor: str | None,
 ) -> QuerySet[Any]:
     """一覧 / 日次ピックアップの並び替え・フィルタ・LOB defer を適用した QuerySet を構築する。"""
     if is_daily_picks_mode:
-        if use_active:
-            daily_qs = qs.filter(is_site_pickup=True)
-        else:
-            daily_qs = qs.filter(
-                Q(is_slack_notified=True) | ~Q(primary_pickup_track="")
-            ).select_related("evaluation")
-        ordered = daily_qs.order_by(
+        ordered = qs.filter(is_site_pickup=True).order_by(
             "-is_slack_notified",
             "-slack_notified_at",
             "-total_investment_score",
@@ -946,14 +902,10 @@ def query_viewer_properties_indexed(
     pickup_track: str = "",
     read_source: str | None = None,
 ) -> dict[str, Any]:
-    """ViewerActiveProperty（またはフォールバック時は ViewerPropertyIndex）を使った高速検索・仕分け統合取得。"""
-    effective_source = read_source or resolve_viewer_read_source()
-    use_active = effective_source == VIEWER_READ_SOURCE_ACTIVE
-    base_published: QuerySet[Any] = (
-        ViewerActiveProperty.objects.all()
-        if use_active
-        else ViewerPropertyIndex.objects.filter(is_published=True)
-    )
+    """ViewerActiveProperty（7日アクティブ正本）を使った高速検索・仕分け統合取得。"""
+    _ = read_source
+    use_active = True
+    base_published: QuerySet[Any] = ViewerActiveProperty.objects.all()
     user_triages = {
         row.evaluation_id: row
         for row in ViewerPropertyTriage.objects.filter(_user_scope_q(user_id, user_email))
@@ -1174,6 +1126,7 @@ def upsert_user_triage(
 
 VALID_IDENTITY_PROVIDERS = {"google", "line", "apple"}
 USER_ID_REQUIRED_MSG = "'user_id' is required."
+UNSUPPORTED_PROVIDER_PREFIX = "Unsupported provider:"
 
 
 def _serialize_viewer_user(user: ViewerUser) -> dict[str, Any]:
@@ -1260,7 +1213,7 @@ def _upsert_viewer_user_identity(
     if not clean_provider or not clean_sub:
         return
     if clean_provider not in VALID_IDENTITY_PROVIDERS:
-        raise ValueError(f"Unsupported provider: {clean_provider}")
+        raise ValueError(f"{UNSUPPORTED_PROVIDER_PREFIX} {clean_provider}")
     existing_ident = ViewerUserIdentity.objects.filter(
         provider=clean_provider, provider_sub=clean_sub
     ).first()
@@ -1354,7 +1307,7 @@ def _validate_provider_and_sub(provider: str, provider_sub: str) -> tuple[str, s
     clean_provider = (provider or "").strip().lower()
     clean_sub = (provider_sub or "").strip()[:255]
     if clean_provider not in VALID_IDENTITY_PROVIDERS:
-        raise ValueError(f"Unsupported provider: {clean_provider}")
+        raise ValueError(f"{UNSUPPORTED_PROVIDER_PREFIX} {clean_provider}")
     if not clean_sub:
         raise ValueError("'providerSub' is required.")
     return clean_provider, clean_sub
@@ -1473,7 +1426,7 @@ def unlink_viewer_identity(*, user_id: str, provider: str) -> dict[str, Any]:
     if not clean_uid:
         raise ValueError(USER_ID_REQUIRED_MSG)
     if clean_provider not in VALID_IDENTITY_PROVIDERS:
-        raise ValueError(f"Unsupported provider: {clean_provider}")
+        raise ValueError(f"{UNSUPPORTED_PROVIDER_PREFIX} {clean_provider}")
 
     identities = list(ViewerUserIdentity.objects.filter(user_id=clean_uid))
     matching = [ident for ident in identities if ident.provider == clean_provider]

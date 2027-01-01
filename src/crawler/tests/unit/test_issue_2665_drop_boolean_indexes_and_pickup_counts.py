@@ -23,20 +23,21 @@ from package.ml.viewer_service import (
     query_viewer_properties_indexed,
 )
 from package.models.evaluation import PropertyEvaluation
-from package.models.viewer import ViewerPropertyIndex
+from package.models.viewer import ViewerActiveProperty, ViewerPropertyIndex
 
 
 @pytest.fixture(autouse=True)
 def _clean_viewer_tables(monkeypatch):
     monkeypatch.delenv("VIEWER_SUMMARY_CACHE_TTL_SECONDS", raising=False)
     clear_viewer_summary_cache()
+    ViewerActiveProperty.objects.all().delete()
     ViewerPropertyIndex.objects.all().delete()
     PropertyEvaluation.objects.all().delete()
     yield
     clear_viewer_summary_cache()
 
 
-def _make_index_row(
+def _make_active_row(
     idx_num: int,
     *,
     score: float | None = 80.0,
@@ -45,20 +46,22 @@ def _make_index_row(
     slack_notified_at: datetime.datetime | None = None,
     pickup_tracks: list[str] | None = None,
     primary_pickup_track: str = "",
-) -> ViewerPropertyIndex:
+) -> ViewerActiveProperty:
+    now = datetime.datetime.now(datetime.UTC)
     ev = PropertyEvaluation.objects.create(
         company="kenbiya",
         property_type="invest_apartment",
         property_id=955000 + idx_num,
         property_url=f"https://example.com/issue-2665/{idx_num}",
         is_published=True,
+        first_seen_at=now,
         total_investment_score=score,
         is_slack_notified=is_slack_notified,
         slack_notified_at=slack_notified_at,
         pickup_tracks=pickup_tracks if pickup_tracks is not None else [],
         primary_pickup_track=primary_pickup_track,
     )
-    return ViewerPropertyIndex.objects.create(
+    return ViewerActiveProperty.objects.create(
         evaluation=ev,
         company="kenbiya",
         property_type="invest_apartment",
@@ -68,11 +71,13 @@ def _make_index_row(
         price_man=5000,
         total_investment_score=score,
         is_published=True,
+        first_seen_at=now,
         is_anomaly=is_anomaly,
         is_slack_notified=is_slack_notified,
         slack_notified_at=slack_notified_at,
         pickup_tracks=pickup_tracks if pickup_tracks is not None else [],
         primary_pickup_track=primary_pickup_track,
+        is_site_pickup=bool(is_slack_notified or primary_pickup_track),
     )
 
 
@@ -118,7 +123,7 @@ def test_pickup_track_counts_and_full_scan_query_are_removed():
     assert not hasattr(viewer_service, "_compute_pickup_track_counts")
 
     now_utc = datetime.datetime.now(datetime.UTC)
-    _make_index_row(
+    _make_active_row(
         1,
         is_slack_notified=True,
         slack_notified_at=now_utc,
@@ -133,7 +138,7 @@ def test_pickup_track_counts_and_full_scan_query_are_removed():
     assert "pickupTrackCounts" not in res["summary"]
     assert res["summary"]["dailyPicksCount"] == 1
     assert not any(
-        "pickup_tracks" in s and "viewer_property_index" in s and "LIMIT" not in s.upper()
+        "pickup_tracks" in s and "viewer_active_property" in s and "LIMIT" not in s.upper()
         for s in sqls
     )
 
@@ -161,7 +166,7 @@ def test_global_viewer_summary_single_flight_prevents_thundering_herd(monkeypatc
 
     def worker():
         barrier.wait()
-        results.append(_get_global_viewer_summary(ViewerPropertyIndex.objects.filter(is_published=True)))
+        results.append(_get_global_viewer_summary(ViewerActiveProperty.objects.filter(is_published=True)))
 
     with patch("package.ml.viewer_service._compute_global_viewer_summary", side_effect=slow_compute):
         t1 = threading.Thread(target=worker)
