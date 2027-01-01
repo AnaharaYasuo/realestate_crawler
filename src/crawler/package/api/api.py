@@ -3209,19 +3209,17 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
 
         interior_score = analysis_res['interior_score']
         layout_score = analysis_res['layout_score']
+        item._image_analysis = analysis_res
 
         price_stage2 = await sync_to_async(predict_second_stage)(item, interior_score, layout_score)
         ratio = (price_stage2 / asking_price) if asking_price > 0 else 0.0
         investment_score = min(100.0, max(0.0, ratio * 50.0))
 
         eval_record.second_stage_predicted_price = price_stage2
+        eval_record.investment_score = investment_score
+        eval_record.apply_image_analysis(analysis_res)
         eval_record.interior_score = interior_score
         eval_record.layout_score = layout_score
-        eval_record.investment_score = investment_score
-        eval_record.plot_shape_type = analysis_res['plot_shape_type']
-        eval_record.plot_shape_description = analysis_res['plot_shape_description']
-        eval_record.maintenance_score = analysis_res['maintenance_score']
-        eval_record.maintenance_comment = analysis_res['maintenance_comment']
         eval_record.analysis_status = "completed"
         eval_record.analyzed_at = timezone.now()
 

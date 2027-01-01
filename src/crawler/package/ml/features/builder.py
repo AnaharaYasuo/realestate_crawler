@@ -19,6 +19,7 @@ from .building import (
 )
 from .bias_correction import calculate_bias_correction_features
 from .feature_sets import FEATURE_SETS
+from .image_features import extract_stage2_image_features
 from .land_valuation_extras import LandValuationContext, extract_land_valuation_extras
 from .legal_furuya import (
     _extract_combined_text_for_prop,
@@ -324,6 +325,7 @@ def build_features(property_obj, property_type, base_date=None, mkt_comparison_m
     feats.update(shape_feats)
     feats.update(legal_furuya_feats)
     feats.update(bm_amenity_feats)
+    feats.update(extract_stage2_image_features(property_obj))
     feats.update(
         extract_mansion_and_apartment_quality_features(
             property_obj=property_obj,
