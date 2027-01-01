@@ -152,8 +152,11 @@ def get_evaluation_and_duplicate_caches(
 
     last_pk = 0
     while True:
+        def _fetch_next(lp: int = last_pk) -> list[tuple[Any, ...]]:
+            return _fetch_eval_cache_chunk(property_types, lp)
+
         rows = _execute_with_db_retry(
-            lambda lp=last_pk: _fetch_eval_cache_chunk(property_types, lp),
+            _fetch_next,
             label=f"get_eval_cache_chunk(pk>{last_pk})",
         )
         if not rows:
@@ -292,7 +295,7 @@ def _process_model_chunk(
         results = []
         for obj, feat in zip(objs, features_chunk):
             pk_val = getattr(obj, "pk", None)
-            item_info = pk_map.get(pk_val)
+            item_info = pk_map.get(int(pk_val)) if pk_val is not None else None
             if item_info is None:
                 continue
             _, _, price_man, page_url = item_info

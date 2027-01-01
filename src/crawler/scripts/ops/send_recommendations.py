@@ -1458,7 +1458,7 @@ def _check_category_extended_thresholds(cat_key: str, cat_cfg: Any, prop: Any) -
     # 5. 築年数上限 (chikunengetsu)
     if cat_cfg.max_building_age_years is not None:
         built_date = getattr(prop, "chikunengetsu", None)
-        if hasattr(built_date, "year"):
+        if built_date is not None and hasattr(built_date, "year"):
             age_years = max(0, datetime.date.today().year - int(built_date.year))
             if age_years > cat_cfg.max_building_age_years:
                 return f"{cat_key} building_age > {cat_cfg.max_building_age_years}年"
@@ -1966,7 +1966,9 @@ def _select_multi_track_recommendations(
     ordered_urls: list[str] = []
 
     def _register(entry: tuple) -> None:
-        url = getattr(entry[1], "property_url", None) or getattr(entry[2], "pageUrl", "")
+        url = str(getattr(entry[1], "property_url", None) or getattr(entry[2], "pageUrl", "") or "")
+        if not url:
+            return
         if url not in selected_by_url:
             selected_by_url[url] = entry
             ordered_urls.append(url)
@@ -2560,22 +2562,22 @@ def _build_candidate_track_include_q(cfg: RecommendationFilterSettings):
 
     clauses = []
     bargain_cfg = cfg.get_track(TRACK_ASSET_BARGAIN)
-    if bargain_cfg.enabled:
+    if bargain_cfg is not None and bargain_cfg.enabled:
         clauses.append(Q(is_first_stage_passed=True))
 
     high_cf_cfg = cfg.get_track(TRACK_HIGH_CF)
-    if high_cf_cfg.enabled:
+    if high_cf_cfg is not None and high_cf_cfg.enabled:
         cf_q = _build_high_cf_include_q(high_cf_cfg)
         if cf_q:
             clauses.append(cf_q)
 
     sekisan_cfg = cfg.get_track(TRACK_SEKISAN_OVER)
-    if sekisan_cfg.enabled:
+    if sekisan_cfg is not None and sekisan_cfg.enabled:
         min_sekisan = sekisan_cfg.min_sekisan_ratio_pct or 100.0
         clauses.append(Q(sekisan_ratio__gte=min_sekisan))
 
     drop_cfg = cfg.get_track(TRACK_PRICE_DROP)
-    if drop_cfg.enabled:
+    if drop_cfg is not None and drop_cfg.enabled:
         price_drop_subq = PropertyPriceHistory.objects.filter(
             property_url=OuterRef("property_url"),
             new_price__lt=F("old_price"),
@@ -3012,9 +3014,10 @@ def send_recommendations(
     matched_candidates = []
 
     prop_lookup = batch_resolve_properties(candidates)
+    price_drop_track = active_cfg.get_track(TRACK_PRICE_DROP)
     price_drop_lookup = (
         _prefetch_price_drop_stats([c.property_url for c in candidates if getattr(c, "property_url", None)])
-        if active_cfg.get_track(TRACK_PRICE_DROP) and active_cfg.get_track(TRACK_PRICE_DROP).enabled
+        if price_drop_track is not None and price_drop_track.enabled
         else {}
     )
 

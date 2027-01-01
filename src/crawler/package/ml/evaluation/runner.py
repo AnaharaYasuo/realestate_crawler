@@ -85,9 +85,9 @@ def _run_stage2_for_completed_in_chunk(chunk: list[Any], existing_eval_map: dict
     """チャンク内の画像解析完了済み物件をまとめて再取得し、Stage 2 推論を実行する。"""
     completed_url_to_prop: dict[str, Any] = {}
     for prop_obj in chunk:
-        p_url = getattr(prop_obj, "pageUrl", None) or getattr(prop_obj, "url", None)
+        p_url = str(getattr(prop_obj, "pageUrl", None) or getattr(prop_obj, "url", None) or "")
         ev = existing_eval_map.get(p_url) if p_url else None
-        if ev is not None and getattr(ev, "analysis_status", None) == "completed":
+        if p_url and ev is not None and getattr(ev, "analysis_status", None) == "completed":
             completed_url_to_prop[p_url] = prop_obj
     if not completed_url_to_prop:
         return
