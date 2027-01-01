@@ -1698,13 +1698,28 @@ class KenbiyaParserBase(ParserBase):
             parent = tr.find_parent("table")
             if parent and self._is_excluded_spec_container(parent):
                 continue
-            th, td = tr.find("th"), tr.find("td")
-            if th and td:
+            ths = tr.find_all("th")
+            tds = tr.find_all("td")
+            for th, td in zip(ths, tds):
                 key = th.get_text(strip=True)
                 val = td.get_text(" ", strip=True)
                 cleaned_val = self._clean_spec_value(val)
                 if key and cleaned_val and key not in specs:
                     specs[key] = cleaned_val
+
+    @staticmethod
+    def _extract_soukosu_from_specs(specs: dict) -> int | None:
+        """総戸数を専用スペック項目（総戸数/戸数）または建物構造/階数表記から抽出する (Issue #2793)。"""
+        direct = specs.get("総戸数", "") or specs.get("戸数", "")
+        if direct:
+            m_direct = re.search(r"(\d+)", direct)
+            if m_direct and int(m_direct.group(1)) > 0:
+                return int(m_direct.group(1))
+        combined_struct = specs.get(STRUCTURE_FLOOR, "") or specs.get(STRUCTURE_TEXT, "")
+        m_struct = re.search(SOUKOSU_REGEX, combined_struct)
+        if m_struct and int(m_struct.group(1)) > 0:
+            return int(m_struct.group(1))
+        return None
 
     def _get_specs(self, response: BeautifulSoup) -> dict:
         """dl > dt / dd または table から key-value スペック辞書を構築"""
@@ -2073,11 +2088,10 @@ class KenbiyaParserBase(ParserBase):
         item.chikunengetsu = self._parseChikunengetsu(response, specs)
         item.chikunengetsuStr = specs.get("築年月", "")
 
-        raw_kouzou = specs.get(STRUCTURE_TEXT, "") or specs.get(STRUCTURE_FLOOR, "")
         item.kouzou = self._parseKouzou(response, specs)
-        soukosu_match = re.search(SOUKOSU_REGEX, raw_kouzou)
-        if soukosu_match:
-            item.soukosu = int(soukosu_match.group(1))
+        soukosu_val = self._extract_soukosu_from_specs(specs)
+        if soukosu_val is not None:
+            item.soukosu = soukosu_val
             item.soukosuStr = f"{item.soukosu}戸"
 
         item.tochiMenseki = self._parseTochiMenseki(response, specs)
@@ -2215,9 +2229,7 @@ class KenbiyaMansionParser(KenbiyaParserBase, MansionParserBase):
 
     def _parseSouKosu(self, response: BeautifulSoup, specs=None):
         specs = specs or self._get_specs(response)
-        val = specs.get(STRUCTURE_FLOOR, "") or specs.get("総戸数", "")
-        m = re.search(SOUKOSU_REGEX, val)
-        return int(m.group(1)) if m else None
+        return self._extract_soukosu_from_specs(specs)
 
     def _parseDirection(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)

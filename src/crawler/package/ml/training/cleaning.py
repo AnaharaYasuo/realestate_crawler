@@ -23,9 +23,35 @@ def _is_non_detail_listing_url(url: object) -> bool:
     url_str = str(url or "").strip().lower()
     if not url_str:
         return False
+    from package.ml.pickup_quality_guard import is_non_detail_listing_url
+
+    if is_non_detail_listing_url(url_str):
+        return True
     if any(token in url_str for token in _NON_DETAIL_PATH_TOKENS):
         return True
     return bool(_KENBIYA_LIST_PREFIX_RE.search(url_str) and not _KENBIYA_DETAIL_ID_RE.search(url_str))
+
+
+def _filter_apartment_structural_anomalies(df: pd.DataFrame, ptype: str) -> pd.DataFrame:
+    """一棟アパート学習データから土地=建物面積一致・戸当たり面積破綻の異常行を除外する (Issue #2793)。"""
+    if ptype != "apartment" or len(df) == 0:
+        return df
+    keep = pd.Series(True, index=df.index)
+    if "tochi_menseki" in df.columns and "area" in df.columns:
+        tochi = pd.to_numeric(df["tochi_menseki"], errors="coerce").fillna(0.0)
+        area = pd.to_numeric(df["area"], errors="coerce").fillna(0.0)
+        same_area_mask = (tochi > 0.0) & (area > 0.0) & ((tochi - area).abs() < 0.01)
+        keep = keep & (~same_area_mask)
+    if "total_units" in df.columns and "area" in df.columns:
+        units = pd.to_numeric(df["total_units"], errors="coerce").fillna(0.0)
+        area = pd.to_numeric(df["area"], errors="coerce").fillna(0.0)
+        invalid_unit_area = (units >= 4.0) & (area > 0.0) & ((area / units.clip(lower=1.0)) < 8.0)
+        keep = keep & (~invalid_unit_area)
+    if not keep.all():
+        removed = int((~keep).sum())
+        logger.info("  [ApartmentAnomaly] Removed %d structurally anomalous apartment records.", removed)
+        return df[keep].copy()
+    return df
 
 
 def _resolve_reference_land_man(df: pd.DataFrame) -> pd.Series | None:
@@ -171,6 +197,7 @@ def clean_training_data(df: pd.DataFrame, ptype: str) -> pd.DataFrame:
 
     # 0. 共有持分のみ売買・底地のみ等の特殊取引および店舗ビル住所汚染・自治体欠損除外 (Issue #1360, Issue #1369)
     df_work = _exclude_special_and_contaminated_records(df)
+    df_work = _filter_apartment_structural_anomalies(df_work, ptype)
 
     # 1. 物理的な異常値の機械的除外
     min_area = 10.0 if ptype == "mansion" else 5.0

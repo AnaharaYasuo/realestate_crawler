@@ -1830,6 +1830,17 @@ class TokyuInvestmentApartmentParser(TokyuInvestmentParser, InvestmentParserBase
         if TOKYU_TOCHI_PATH in page_url or TOKYU_KODATE_PATH in page_url:
             raise SkipPropertyException(f"Non-apartment URL in TokyuInvestmentApartmentParser: {page_url}")
         item = super()._parsePropertyDetailPage(item, response)
+        if (
+            getattr(item, "tatemonoMenseki", None) is not None
+            and getattr(item, "soukosu", None) is not None
+            and int(item.soukosu) >= 4
+            and float(item.tatemonoMenseki) > 0
+            and (float(item.tatemonoMenseki) / float(item.soukosu)) < 8.0
+        ):
+            raise SkipPropertyException(
+                f"TokyuInvestmentApartment single-unit area/units mismatch "
+                f"(area={item.tatemonoMenseki}, units={item.soukosu}): {page_url}"
+            )
         item.propertyType = "Apartment"
         return item
 

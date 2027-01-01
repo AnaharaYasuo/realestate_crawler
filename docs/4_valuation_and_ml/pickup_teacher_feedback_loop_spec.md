@@ -180,5 +180,25 @@ evaluation_id	teacher_verdict	teacher_score	teacher_fair_price_man	failure_layer
 3. **教師妥当価格ベースの ML バイアス補正 (`daily_feedback.compute_teacher_price_bias_table`)**:
    - 教師フィードバックの `teacher_fair_price_man / ml_predicted_price_man` から種別別 Empirical-Bayes 補正係数を算出するクローズドループ基盤を追加。
 
+---
+
+## 9. Round 4-A ML 特徴量拡張・学習データクレンジング・パーサー抽出精度向上仕様 (Issue #2793)
+
+ダミー値による欠損埋めは行わず、パーサーの実データ抽出精度向上と ML 特徴量・学習データ品質の改善を同時に実施する：
+
+1. **ML 特徴量セット拡張 (`features/feature_sets.py`, `features/building.py`, `features/builder.py`, `features/legal_furuya.py`)**:
+   - `_MANSION_FIRST` へ 10 特徴量を追加: `is_leasehold`, `monthly_land_rent`, `land_rent_liability`, `has_psychological_defect`, `has_negative_special_condition`, `hoa_per_sqm`, `total_units`, `is_owner_change`, `is_self_managed`, `is_terrace_or_townhouse`。
+   - `_APARTMENT_FIRST` へ 4 特徴量を追加: `total_units`, `area_per_unit`, `occupancy_rate_est`, `land_to_building_area_ratio`。
+   - `_COMBINED_TEXT_ATTRS` へ `kanriKeitai`, `managementType`, `management_type`, `torihikiTaiyo`, `tochiKenri`, `landRight`, `kenri`, `soukosuStr`, `soukosu` を追加し、テキスト由来属性の取りこぼしを解消。
+   - 未取得項目に対して架空のダミー定数は補完せず、実測値のみを特徴量化（未取得時は `0.0`）。
+2. **学習データクレンジング強化 (`training/cleaning.py`)**:
+   - `_is_non_detail_listing_url` で `pickup_quality_guard.is_non_detail_listing_url` を共通利用し、`nomu.com/pro/special/` 等の特集・検索一覧ページを学習データから完全除外。
+   - `apartment` 学習データから、土地面積と建物面積が完全一致する異常行（`abs(tochi_menseki - area) < 0.01`）および戸当たり面積が物理的に破綻した区分混入行（`total_units >= 4` かつ `area / total_units < 8.0`）を除外。
+3. **パーサー実データ抽出精度向上 (`kenbiyaParser.py`, `tokyuParser.py`)**:
+   - `kenbiyaParser.py` の `_parse_tr_specs` で 1 行に複数組ある `<th>/<td>` ペアを全件走査するよう修正（4 列スペック表の 2 組目欠損バグ解消）。
+   - `kenbiyaParser.py` の一棟アパート・区分マンション双方で `specs["総戸数"]` / `specs["戸数"]` 単独表記（例: `"12戸"`）からも `soukosu` を正確に抽出。
+   - `tokyuParser.py` の `TokyuInvestmentApartmentParser` で戸当たり面積破綻（区分専有面積＋棟総戸数の混入）を `SkipPropertyException` で遮断。
+
+
 
 
