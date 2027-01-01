@@ -197,6 +197,86 @@ def calculate_kanri_and_lifespan(property_obj: Any, chikunen: float) -> tuple[in
     return kanrihi, syuzen, kouzou_str, kouzou_lifespan_ratio
 
 
+_TOTAL_UNITS_TEXT_RE = re.compile(r"(?:総戸数|全戸数|戸数)[\s:：]{0,4}(\d{1,5})戸?")
+_OWNER_CHANGE_RE = re.compile(r"オーナーチェンジ|賃貸中|現況賃貸中|サブリース|家賃保証")
+_TERRACE_NEGATION_RE = re.compile(r"(?:連棟式?|テラスハウス|タウンハウス|長屋)(?:では|じゃ)(?:ない|ありません|ございません)")
+_TERRACE_RE = re.compile(r"テラスハウス|タウンハウス|連棟|長屋")
+
+
+def _safe_positive_ratio(numerator: float, denominator: float, digits: int = 2) -> float:
+    if numerator > 0.0 and denominator > 0.0:
+        return round(numerator / denominator, digits)
+    return 0.0
+
+
+def extract_total_units(property_obj: Any, combined_text: str, bm_obj: Any = None) -> float:
+    """総戸数を構造化属性・建物マスタ・テキストから抽出する（未取得時はダミー値を使わず 0.0）。"""
+    for attr in ("soukosu", "totalUnits", "total_units", "kosu"):
+        val = safe_float(_get_attr(property_obj, attr, None), None)
+        if val is not None and val > 0.0:
+            return float(int(val))
+    if bm_obj is not None:
+        bm_units = safe_float(getattr(bm_obj, "total_units", None), None)
+        if bm_units is not None and bm_units > 0.0:
+            return float(int(bm_units))
+    if combined_text:
+        m = _TOTAL_UNITS_TEXT_RE.search(combined_text)
+        if m:
+            parsed = int(m.group(1))
+            if parsed > 0:
+                return float(parsed)
+    return 0.0
+
+
+def _first_positive_float(property_obj: Any, attrs: tuple[str, ...]) -> float | None:
+    for attr in attrs:
+        v = safe_float(_get_attr(property_obj, attr, None), None)
+        if v is not None and v > 0.0:
+            return v
+    return None
+
+
+def _extract_occupancy_rate_est(property_obj: Any) -> float:
+    """現況利回り / 満室想定利回りから稼働率推定値を算出する（欠損時は 0.0）。"""
+    cur_y = _first_positive_float(property_obj, ("genkyoRimawari", "current_yield", "currentYield"))
+    exp_y = _first_positive_float(
+        property_obj, ("manshitsuRimawari", "rimawari", "grossYield", "expected_yield", "expectedYield")
+    )
+    if cur_y is not None and exp_y is not None:
+        return round(min(1.0, max(0.0, cur_y / exp_y)), 4)
+    return 0.0
+
+
+def extract_mansion_and_apartment_quality_features(
+    property_obj: Any,
+    combined_text: str,
+    area: float,
+    tatemono_area: float,
+    tochi_area: float,
+    kanrihi: float,
+    syuzen: float,
+    bm_lookup: dict | None = None,
+) -> dict[str, float]:
+    """区分マンション・一棟アパートの価格決定特徴量を実データから算出する (Issue #2793)。"""
+    bm_obj = resolve_building_master_obj(property_obj, bm_lookup)
+    total_units = extract_total_units(property_obj, combined_text, bm_obj=bm_obj)
+
+    text = combined_text or ""
+    hoa_total = float(kanrihi or 0.0) + float(syuzen or 0.0)
+    sanitized_terrace = _TERRACE_NEGATION_RE.sub("", text)
+
+    return {
+        "total_units": total_units,
+        "hoa_per_sqm": _safe_positive_ratio(hoa_total, float(area or 0.0), 2),
+        "is_owner_change": 1.0 if _OWNER_CHANGE_RE.search(text) else 0.0,
+        "is_self_managed": 1.0 if "自主管理" in text else 0.0,
+        "is_terrace_or_townhouse": 1.0 if _TERRACE_RE.search(sanitized_terrace) else 0.0,
+        "area_per_unit": _safe_positive_ratio(float(tatemono_area or 0.0), total_units, 2),
+        "occupancy_rate_est": _extract_occupancy_rate_est(property_obj),
+        "land_to_building_area_ratio": _safe_positive_ratio(float(tochi_area or 0.0), float(tatemono_area or 0.0), 4),
+    }
+
+
 _calculate_kanri_and_lifespan = calculate_kanri_and_lifespan
 _prefetch_building_masters = prefetch_building_masters
 _extract_building_master_and_amenity_features = extract_building_master_and_amenity_features

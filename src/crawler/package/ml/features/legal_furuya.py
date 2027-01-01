@@ -15,9 +15,12 @@ def _get_attr(obj: Any, name: str, default: Any = None) -> Any:
 
 _COMBINED_TEXT_ATTRS: tuple[str, ...] = (
     'raw_html', 'rawHtml', 'detail_html', 'page_html',
-    'tochikenri', 'biko', 'kuiki', 'urbanPlanning', 'cityPlanning', 'toshiKeikaku',
+    'tochikenri', 'tochiKenri', 'landRight', 'kenri',
+    'biko', 'kuiki', 'urbanPlanning', 'cityPlanning', 'toshiKeikaku',
     'youtoChiiki', 'chimoku', 'chimokuChisei', 'propertyName', 'setsudou', 'roadStructure', 'douro',
     'notes', 'bikou', 'remarks', 'note', 'genkyo', 'currentStatus', 'kenchikuJoken',
+    'kanriKeitai', 'managementType', 'management_type', 'torihikiTaiyo',
+    'soukosuStr', 'soukosu',
     'chisei', 'boukaChiiki', 'chiikiChiku', 'saikenchiku',
     'setsubi', 'equipment', 'facilities', 'gas', 'suidou', 'gesui', 'sokuryo',
 )
