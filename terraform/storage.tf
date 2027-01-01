@@ -141,3 +141,14 @@ resource "google_storage_bucket" "property_images_dedicated" {
 
   depends_on = [google_project_service.enabled_services]
 }
+
+
+import {
+  id = "realestate-artifacts-${var.project_id}-${var.environment}"
+  to = google_storage_bucket.artifacts
+}
+
+import {
+  id = "realestate-property-images-${var.project_id}-${var.environment}"
+  to = google_storage_bucket.property_images_dedicated
+}

@@ -241,6 +241,15 @@ class Century21BaseParser(ParserBase):
         item.traffic = self._parseTransport1(response, specs)
         self._populateTraffic(item, item.traffic)
 
+    def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]:
+        """物件詳細 HTML のギャラリー画像 URL 配列を抽出する。"""
+        return self._extract_scoped_image_urls(
+            response,
+            page_url,
+            container_selectors=('ul.imagegallery--list figure.imagegallery--img', '.imagegallery-modal--img'),
+            url_include_substrings=('/buy_images/',),
+        )
+
 
 class Century21MansionParser(Century21BaseParser, MansionParserBase):
     CATEGORY_SLUG = "mansion"

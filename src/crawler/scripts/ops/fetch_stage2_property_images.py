@@ -112,7 +112,14 @@ def resolve_image_candidates_for_evaluation(
     if not html_bytes:
         return []
     soup = BeautifulSoup(html_bytes, "html.parser")
-    candidates = extract_clean_image_candidates(soup, prop_url, max_images=max_images)
+    parser = None
+    try:
+        from package.utils.url_router import UrlRouter
+
+        parser = UrlRouter.create_parser(prop_url)
+    except Exception:  # noqa: BLE001
+        parser = None
+    candidates = extract_clean_image_candidates(soup, prop_url, max_images=max_images, parser=parser)
     if candidates:
         save_property_image_source(prop_url, eval_obj.company, eval_obj.property_type, candidates)
     return candidates[:max_images]

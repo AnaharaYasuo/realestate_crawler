@@ -554,3 +554,12 @@ class ReguideInvestmentParser(InvestmentParser):
             ):
                 urls.add(abs_url)
         return sorted(urls)
+
+    def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]:
+        """物件詳細 HTML のギャラリー画像 URL 配列を抽出する。"""
+        return self._extract_scoped_image_urls(
+            response,
+            page_url,
+            container_selectors=('ul#gallery', 'div.obj_main_photo'),
+            url_include_substrings=('/estates/',),
+        )

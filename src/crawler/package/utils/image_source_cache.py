@@ -23,12 +23,19 @@ def extract_clean_image_candidates(
     page_url: str,
     *,
     max_images: int = MAX_CACHED_IMAGE_URLS,
+    parser: Any = None,
 ) -> list[dict[str, str]]:
-    """BeautifulSoup からクレンジング・重複除去済みの画像 URL 配列を抽出する（HTTP アクセスなし）。"""
+    """BeautifulSoup からクレンジング・重複除去済みの画像 URL 配列を抽出する（HTTP アクセスなし）。
+
+    parser が渡された場合は共通契約 ``parser.parse_image_urls(soup, page_url)`` を優先利用する。
+    """
     if soup is None or not page_url:
         return []
-    raw_images = extract_images_from_soup(soup, page_url)
-    cleaned = clean_images(raw_images)
+    if parser is not None and hasattr(parser, "parse_image_urls"):
+        cleaned = parser.parse_image_urls(soup, page_url) or []
+    else:
+        raw_images = extract_images_from_soup(soup, page_url)
+        cleaned = clean_images(raw_images)
     seen: set[str] = set()
     unique: list[dict[str, str]] = []
     for entry in cleaned:

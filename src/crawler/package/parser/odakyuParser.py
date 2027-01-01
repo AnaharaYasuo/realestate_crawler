@@ -321,6 +321,21 @@ class OdakyuParser(ParserBase):
                     images.append(full_url)
         return images
 
+    def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]:
+        """小田急詳細ページのギャラリー画像 URL 配列を抽出する。"""
+        from package.utils.image_handler import clean_images
+
+        items = self._extract_scoped_image_urls(
+            response,
+            page_url,
+            container_selectors=("ul#carouselPhoto", "ul#photoZoomMain", ".photo", ".slideWrap", ".mainPhoto"),
+            url_include_substrings=("miraie-net.com",),
+        )
+        if items:
+            return items
+        raw = self._parseImages(response) or []
+        return clean_images([{"url": u, "label": ""} for u in raw if u])
+
 class OdakyuMansionParser(OdakyuParser, MansionParserBase):
     def _parseRights(self, response, specs=None):
         return super()._parseRights(response, specs)

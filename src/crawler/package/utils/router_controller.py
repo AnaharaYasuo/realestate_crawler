@@ -159,11 +159,19 @@ def reconnect_router_pppoe(
 
             # Reload VPN policy routing so it immediately updates its table with the interface
             if result["success"]:
-                page.evaluate("""async () => {
-                    const fs = await L.resolveDefault(L.require('fs'));
-                    return await fs.exec('/etc/init.d/vpn-policy-routing', ['restart']);
-                }""")
-                logger.info("PPPoE reconnect succeeded. %s -> %s (VPR rules reloaded)", result["previous_ip"], result["new_ip"])
+                try:
+                    page.evaluate("""async () => {
+                        const fs = await L.resolveDefault(L.require('fs'));
+                        return await fs.exec('/etc/init.d/vpn-policy-routing', ['reload']);
+                    }""")
+                    logger.info("PPPoE reconnect succeeded. %s -> %s (VPR rules reloaded)", result["previous_ip"], result["new_ip"])
+                except Exception as vpr_err:
+                    logger.warning(
+                        "PPPoE reconnect succeeded (%s -> %s), but VPR reload timed out/failed (non-fatal): %s",
+                        result["previous_ip"],
+                        result["new_ip"],
+                        vpr_err,
+                    )
             else:
                 logger.warning("PPPoE interface did not come up within timeout.")
 

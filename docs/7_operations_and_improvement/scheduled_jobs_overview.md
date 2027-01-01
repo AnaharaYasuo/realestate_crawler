@@ -102,3 +102,18 @@ flowchart TD
   2. HTTP `429` / `RESOURCE_EXHAUSTED` / `quota exceeded` 発生時は、即座に有料キーへ切替せず**指数バックオフ（`1s → 2s → 4s`…）**で同一キーをリトライ（既定 3 回）
   3. リトライ上限を超過した場合のみ `GEMINI_API_KEY` へ自動フォールバック
   4. レート制限以外のエラーは即座に送出
+
+
+---
+
+## 5. 全36サイト画像 URL 抽出契約・統一配線（Issue #2831）
+
+- **基底契約**: `src/crawler/package/parser/baseParser.py` の `ParserBase` に以下を定義。
+  - `@abstractmethod def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]`
+  - `def _extract_scoped_image_urls(...)`: `response.select()` で指定ギャラリーコンテナ内のみ走査（未一致時は全体フォールバックせず空配列を返却し、他物件サムネイルやバナー混入を防止）
+  - `def parse_image_urls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]`: URL 正規化・重複除去済み配列を返却
+- **対象**: `baseParser.py` を除く全 36 サイト（156 クラスすべてで実装・継承済み）。
+- **共用箇所**:
+  1. **通常クロール時**: `api.py` (`_cache_property_image_urls`) → `extract_clean_image_candidates(..., parser=parser)` → `PropertyImageSource` 保存
+  2. **Stage 2 後追い取得時**: `fetch_stage2_property_images.py` (`resolve_image_candidates_for_evaluation`) → キャッシュ未登録時のみ詳細 HTML を取得 → 同一の `parser.parse_image_urls()` で抽出 → `PropertyImageSource` 保存 → 画像取得・512px JPEG 圧縮・GCS 保存
+- **GCS バケット import 補正（Issue #2833）**: `terraform/storage.tf` に既存バケット `artifacts` / `property_images_dedicated` の `import` ブロックを追加し、`Deploy Production` の 409 conflict を解消。

@@ -1193,6 +1193,15 @@ class AthomeParser(ParserBase):
         pstr = self._parsePriceStr(response, specs)
         return converter.parse_price(pstr) or 0
 
+    def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]:
+        """物件詳細 HTML のギャラリー画像 URL 配列を抽出する。"""
+        return self._extract_scoped_image_urls(
+            response,
+            page_url,
+            container_selectors=('.swiper-slide__image', '.main-slide'),
+            url_include_substrings=('/image_files/path/',),
+        )
+
 class AthomeMansionParser(AthomeParser, MansionParserBase):
     def _parseRights(self, response, specs=None):
         return super()._parseRights(response, specs)
