@@ -35,6 +35,7 @@ from bs4 import BeautifulSoup
 from PIL import Image
 
 from package.models.evaluation import PropertyEvaluation, PropertyImage, PropertyImageSource
+from package.utils.batch_image_pipeline import DELIVERABLE_ANALYSIS_STATUS
 from package.utils.crawl_jobs import is_local_image_fetch_company
 from package.utils.image_handler import verify_image_bytes
 from package.utils.image_source_cache import extract_clean_image_candidates, save_property_image_source
@@ -147,6 +148,7 @@ def fetch_and_store_images_for_evaluation(
         eval_obj, max_images=max_images, html_fetcher=http_fetcher
     )
     if not candidates:
+        mark_evaluation_no_images_completed(eval_obj)
         return 0
     if dry_run:
         return len(candidates)
@@ -161,20 +163,32 @@ def fetch_and_store_images_for_evaluation(
         storage_path = build_image_storage_path(eval_obj, idx, img_url)
         if not image_storage.upload_bytes(compressed, storage_path, content_type="image/jpeg"):
             continue
+        raw_cat = str(entry.get("category") or "exterior").strip().lower()
+        category = raw_cat if raw_cat in ("layout", "plot_plan", "exterior", "interior") else "exterior"
         PropertyImage.objects.update_or_create(
-            property_url=eval_obj.property_url,
-            image_url=img_url[:500],
+            evaluation=eval_obj,
+            image_url=img_url[:1000],
             defaults={
-                "company": eval_obj.company,
-                "property_type": eval_obj.property_type,
-                "category": str(entry.get("category") or "other")[:50],
-                "label": str(entry.get("label") or "")[:200],
-                "storage_path": storage_path,
-                "is_downloaded": True,
+                "category": category,
+                "local_path": storage_path[:500],
+                "is_cleaned": True,
             },
         )
         saved += 1
+    if saved == 0:
+        mark_evaluation_no_images_completed(eval_obj)
     return saved
+
+
+def mark_evaluation_no_images_completed(eval_obj: PropertyEvaluation) -> None:
+    """元サイトに取得可能な写真が 0 枚と確定した物件を、無画像完了状態へ遷移させる。"""
+    ext = getattr(eval_obj, "visual_extended_attributes", None)
+    updated_ext = dict(ext) if isinstance(ext, dict) else {}
+    updated_ext["image_fetch_status"] = "no_images"
+    eval_obj.visual_extended_attributes = updated_ext
+    eval_obj.analysis_status = DELIVERABLE_ANALYSIS_STATUS
+    if hasattr(eval_obj, "save"):
+        eval_obj.save(update_fields=["visual_extended_attributes", "analysis_status"])
 
 
 def select_target_evaluations(
@@ -185,15 +199,18 @@ def select_target_evaluations(
     seed: int | None = None,
 ) -> list[PropertyEvaluation]:
     """画像未保存の Stage 1 通過物件（優先）＋通常物件サンプルを site_scope で絞って返す。"""
-    existing_urls = set(
-        PropertyImage.objects.filter(is_downloaded=True).values_list("property_url", flat=True)
+    existing_eval_ids = set(
+        PropertyImage.objects.exclude(local_path="").values_list("evaluation_id", flat=True)
     )
-    base_qs = PropertyEvaluation.objects.exclude(property_url__in=existing_urls).exclude(
-        property_url__isnull=True
-    ).exclude(property_url="")
+    base_qs = (
+        PropertyEvaluation.objects.exclude(id__in=existing_eval_ids)
+        .exclude(analysis_status=DELIVERABLE_ANALYSIS_STATUS)
+        .exclude(property_url__isnull=True)
+        .exclude(property_url="")
+    )
 
     stage1_rows: list[PropertyEvaluation] = []
-    for row in base_qs.filter(is_first_stage_passed=True).order_by("-discount_pct", "-id")[: max(stage1_limit * 3, 100)]:
+    for row in base_qs.filter(is_first_stage_passed=True).order_by("-p10_discount_pct", "-id")[: max(stage1_limit * 3, 100)]:
         if matches_site_scope(row.company, site_scope):
             stage1_rows.append(row)
             if len(stage1_rows) >= stage1_limit:

@@ -14,6 +14,7 @@ class Migration(migrations.Migration):
             field=models.JSONField(
                 blank=True,
                 default=dict,
+                null=True,
                 verbose_name="拡張視覚リスク属性(JSON)",
             ),
         ),

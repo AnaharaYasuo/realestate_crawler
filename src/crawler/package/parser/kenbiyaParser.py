@@ -2182,8 +2182,8 @@ class KenbiyaParserBase(ParserBase):
         return self._extract_scoped_image_urls(
             response,
             page_url,
-            container_selectors=('.property_image', '.photo_gallery', '.swiper-wrapper', '.slick-track', '#property_photo'),
-            url_include_substrings=(),
+            container_selectors=('#box_photo_gallery',),
+            url_include_substrings=('/upload/p',),
         )
 
 

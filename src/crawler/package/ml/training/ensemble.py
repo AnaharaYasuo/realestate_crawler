@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from package.ml.constants import ALGOS
+from package.ml.features.image_features import STAGE2_IMAGE_FULL_FEATURES
 from package.ml.features.land_valuation_extras import (
     refresh_anchor_log_unit_price_column,
 )
@@ -133,13 +134,18 @@ def compute_oof_chome_encoding(
     return oof_encoded.astype(np.float32)
 
 
+_STAGE2_NAN_COLS: frozenset[str] = frozenset(STAGE2_IMAGE_FULL_FEATURES) | frozenset(
+    {"interior_score", "layout_score"}
+)
+
+
 def prepare_features_and_target(
     df: pd.DataFrame, feature_cols: list[str]
 ) -> tuple[pd.DataFrame, pd.Series]:
-    """特徴量 DataFrame と目的変数 Series の生成"""
+    """特徴量 DataFrame と目的変数 Series の生成（Stage 2 画像列の欠損値は NaN を維持）"""
     for col in feature_cols:
         if col not in df.columns:
-            df[col] = 0.0
+            df[col] = np.nan if col in _STAGE2_NAN_COLS else 0.0
 
     X = df[feature_cols].copy()
     y = np.log1p(df["price"] / df["area"])
@@ -152,7 +158,7 @@ def prepare_features_and_target(
                 raise ValueError(
                     f"ML feature column '{col}' has invalid non-numeric value: {invalid_val!r}"
                 )
-            X[col] = converted.fillna(0.0)
+            X[col] = converted if col in _STAGE2_NAN_COLS else converted.fillna(0.0)
     return X.astype(np.float32), y
 
 

@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from package.ml.features import FEATURE_SETS, build_features_batch
+from package.ml.features.image_features import STAGE2_IMAGE_FULL_FEATURES
 from package.ml.features.land_valuation_extras import refresh_anchor_log_unit_price_column
 from package.ml.inference.ensemble import (
     align_features,
@@ -30,15 +31,20 @@ def detect_property_type(property_obj: Any) -> str:
     return detected
 
 
+_STAGE2_NAN_DEFAULT_COLS: frozenset[str] = frozenset(STAGE2_IMAGE_FULL_FEATURES) | frozenset(
+    {"interior_score", "layout_score"}
+)
+
+
 def prepare_df_features(
     features_list: list[dict[str, Any]] | pd.DataFrame,
     feature_cols: list[str],
 ) -> pd.DataFrame:
-    """特徴量辞書リストから DataFrame を生成し、未定義列を 0.0 で初期化 (float32 でメモリ半減)"""
+    """特徴量辞書リストから DataFrame を生成し、未定義列を初期化（Stage 2 画像列は NaN 維持、float32 でメモリ半減）"""
     df = features_list.copy() if isinstance(features_list, pd.DataFrame) else pd.DataFrame(features_list)
     for col in feature_cols:
         if col not in df.columns:
-            df[col] = 0.0
+            df[col] = np.nan if col in _STAGE2_NAN_DEFAULT_COLS else 0.0
     df = df[feature_cols].copy()
 
     # object 型列の正規化（None 等の欠損値を NaN に正規化しつつ数値化、変換不能な文字列を検出）
@@ -117,12 +123,12 @@ def attach_image_scores(
     interior_scores: list[float] | None,
     layout_scores: list[float] | None,
 ) -> None:
-    """二次推論用の室内・間取りスコアを特徴量辞書に付与"""
+    """二次推論用の室内・間取りスコアを特徴量辞書に付与（欠損時はダミー値補完せず NaN 維持）"""
     for i, g_idx in enumerate(sub_indices):
-        int_score = interior_scores[g_idx] if interior_scores and g_idx < len(interior_scores) else 3.0
-        lay_score = layout_scores[g_idx] if layout_scores and g_idx < len(layout_scores) else 3.0
-        features_list[i]["interior_score"] = float(int_score) if int_score is not None else 3.0
-        features_list[i]["layout_score"] = float(lay_score) if lay_score is not None else 3.0
+        int_score = interior_scores[g_idx] if interior_scores and g_idx < len(interior_scores) else None
+        lay_score = layout_scores[g_idx] if layout_scores and g_idx < len(layout_scores) else None
+        features_list[i]["interior_score"] = float(int_score) if int_score is not None else float("nan")
+        features_list[i]["layout_score"] = float(lay_score) if lay_score is not None else float("nan")
 
 
 def predict_batch_ensemble(

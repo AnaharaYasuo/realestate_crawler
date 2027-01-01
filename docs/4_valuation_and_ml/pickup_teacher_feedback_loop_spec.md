@@ -291,6 +291,34 @@ Stage 1 通過（日次上限 200 件/日）で保存される `PropertyImage`�
    - `analysis_status == "completed"` を「画像取得・精緻推論が完了した配信可能状態（`is_deliverable_stage2_evaluation`）」と定義する。
    - `export_pickups_to_sheet.py` は Stage 1 通過上位 **200 件**（`--stage1-limit 200`）をデフォルト対象とし、Stage 2 完了済み物件を優先して `review_queue` へ出力する。
 
+---
+
+## 16. Stage 2 E2E 本番配線・実スキーマ整合・NaN 維持・配信ゲート・残 5 サイト実 HTML 検証仕様 (Issue #2838)
+
+「画像取得 → 画像解析 → Stage 2 機械学習（学習・推論） → リコメンド配信」の E2E フローを本番稼働レベルで統合する：
+
+1. **実スキーマ整合修正**:
+   - `PropertyEvaluation.apply_image_analysis(analysis_res)` を追加し、`interior_score` / `layout_score`（非 `None` 時）と `update_from_gemini()`（基本 14 項目＋拡張 14 属性）を統一反映する。
+   - `fetch_stage2_property_images.py` / `run_stage2_image_batch.py` を `PropertyImage` の実カラム（`evaluation` FK, `local_path`, `category`, `is_cleaned`）および `PropertyEvaluation.p10_discount_pct` へ完全整合させる（`ai_label_model` は最大 64 文字）。
+   - `investmentParser.py` に欠落していた `from bs4 import BeautifulSoup` を追加し、`test_architecture_harness.py` を含めた全パーサー import 健全性を担保する。
+2. **実土地面積 `land_area_m2` の物件本体解決 (`package/ml/evaluation/stage2_inference.py`)**:
+   - `resolve_land_area_m2_for_evaluation(ev, prop_obj)` で `ev.land_area_m2` 未設定時は `batch_resolve_properties` で取得した物件本体の `tochiMenseki` / `tochi_menseki` / `land_area` / `tochiMensekiStr`（土地種別では `area` / `menseki`）を `parse_menseki` で解決し、OpenCV スケール補正へ引き渡す。
+3. **`bulk_predict_second_stage` の実パイプライン配線**:
+   - `run_second_stage_prediction_for_evaluations` を `run_stage2_image_batch.py`（`_apply_results_to_db` 適用直後）および `package/ml/evaluation/runner.py`（チャンク内 `analysis_status == "completed"` 物件のバッチ再取得後）へ配線し、`second_stage_predicted_price` / `p10_discount_pct` を更新する。Stage 2 モデル未学習・例外時は WARNING ログで安全にフォールバックする。
+   - `record_builder.py` では、既存の `analysis_status == "completed"` を `"pending"` へ戻さないよう維持する。
+4. **Stage 2 学習・推論の欠損値 `NaN` 維持と `GroupKFold` リーク防止**:
+   - `image_features.py`: 未取得・`unknown`・空文字は `float("nan")` を返し、明示的な `"none"` / `False` / `"indoor"` / `[]` のみ `0.0` とする。
+   - `data_loader.py` / `predictor.py` / `ensemble.py`: `interior_score` / `layout_score` のダミー値 `3.0` 補完および Stage 2 画像列の `0.0` 埋めを廃止して `NaN` を維持し、建物・所在地グループによる `GroupKFold` でリークなく学習する（`scikit-learn 1.9.1` の `RandomForestRegressor` を含む全モデルが `NaN` 入力に対応）。
+5. **配信可能状態ゲート (`send_recommendations.py`, `export_pickups_to_sheet.py`)**:
+   - `filter_deliverable_stage2_candidates` を `send_recommendations.py` へ配線（既定 `RECOMMENDATION_REQUIRE_STAGE2_COMPLETED=true`）。
+   - **写真 0 枚物件**: `fetch_stage2_property_images.py` で取得可能画像が 0 枚と確定した物件は `visual_extended_attributes["image_fetch_status"] = "no_images"` を記録しつつ `analysis_status = "completed"`（配信可能状態）へ遷移させ、永久保留・無限リトライを防ぐ。
+   - **初回ブートストラップ期フォールバック**: `deliverable` が 0 件かつ DB の直近 lookback 公開レコードに `analysis_status == "completed"` が 0 件の場合に限り、`RECOMMENDATION_ALLOW_STAGE1_BOOTSTRAP_FALLBACK=true`（既定）で Stage 1 候補へ安全フォールバックする。定常運用期（DB に 1 件以上 `completed` あり）では未解析物件へフォールバックしない。
+   - `export_pickups_to_sheet.py` も `is_deliverable_stage2_evaluation` で Stage 2 完了済み物件を最優先ソートする。
+6. **残り 5 サイト実 HTML 検証結果（本番 DB アクティブ詳細 URL 使用）**:
+   - `kenbiya`: GL-MT3000 `wan_pp2`（`http://192.168.8.1:8882`）経由 `curl_cffi` で `HTTP 200`（64,993 bytes）取得。既存セレクタでは 0 件だったため実 DOM `#box_photo_gallery` および `/upload/p` に修正し、バナー・コラム・ニュース除外＋重複除去 1 枚抽出・先頭画像 `HTTP 200` & `verify_image_bytes == True` を検証（終了時 `disconnect_router_pppoe` 切断済み）。
+   - `keio` / `mizuho` / `smtrc` / `sumai1`: 2027-01-02 深夜時点では全 4 社とも年末年始休業・予防的メンテナンス中（`keio`/`mizuho`/`smtrc`: HTTP 503、`sumai1`: HTTP 200 メンテ画面 0 img）。営業再開後に同一手順で再検証対象。
+
+
 
 
 
