@@ -222,8 +222,7 @@ def _extract_extended_visual_attributes(data: dict) -> dict:
     }
 
 
-def select_balanced_images_for_analysis(cleaned_images: list[dict], max_images: int = 6) -> list[dict]:
-    """ai_label (10カテゴリ) があればノイズを除外し、各重要カテゴリからバランス良く代表画像を選抜する (Issue #2813)。"""
+def _dedupe_non_noise_images(cleaned_images: list[dict]) -> list[dict]:
     seen_urls: set[str] = set()
     unique_items: list[dict] = []
     for item in cleaned_images:
@@ -233,7 +232,12 @@ def select_balanced_images_for_analysis(cleaned_images: list[dict], max_images: 
             continue
         seen_urls.add(url)
         unique_items.append(item)
+    return unique_items
 
+
+def select_balanced_images_for_analysis(cleaned_images: list[dict], max_images: int = 6) -> list[dict]:
+    """ai_label (10カテゴリ) があればノイズを除外し、各重要カテゴリからバランス良く代表画像を選抜する (Issue #2813)。"""
+    unique_items = _dedupe_non_noise_images(cleaned_images)
     if not any(item.get("ai_label") for item in unique_items):
         category_priority = {"plot_plan": 0, "layout": 1, "exterior": 2, "interior": 3}
         return sorted(unique_items, key=lambda x: category_priority.get(x.get("category", ""), 99))[:max_images]
@@ -246,19 +250,13 @@ def select_balanced_images_for_analysis(cleaned_images: list[dict], max_images: 
     selected: list[dict] = []
     used_urls: set[str] = set()
     for lbl in _BALANCED_AI_LABEL_ORDER:
-        if len(selected) >= max_images:
-            break
-        if buckets.get(lbl):
+        if len(selected) < max_images and buckets.get(lbl):
             picked = buckets[lbl].pop(0)
             selected.append(picked)
             used_urls.add(picked["url"])
 
-    for item in unique_items:
-        if len(selected) >= max_images:
-            break
-        if item["url"] not in used_urls:
-            selected.append(item)
-            used_urls.add(item["url"])
+    remaining = [item for item in unique_items if item["url"] not in used_urls]
+    selected.extend(remaining[: max(0, max_images - len(selected))])
     return selected
 
 
