@@ -752,6 +752,15 @@ class TokyuParser(ParserBase):
         if specs is None: specs = self._scrape_specs(response)
         return self._get_spec_val(specs, "階数") or self._get_spec_val(specs, "所在階") or self._get_spec_val(specs, "建物構造")
 
+    def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]:
+        """物件詳細 HTML のギャラリー画像 URL 配列を抽出する。"""
+        return self._extract_scoped_image_urls(
+            response,
+            page_url,
+            container_selectors=('button#bus_common_click_image', "li[class*='pc_imageItem']", "li[class*='sp_carouselItem']"),
+            url_include_substrings=('img.livable.co.jp', 'rue_image'),
+        )
+
 
 class TokyuMansionParser(TokyuParser, MansionParserBase):
     def _reject_non_property_url(self, url) -> None:

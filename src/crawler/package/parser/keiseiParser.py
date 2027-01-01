@@ -227,6 +227,15 @@ class KeiseiParser(ParserBase):
 
         return item
 
+    def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]:
+        """物件詳細 HTML のギャラリー画像 URL 配列を抽出する。"""
+        return self._extract_scoped_image_urls(
+            response,
+            page_url,
+            container_selectors=('div.gallery ul.detail_img_thumb_li', "div[id^='main_img']"),
+            url_include_substrings=('rims-web.com/img.php',),
+        )
+
 class KeiseiMansionParser(KeiseiParser, MansionParserBase):
     def _parsePriceStr(self, response, specs=None):
         return super()._parsePriceStr(response, specs)

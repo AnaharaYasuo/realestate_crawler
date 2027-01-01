@@ -219,6 +219,15 @@ class AfrParser(ParserBase):
                     images.append(full_url)
         return images
 
+    def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]:
+        """物件詳細 HTML のギャラリー画像 URL 配列を抽出する。"""
+        return self._extract_scoped_image_urls(
+            response,
+            page_url,
+            container_selectors=('ul.splide__list li.splide__slide', 'ul#js-gallery-modal-list'),
+            url_include_substrings=('/photo/725px/', '/photo/356px/'),
+        )
+
 class AfrMansionParser(AfrParser, MansionParserBase):
     def _parseRights(self, response, specs=None):
         return super()._parseRights(response, specs)

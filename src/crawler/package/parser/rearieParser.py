@@ -444,6 +444,17 @@ class RearieParser(ParserBase):
 
         return item
 
+    def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]:
+        """rearie 詳細ページの Swiper ギャラリーから高解像度 (_l.) 画像を優先抽出する。"""
+        items = self._extract_scoped_image_urls(
+            response,
+            page_url,
+            container_selectors=(".swiper-slide a", ".swiper-slide"),
+            url_include_substrings=("repros.jp/img/prop/",),
+        )
+        large = [it for it in items if "_l." in it.get("url", "")]
+        return large or items
+
 class RearieMansionParser(RearieParser, MansionParserBase):
     def _parsePriceStr(self, response, specs=None):
         return super()._parsePriceStr(response, specs)

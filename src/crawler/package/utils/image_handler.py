@@ -27,7 +27,10 @@ REJECT_KEYWORDS = [
     '周辺', '環境', '駅', '学校', '店舗', 'スーパー', '地図', '街なみ',
     '街並み', 'コンビニ', 'ドラッグストア', '小学校', '中学校', '病院',
     '公園', '役所', '郵便局', '銀行', 'バス停', '現地案内図',
-    '案内図', 'logo', 'map', 'banner', 'dummy', 'noimage', '担当者',
+    '案内図', 'logo', 'map', 'banner', 'dummy', 'noimage', 'noimg',
+    'loading_', 'loading.gif', 'enlarge.gif', 'facebook.com/tr',
+    'doubleclick.net', 'bat.bing.com', 'beacon', 'tr.line.me',
+    'adsct', 'analytics.twitter', 'googleadservices', '担当者',
     'ロゴ', '案内', '案内板', '看板', 'ライフインフォメーション'
 ]
 
@@ -39,6 +42,26 @@ EXTERIOR_KEYWORDS = [
     '前面道路', '接道', '擁壁', '駐車場', '現地',
 ]
 
+_PLACEHOLDER_SRC_MARKERS = ("loading", "noimage", "noimg")
+
+
+def _pick_img_src(img) -> str | None:
+    """Prefer lazy-load attributes before placeholder src values."""
+    fallback = None
+    for attr in ("data-src", "data-original", "data-lazy", "data-echo", "src"):
+        raw = img.get(attr)
+        if not raw:
+            continue
+        val = str(raw).strip()
+        if not val or val.startswith("data:"):
+            continue
+        val_lower = val.lower()
+        if attr != "src" or not any(m in val_lower for m in _PLACEHOLDER_SRC_MARKERS):
+            return val
+        if fallback is None:
+            fallback = val
+    return fallback
+
 
 def extract_images_from_soup(soup, base_url):
     """BeautifulSoupオブジェクトから画像URLとラベル（alt属性や周囲のテキスト）のリストを抽出する。"""
@@ -47,12 +70,12 @@ def extract_images_from_soup(soup, base_url):
         return images
 
     for img in soup.find_all("img"):
-        src = img.get("src") or img.get("data-src") or img.get("data-original") or img.get("data-lazy")
+        src = _pick_img_src(img)
         if not src:
             continue
 
-        full_url = urljoin(base_url, src.strip())
-        alt = img.get("alt", "").strip()
+        full_url = urljoin(base_url, src)
+        alt = (img.get("alt") or "").strip()
         parent_text = img.parent.get_text(strip=True) if img.parent else ""
         label = f"{alt} {parent_text}".strip()
 

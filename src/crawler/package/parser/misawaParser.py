@@ -549,6 +549,19 @@ class MisawaParser(ParserBase):
         target_specs = specs if specs is not None else self._get_specs(response)
         return target_specs.get(self.selectors.get('next_update_date_key', '次回更新予定日'), '')
 
+    def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]:
+        """ミサワ詳細ページの JS/CSS 埋込 rims.misawa.co.jp 画像 URL 配列を抽出する。"""
+        from package.utils.image_handler import clean_images
+
+        html_str = str(response) if response is not None else ""
+        urls = re.findall(
+            r"https?://rims\.misawa\.co\.jp/images/original/[^\s\"'<>)]+\.(?:jpg|jpeg|png|webp)",
+            html_str,
+            re.I,
+        )
+        deduped = list(dict.fromkeys(urls))
+        return clean_images([{"url": u, "label": ""} for u in deduped])
+
 
 # ========== Mansion Parser ==========
 class MisawaMansionParser(MisawaParser, MansionParserBase):
