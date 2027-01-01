@@ -2685,7 +2685,7 @@ def _fetch_recommendation_candidates(
                 seen_ids.add(rec.id)
                 combined_candidates.append(rec)
 
-    if len(combined_candidates) < limit:
+    if not include_slack_notified and len(combined_candidates) < limit:
         remaining_limit = limit - len(combined_candidates)
         fallback_rows = _execute_candidate_query_with_retry(
             lambda: _build_base_qs().exclude(id__in=seen_ids).order_by('-analyzed_at', '-id')[:remaining_limit],
