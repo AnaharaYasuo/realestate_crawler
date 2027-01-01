@@ -263,6 +263,46 @@ def resolve_residual_bias_factor(
     return global_val if global_val is not None else 1.0
 
 
+def compute_teacher_price_bias_table(
+    teacher_records: list[dict[str, Any]],
+    *,
+    min_samples: int = 5,
+    shrinkage: float = 15.0,
+    clip_range: tuple[float, float] = (0.55, 1.10),
+) -> dict[str, dict[str, Any]]:
+    """
+    ブラウザ Gemini 教師フィードバック（teacher_fair_price_man / ml_predicted_price_man）から、
+    種別別の Empirical-Bayes 平滑化済み過大予測バイアス補正テーブルを算出する (Issue #2791)。
+    """
+    lo, hi = clip_range
+    by_ptype: dict[str, list[float]] = {}
+    for rec in teacher_records:
+        ptype = str(rec.get("property_type") or "").strip().lower()
+        fair = _to_positive_float(rec.get("teacher_fair_price_man"))
+        pred = _to_positive_float(rec.get("ml_predicted_price_man"))
+        if not ptype or fair is None or pred is None:
+            continue
+        ratio = fair / pred
+        if 0.15 <= ratio <= 3.0:
+            by_ptype.setdefault(ptype, []).append(ratio)
+
+    result: dict[str, dict[str, Any]] = {}
+    for ptype, ratios in by_ptype.items():
+        if len(ratios) < min_samples:
+            continue
+        raw_med = float(np.median(ratios))
+        n = float(len(ratios))
+        smoothed = (n * raw_med + shrinkage * 1.0) / (n + shrinkage)
+        factor = round(float(np.clip(smoothed, lo, hi)), 4)
+        result[ptype] = {
+            "global": factor,
+            "areas": {},
+            "sample_count": len(ratios),
+            "raw_median_ratio": round(raw_med, 4),
+        }
+    return result
+
+
 def evaluate_champion_challenger(
     ptype: str,
     stage_key: str,

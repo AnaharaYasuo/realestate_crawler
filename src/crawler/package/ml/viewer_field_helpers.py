@@ -119,10 +119,15 @@ def _extract_units(prop: Any) -> int | None:
     return None
 
 
-def _extract_age_years(prop: Any) -> int | None:
+def _extract_age_years(prop: Any, *, property_type: str = "") -> int | None:
+    """築年数を抽出する。土地(tochi)や築年数欠損時は築20年へ誤補完せず None を返す (Issue #2788)。"""
+    if str(property_type or "").lower() == "tochi":
+        return None
     raw_date = getattr(prop, "chikunengetsu", None)
     raw_str = getattr(prop, "chikunengetsuStr", None)
-    parsed = parse_chikunen(raw_date or raw_str)
+    if not raw_date and not raw_str:
+        return None
+    parsed = parse_chikunen(raw_date or raw_str, default=None)
     if parsed is None:
         return None
     try:
@@ -262,10 +267,11 @@ def _build_index_defaults(
 
     is_notified = bool(getattr(eval_rec, "is_slack_notified", False))
     normalized_tracks, primary_track = _extract_pickup_tracks(eval_rec, is_notified)
+    normalized_ptype = normalize_viewer_property_type(eval_rec.property_type, prop)
 
     return {
         "company": _to_str(eval_rec.company, 50).lower(),
-        "property_type": normalize_viewer_property_type(eval_rec.property_type, prop),
+        "property_type": normalized_ptype,
         "property_id": eval_rec.property_id,
         "property_name": _to_str(getattr(prop, "propertyName", ""), 255),
         "page_url": _to_str(getattr(prop, "pageUrl", None) or eval_rec.property_url, 500),
@@ -278,7 +284,7 @@ def _build_index_defaults(
         "walk_min": _to_int(getattr(prop, "railwayWalkMinute1", None)),
         "station_passenger_volume": station_passenger_volume,
         "structure": _normalize_structure(getattr(prop, "kouzou", "")),
-        "age_years": _extract_age_years(prop),
+        "age_years": _extract_age_years(prop, property_type=normalized_ptype),
         "units": _extract_units(prop),
         "land_area_m2": _to_float(getattr(prop, "tochiMenseki", None)),
         "building_area_m2": building_area,

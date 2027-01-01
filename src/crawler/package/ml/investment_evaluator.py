@@ -59,13 +59,14 @@ def _parse_era_year(chikunen_str: str, current_year: int):
                 return max(0, current_year - (base_year + offset))
     return None
 
-def parse_chikunen(chikunengetsu_date_or_str):
+def parse_chikunen(chikunengetsu_date_or_str, *, default: int | None = 20):
     """
     築年数を算出する。
     日付型または文字列から経過年数を計算。
+    default=None を指定すると欠損・パース不能時に 20 へ補完せず None を返す (Issue #2788)。
     """
     if not chikunengetsu_date_or_str:
-        return 20  # 不明な場合は築20年と仮定
+        return default
         
     current_year = timezone.now().year
     
@@ -88,19 +89,21 @@ def parse_chikunen(chikunengetsu_date_or_str):
     if m:
         return int(m.group(1))
 
-    return 20  # デフォルト
+    return default
 
 def calculate_loan_term(structure_type, age):
     """
     融資期間を計算する。
-    基本は残存耐用年数（耐用年数 - 築年数）だが、
-    銀行の期間おまけ考慮のため、下限を20年、上限を35年として融資期間をシミュレート。
+    基本は残存耐用年数（耐用年数 - 築年数）だが、築古木造への過剰な 20 年固定底上げを防ぎ
+    現実的な融資期間へ保守化する (Issue #2791)。
     """
     lifespan = STRUCTURE_PARAMS.get(structure_type, STRUCTURE_PARAMS["W"])["lifespan"]
     remaining = lifespan - age
-    
-    loan_term = max(20, min(35, int(remaining)))
-    return loan_term
+    if structure_type == "W" and age >= 35:
+        return 10
+    if structure_type == "W" and age >= 25:
+        return 15
+    return max(20, min(35, int(remaining)))
 
 @lru_cache(maxsize=4096)
 def get_average_land_price(prefecture, city):
@@ -109,7 +112,7 @@ def get_average_land_price(prefecture, city):
     見つからない場合は都道府県内の平均やデフォルト値を使用。
     """
     if not prefecture or not city:
-        return 100000  # デフォルト 10万円/㎡
+        return 30000  # 保守的デフォルト 3万円/㎡（過疎地の積算水増し防止、Issue #2791）
 
     try:
         prices = LandPricePotential.objects.filter(
@@ -137,7 +140,7 @@ def get_average_land_price(prefecture, city):
         except Exception:  # noqa: BLE001
             pass
 
-    return 100000  # デフォルト 10万円/㎡
+    return 30000  # 保守的デフォルト 3万円/㎡（過疎地の積算水増し防止、Issue #2791）
 
 def _resolve_spatial_land_price_for_sekisan(property_obj, prefecture: str, city: str, muni_land_price: int) -> int:
     try:
