@@ -60,3 +60,8 @@
 
 ## 例外ハンドリング・サーキットブレーカー保護規約 (#2394)
 - 土地など表面利回り・想定賃料がいずれも未記載の非収益物件をスキップする際は、`SkipPropertyException` ではなく `IncompatiblePropertyTypeException` を送出する。これにより `DetailFetchCircuitBreaker` が誤作動して後続の正常な収益物件取得を中断することを防止する。
+
+## Playwright AWS WAF フォールバック時の文字コード動的解決 (#2825)
+- `ReguideInvestmentParser` は通常 `aiohttp` 経由では `euc-jp` バイト列を受け取るが、Playwright AWS WAF フォールバック経由時は `normalize_playwright_html_charset()` により `utf-8` バイト列を返す。
+- `api.py` は `_getContent()` 実行前に `getCharset()` を評価するため、`getResponseBs()` をオーバーライドして `charset=None` を渡し、`_getContent()` 完了後に `_last_charset`（Playwright: `utf-8` / aiohttp: `euc-jp`）で文字コードを動的解決する。
+- また、Playwright 取得直後の HTML が短いスタブ（`< 2000` bytes / `<title></title>`）の場合でも `h1` 出現を待機する。
