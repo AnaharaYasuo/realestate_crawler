@@ -114,6 +114,7 @@ _CATEGORY_KEYS: frozenset[str] = frozenset(
         "enabled",
         "stage1_quota",
         "stage2_quota",
+        "ai_report_quota",
         "min_units",
         "max_units",
         "require_units_known",
@@ -200,6 +201,7 @@ class CategoryFilterSettings:
     enabled: bool = True
     stage1_quota: int = 10
     stage2_quota: int = 1
+    ai_report_quota: int = 10
     min_units: int | None = None
     max_units: int | None = None
     require_units_known: bool = False
@@ -319,6 +321,13 @@ class RecommendationFilterSettings:
             if cat in self.categories
         }
 
+    def ai_report_quotas(self) -> dict[str, int]:
+        return {
+            cat: (self.categories[cat].ai_report_quota if self.categories[cat].enabled else 0)
+            for cat in CATEGORY_ORDER
+            if cat in self.categories
+        }
+
     def get_category(self, category_key: str) -> CategoryFilterSettings | None:
         return self.categories.get(category_key)
 
@@ -341,6 +350,7 @@ def get_default_recommendation_filter_config() -> RecommendationFilterSettings:
                 enabled=True,
                 stage1_quota=70,
                 stage2_quota=5,
+                ai_report_quota=35,
                 min_units=8,
                 require_units_known=True,
                 min_price_man=None,
@@ -351,10 +361,11 @@ def get_default_recommendation_filter_config() -> RecommendationFilterSettings:
                 enabled=True,
                 stage1_quota=70,
                 stage2_quota=5,
+                ai_report_quota=10,
             ),
-            _CAT_MANSION: CategoryFilterSettings(enabled=True, stage1_quota=10, stage2_quota=1),
-            _CAT_KODATE: CategoryFilterSettings(enabled=True, stage1_quota=10, stage2_quota=1),
-            _CAT_TOCHI: CategoryFilterSettings(enabled=True, stage1_quota=10, stage2_quota=1),
+            _CAT_MANSION: CategoryFilterSettings(enabled=True, stage1_quota=10, stage2_quota=1, ai_report_quota=15),
+            _CAT_KODATE: CategoryFilterSettings(enabled=True, stage1_quota=10, stage2_quota=1, ai_report_quota=10),
+            _CAT_TOCHI: CategoryFilterSettings(enabled=True, stage1_quota=10, stage2_quota=1, ai_report_quota=10),
         },
         tracks=_default_tracks_map(),
     )
@@ -410,6 +421,7 @@ def get_recommendation_filter_schema() -> dict[str, Any]:
             _field_meta("enabled", "ピックアップ有効", _TYPE_BOOL),
             _field_meta("stage1_quota", "Stage 1 一次選抜上限", _TYPE_INT, unit=_UNIT_KEN, min_val=0, max_val=500),
             _field_meta("stage2_quota", "Stage 2 日次配信上限", _TYPE_INT, unit=_UNIT_KEN, min_val=0, max_val=100),
+            _field_meta("ai_report_quota", "AI定性鑑定 日次上限（Slack通知外含む）", _TYPE_INT, unit=_UNIT_KEN, min_val=0, max_val=500),
             _field_meta("min_units", "最小総戸数（室数）", _TYPE_INT, unit="室", min_val=1, max_val=500, nullable=True),
             _field_meta("max_units", "最大総戸数（室数）", _TYPE_INT, unit="室", min_val=1, max_val=500, nullable=True),
             _field_meta("require_units_known", "総戸数未記載を除外", _TYPE_BOOL),
@@ -595,6 +607,7 @@ def _validate_single_category(cat_key: str, raw_cat: Any, base: CategoryFilterSe
         enabled=_check_bool(merged["enabled"], f"{prefix}.enabled"),
         stage1_quota=int(_check_int(merged["stage1_quota"], f"{prefix}.stage1_quota", min_val=0, max_val=500)),
         stage2_quota=int(_check_int(merged["stage2_quota"], f"{prefix}.stage2_quota", min_val=0, max_val=100)),
+        ai_report_quota=int(_check_int(merged["ai_report_quota"], f"{prefix}.ai_report_quota", min_val=0, max_val=500)),
         min_units=min_units,
         max_units=max_units,
         require_units_known=_check_bool(merged["require_units_known"], f"{prefix}.require_units_known"),

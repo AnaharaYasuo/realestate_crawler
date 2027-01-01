@@ -2586,12 +2586,30 @@ def _build_candidate_track_include_q(cfg: RecommendationFilterSettings):
     return combined
 
 
+def _fetch_unrated_site_pickup_eval_ids(limit: int = 1500) -> list[int]:
+    """ViewerActiveProperty の is_site_pickup=True かつ未鑑定の evaluation_id を優先取得する (Issue #2781)。"""
+    try:
+        from package.models.viewer import ViewerActiveProperty
+
+        return list(
+            ViewerActiveProperty.objects.filter(is_anomaly=False, is_site_pickup=True)
+            .filter(models.Q(investment_rating="") | models.Q(investment_rating__isnull=True))
+            .order_by("-p10_discount_pct", "-expected_net_yield_pct")
+            .values_list("evaluation_id", flat=True)[:limit]
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to prefetch unrated site_pickup evaluation_ids: %s", exc)
+        return []
+
+
 def _fetch_recommendation_candidates(
     limit: int = 8000,
     filter_config: RecommendationFilterSettings | None = None,
+    *,
+    include_slack_notified: bool = False,
 ):
     """
-    全種別の候補をバランスよく取得する (Issue #1087, #1343, #1887, #2316, #2495, #2653)
+    全種別の候補をバランスよく取得する (Issue #1087, #1343, #1887, #2316, #2495, #2653, #2781)
     住居系（マンション、戸建て、土地）と投資系（区分、一棟、戸建て）のそれぞれについて
     有効な戦略トラックの事前条件・非重複・DB事前ハードフィルタ通過済みの最新公開物件をロードし、
     不適格レコードによる取得枠の圧迫を防ぐ。
@@ -2602,15 +2620,17 @@ def _fetch_recommendation_candidates(
     track_include_q = _build_candidate_track_include_q(cfg)
 
     def _build_base_qs():
-        return PropertyEvaluation.objects.filter(
+        qs = PropertyEvaluation.objects.filter(
             track_include_q,
-            is_slack_notified=False,
             is_published=True,
             needs_recrawl=False,
             needs_parser_fix=False,
             duplicate_of__isnull=True,
             analyzed_at__gte=lookback_cutoff,
         ).exclude(exclude_q)
+        if not include_slack_notified:
+            qs = qs.filter(is_slack_notified=False)
+        return qs
 
     all_types = [
         'mansion', 'kodate', 'tochi',
@@ -2620,6 +2640,23 @@ def _fetch_recommendation_candidates(
     per_type_limit = max(500, limit // len(all_types))
     combined_candidates = []
     seen_ids = set()
+
+    # サイトピックアップ済み・未鑑定の優良候補を最優先でロードし、新着ノイズによる枠圧迫を防ぐ (Issue #2781)
+    priority_ids = _fetch_unrated_site_pickup_eval_ids(limit=1500)
+    if priority_ids:
+        priority_qs = PropertyEvaluation.objects.filter(
+            id__in=priority_ids,
+            is_published=True,
+            needs_recrawl=False,
+            needs_parser_fix=False,
+            duplicate_of__isnull=True,
+        ).exclude(exclude_q)
+        if not include_slack_notified:
+            priority_qs = priority_qs.filter(is_slack_notified=False)
+        for rec in _execute_candidate_query_with_retry(lambda: list(priority_qs), label="site_pickup_priority"):
+            if rec.id not in seen_ids:
+                seen_ids.add(rec.id)
+                combined_candidates.append(rec)
 
     for ptype in all_types:
         rows = _execute_candidate_query_with_retry(
@@ -2631,7 +2668,7 @@ def _fetch_recommendation_candidates(
                 seen_ids.add(rec.id)
                 combined_candidates.append(rec)
 
-    if len(combined_candidates) < limit:
+    if not include_slack_notified and len(combined_candidates) < limit:
         remaining_limit = limit - len(combined_candidates)
         fallback_rows = _execute_candidate_query_with_retry(
             lambda: _build_base_qs().exclude(id__in=seen_ids).order_by('-analyzed_at', '-id')[:remaining_limit],
@@ -2716,9 +2753,136 @@ def _matches_target_categories(eval_rec, prop, target_categories: set[str]) -> b
     return cat in target_categories
 
 
+def _parse_quota_override(raw: str | None) -> dict[str, int]:
+    """`invest_apartment=150,mansion=60` 形式のクォータ上書き文字列を辞書へ変換する (Issue #2781)。"""
+    result: dict[str, int] = {}
+    if not raw:
+        return result
+    for part in raw.split(","):
+        token = part.strip()
+        if not token or "=" not in token:
+            continue
+        key, val = token.split("=", 1)
+        k = key.strip()
+        try:
+            n = int(val.strip())
+        except ValueError:
+            continue
+        if k and n >= 0:
+            result[k] = n
+    return result
+
+
+def _select_additional_ai_report_candidates(
+    matched_candidates: list[tuple],
+    *,
+    already_selected: list[tuple],
+    ai_report_quotas: dict[str, int],
+) -> list[tuple]:
+    """
+    Slack 通知枠 (stage2_quota) に含まれなかった上位候補から、カテゴリ別 ai_report_quota の
+    残り枠ぶんを優先度順に選抜する（Slack 通知なしの正規 AI 鑑定永続化用、Issue #2781）。
+    """
+    selected_urls: set[str] = set()
+    used_per_cat: dict[str, int] = {}
+    for entry in already_selected:
+        _, eval_rec, prop = entry[:3]
+        url = getattr(eval_rec, "property_url", None) or getattr(prop, "pageUrl", "")
+        if url:
+            selected_urls.add(url)
+        cat = _resolve_candidate_category_key(eval_rec, prop)
+        used_per_cat[cat] = used_per_cat.get(cat, 0) + 1
+
+    by_cat: dict[str, list[tuple]] = {}
+    for entry in matched_candidates:
+        _, eval_rec, prop = entry[:3]
+        url = getattr(eval_rec, "property_url", None) or getattr(prop, "pageUrl", "")
+        if not url or url in selected_urls or is_report_generated(eval_rec):
+            continue
+        cat = _resolve_candidate_category_key(eval_rec, prop)
+        by_cat.setdefault(cat, []).append(entry)
+
+    additional: list[tuple] = []
+    for cat, quota in ai_report_quotas.items():
+        remaining = max(0, int(quota) - used_per_cat.get(cat, 0))
+        if remaining <= 0:
+            continue
+        cands = by_cat.get(cat, [])
+        cands.sort(key=lambda e: e[0], reverse=True)
+        for entry in cands[:remaining]:
+            _, eval_rec, prop = entry[:3]
+            url = getattr(eval_rec, "property_url", None) or getattr(prop, "pageUrl", "")
+            if url and url not in selected_urls:
+                selected_urls.add(url)
+                additional.append(entry)
+    return additional
+
+
+def _generate_stage2_reports_for_entries(
+    entries: list[tuple],
+    active_cfg: RecommendationFilterSettings,
+    *,
+    max_duration_sec: float = 900.0,
+    sleep_sec: float = 2.0,
+) -> dict[str, dict]:
+    """対象候補リストに対して Stage 2 AI 定性鑑定レポートを生成・永続化する (Issue #2781)。"""
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+
+    report_cache: dict[str, dict] = {}
+    stage2_start_time = time.time()
+
+    for entry in entries:
+        _, eval_rec, prop = entry[:3]
+        remaining_budget = max_duration_sec - (time.time() - stage2_start_time)
+        if remaining_budget <= 0:
+            logger.warning(
+                "Stage 2 report generation exceeded safety limit (%.0fs). Stopping remaining report generation.",
+                max_duration_sec,
+            )
+            break
+
+        if getattr(eval_rec, "investment_rating", None) and getattr(eval_rec, "ai_evaluation_summary", None):
+            continue
+
+        try:
+            ptype_jp, asking_price_man, _pred_price, address, access = _extract_property_display_info(prop, eval_rec)
+            single_timeout = min(remaining_budget, 120.0)
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(
+                    generate_professional_and_danchou_report,
+                    eval_rec=eval_rec,
+                    prop=prop,
+                    ptype_jp=ptype_jp,
+                    asking_price_man=asking_price_man,
+                    address=address,
+                    access=access,
+                    filter_config=active_cfg,
+                )
+                rep = future.result(timeout=single_timeout)
+                if rep:
+                    report_cache[eval_rec.property_url] = rep
+        except FuturesTimeoutError:
+            logger.warning(
+                "Timed out generating report for %s within remaining budget (%.1fs). Skipping and continuing.",
+                eval_rec.property_url,
+                remaining_budget,
+            )
+        except Exception as e:
+            logger.warning("Error generating report for %s: %s", eval_rec.property_url, e)
+        if sleep_sec > 0:
+            time.sleep(sleep_sec)
+
+    return report_cache
+
+
 def send_recommendations(
     target_categories: set[str] | None = None,
     filter_config: RecommendationFilterSettings | None = None,
+    *,
+    ai_report_only: bool = False,
+    ai_quota_override: dict[str, int] | None = None,
+    max_ai_duration_sec: float = 900.0,
+    include_additional_ai_reports: bool = False,
 ):
     close_old_connections()
     connections.close_all()
@@ -2736,7 +2900,8 @@ def send_recommendations(
         cfg_meta.get("source"),
         cfg_meta.get("version"),
     )
-    _notify_status(f"🔍 【お宝物件スクリーニング開始】 未通知の割安物件・高利回り優良物件の抽出を開始します...{cat_label}")
+    if not ai_report_only:
+        _notify_status(f"🔍 【お宝物件スクリーニング開始】 未通知の割安物件・高利回り優良物件の抽出を開始します...{cat_label}")
 
     if ensure_station_cache() is False:
         close_old_connections()
@@ -2751,7 +2916,10 @@ def send_recommendations(
             raise RuntimeError(
                 "Failed to load StationPotential cache; aborting recommendation screening."
             )
-    candidates = _fetch_recommendation_candidates(filter_config=active_cfg)
+    candidates = _fetch_recommendation_candidates(
+        filter_config=active_cfg,
+        include_slack_notified=ai_report_only,
+    )
     metrics.total_count = len(candidates)
     matched_candidates = []
 
@@ -2784,26 +2952,27 @@ def send_recommendations(
         st_str = format_timestamp_jst(metrics.start_time)
         et_str = format_timestamp_jst(metrics.end_time)
         logger.info("No hot recommendation candidates found. (Scanned: %d, Elapsed: %s)", len(candidates), metrics.duration_str)
-        _notify_status(
-            f"ℹ️ 【お宝物件通知】 現在配信基準を満たす新規お宝物件はありませんでした (0件)。\n"
-            f"• *実行時間*: {st_str} 〜 {et_str} (所要: {metrics.duration_str})\n"
-            f"• *スクリーニング*: 対象候補 {len(candidates):,} 件を走査 | 基準合致 0 件"
-        )
-        now_utc = datetime.datetime.now(datetime.UTC)
-        _record_recommendation_heartbeat(
-            {
-                "completed_at_utc": now_utc.isoformat(),
-                "completed_date_jst": now_utc.astimezone(JST).date().isoformat(),
-                "status": "ok",
-                "scanned_count": len(candidates),
-                "matched_count": 0,
-                "selected_count": 0,
-                "sent_count": 0,
-                "failed_count": 0,
-                "channel_counts": {},
-                "track_counts": {},
-            }
-        )
+        if not ai_report_only:
+            _notify_status(
+                f"ℹ️ 【お宝物件通知】 現在配信基準を満たす新規お宝物件はありませんでした (0件)。\n"
+                f"• *実行時間*: {st_str} 〜 {et_str} (所要: {metrics.duration_str})\n"
+                f"• *スクリーニング*: 対象候補 {len(candidates):,} 件を走査 | 基準合致 0 件"
+            )
+            now_utc = datetime.datetime.now(datetime.UTC)
+            _record_recommendation_heartbeat(
+                {
+                    "completed_at_utc": now_utc.isoformat(),
+                    "completed_date_jst": now_utc.astimezone(JST).date().isoformat(),
+                    "status": "ok",
+                    "scanned_count": len(candidates),
+                    "matched_count": 0,
+                    "selected_count": 0,
+                    "sent_count": 0,
+                    "failed_count": 0,
+                    "channel_counts": {},
+                    "track_counts": {},
+                }
+            )
         banner = metrics.build_log_banner(
             title="Slack Recommendation Batch",
             custom_sections=[
@@ -2825,6 +2994,35 @@ def send_recommendations(
         if target_categories
         else base_stage2_quotas
     )
+
+    base_ai_quotas = active_cfg.ai_report_quotas()
+    if ai_quota_override:
+        base_ai_quotas = {**base_ai_quotas, **ai_quota_override}
+    effective_ai_quotas = (
+        {k: (v if k in target_categories else 0) for k, v in base_ai_quotas.items()}
+        if target_categories
+        else base_ai_quotas
+    )
+
+    if ai_report_only:
+        ai_only_candidates = _select_additional_ai_report_candidates(
+            matched_candidates,
+            already_selected=[],
+            ai_report_quotas=effective_ai_quotas,
+        )
+        logger.info(
+            "AI-report-only mode: Matched %d properties -> Generating AI reports for %d candidates (quotas=%s)",
+            len(matched_candidates),
+            len(ai_only_candidates),
+            effective_ai_quotas,
+        )
+        generated = _generate_stage2_reports_for_entries(
+            ai_only_candidates,
+            active_cfg,
+            max_duration_sec=max_ai_duration_sec,
+        )
+        logger.info("AI-report-only completed: generated %d / %d reports.", len(generated), len(ai_only_candidates))
+        return
 
     # 4大投資家ペルソナ・マルチトラック独立クォータ選抜 ＆ 重複統合 (Issue #1311, #2279, #2495, #2653)
     top_candidates = _select_multi_track_recommendations(
@@ -2850,54 +3048,11 @@ def send_recommendations(
     )
 
     # Stage 2: 最終選抜された上位物件に対してのみAI定性評価・レポート生成と永続化（遅延生成）
-    # レートリミット対策インターバルおよび全体タイムアウトガードを適用
-    report_cache: dict[str, dict] = {}
-    stage2_start_time = time.time()
-    MAX_STAGE2_DURATION_SEC = 900  # 最大15分で打ち切り、Slack配信を最優先
-
-    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
-
-    for entry in top_candidates:
-        _, eval_rec, prop, _ = entry[:4]
-        elapsed = time.time() - stage2_start_time
-        remaining_budget = MAX_STAGE2_DURATION_SEC - elapsed
-        if remaining_budget <= 0:
-            logger.warning(
-                "Stage 2 report generation exceeded safety limit (%.0fs). Proceeding to dispatch remaining without new reports.",
-                MAX_STAGE2_DURATION_SEC
-            )
-            break
-
-        # レポート未生成（または未保存）の場合のみAI定性評価を実行
-        if not getattr(eval_rec, "investment_rating", None) or not getattr(eval_rec, "ai_evaluation_summary", None):
-            try:
-                ptype_jp, asking_price_man, _pred_price, address, access = _extract_property_display_info(prop, eval_rec)
-                
-                # 残り時間予算（remaining_budget）を超えないようスレッド実行でタイムアウト制御 (CodeRabbit指摘)
-                single_timeout = min(remaining_budget, 120.0)
-                with ThreadPoolExecutor(max_workers=1) as executor:
-                    future = executor.submit(
-                        generate_professional_and_danchou_report,
-                        eval_rec=eval_rec,
-                        prop=prop,
-                        ptype_jp=ptype_jp,
-                        asking_price_man=asking_price_man,
-                        address=address,
-                        access=access,
-                        filter_config=active_cfg,
-                    )
-                    rep = future.result(timeout=single_timeout)
-                    if rep:
-                        report_cache[eval_rec.property_url] = rep
-            except FuturesTimeoutError:
-                logger.warning(
-                    "Timed out generating report for %s within remaining budget (%.1fs). Skipping and continuing.",
-                    eval_rec.property_url, remaining_budget
-                )
-            except Exception as e:
-                logger.warning("Error generating report for %s: %s", eval_rec.property_url, e)
-            # レートリミット（RPMクォータ枯渇）を防止するための安全インターバル
-            time.sleep(2.0)
+    report_cache = _generate_stage2_reports_for_entries(
+        top_candidates,
+        active_cfg,
+        max_duration_sec=max_ai_duration_sec,
+    )
 
     sent_count = 0
     ai_excluded_count = 0
@@ -2940,6 +3095,25 @@ def send_recommendations(
             channel_counts[ptype_key] = channel_counts.get(ptype_key, 0) + 1
         else:
             metrics.record_failed(1)
+
+    # Stage 2 拡張: Slack通知枠外の次点上位候補にも正規AI鑑定を永続化（通知疲れゼロで母数拡大、Issue #2781）
+    if include_additional_ai_reports:
+        additional_ai_candidates = _select_additional_ai_report_candidates(
+            matched_candidates,
+            already_selected=top_candidates,
+            ai_report_quotas=effective_ai_quotas,
+        )
+        if additional_ai_candidates:
+            extra_generated = _generate_stage2_reports_for_entries(
+                additional_ai_candidates,
+                active_cfg,
+                max_duration_sec=max_ai_duration_sec,
+            )
+            logger.info(
+                "Additional AI-only Stage 2 reports persisted (no Slack): %d / %d",
+                len(extra_generated),
+                len(additional_ai_candidates),
+            )
 
     metrics.finish()
     logger.info(
@@ -3005,9 +3179,33 @@ def main(argv: list[str] | None = None):
         default="",
         help="Comma-separated target categories (e.g. invest_kodate,invest_apartment,mansion,kodate,tochi)",
     )
+    parser.add_argument(
+        "--ai-report-only",
+        action="store_true",
+        help="Slack通知を行わず、正規のStage 2 AI定性鑑定レポート生成・DB永続化のみを実行する",
+    )
+    parser.add_argument(
+        "--ai-quota-override",
+        type=str,
+        default="",
+        help="カテゴリ別AI鑑定上限の上書き（例: invest_apartment=150,mansion=60,kodate=60,tochi=60,invest_kodate=20）",
+    )
+    parser.add_argument(
+        "--max-ai-duration-sec",
+        type=float,
+        default=900.0,
+        help="AI定性鑑定の最大実行時間（秒、既定900秒）",
+    )
     args = parser.parse_args(argv)
     target_categories = {c.strip() for c in args.categories.split(",") if c.strip()} or None
-    send_recommendations(target_categories=target_categories)
+    ai_quota_override = _parse_quota_override(args.ai_quota_override) or None
+    send_recommendations(
+        target_categories=target_categories,
+        ai_report_only=args.ai_report_only,
+        ai_quota_override=ai_quota_override,
+        max_ai_duration_sec=args.max_ai_duration_sec,
+        include_additional_ai_reports=True,
+    )
 
 
 if __name__ == "__main__":
