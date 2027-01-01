@@ -144,6 +144,15 @@ resource "google_cloud_run_v2_job" "crawler_pipeline_job" {
             }
           }
         }
+        env {
+          name = "GEMINI_FREE_TIER_API_KEY"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.gemini_free_tier_api_key_secret.secret_id
+              version = "latest"
+            }
+          }
+        }
 
         # Slack チャンネル設定
         env {
@@ -372,6 +381,15 @@ resource "google_cloud_run_v2_job" "resource_safety_net_job" {
           value_source {
             secret_key_ref {
               secret  = google_secret_manager_secret.gemini_api_key_secret.secret_id
+              version = "latest"
+            }
+          }
+        }
+        env {
+          name = "GEMINI_FREE_TIER_API_KEY"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.gemini_free_tier_api_key_secret.secret_id
               version = "latest"
             }
           }
@@ -716,6 +734,15 @@ resource "google_cloud_run_v2_job" "ml_pipeline_job" {
             }
           }
         }
+        env {
+          name = "GEMINI_FREE_TIER_API_KEY"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.gemini_free_tier_api_key_secret.secret_id
+              version = "latest"
+            }
+          }
+        }
 
         # Slack チャンネル設定 (集約レポート・お宝物件通知・診断)
         env {
@@ -903,6 +930,15 @@ resource "google_cloud_run_v2_job" "recrawl_anomalies_job" {
             }
           }
         }
+        env {
+          name = "GEMINI_FREE_TIER_API_KEY"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.gemini_free_tier_api_key_secret.secret_id
+              version = "latest"
+            }
+          }
+        }
 
         # Slack チャンネル設定
         env {
@@ -1060,6 +1096,15 @@ resource "google_cloud_run_v2_job" "stage2_image_batch_job" {
           value_source {
             secret_key_ref {
               secret  = google_secret_manager_secret.gemini_api_key_secret.secret_id
+              version = "latest"
+            }
+          }
+        }
+        env {
+          name = "GEMINI_FREE_TIER_API_KEY"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.gemini_free_tier_api_key_secret.secret_id
               version = "latest"
             }
           }
