@@ -19,12 +19,12 @@ from package.ml.evaluation.persistence import (
     save_chunk,
 )
 from package.ml.evaluation.record_builder import resolve_company_and_type
+from package.ml.evaluation.stage2_inference import (
+    run_second_stage_prediction_for_evaluations,
+)
 from package.ml.evaluation.targets import (
     get_all_property_models,
     iter_unprocessed_chunks,
-)
-from package.ml.evaluation.stage2_inference import (
-    run_second_stage_prediction_for_evaluations,
 )
 from package.ml.predict import (
     bulk_predict_first_stage,

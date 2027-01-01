@@ -34,11 +34,10 @@ def _positive_finite(val: Any) -> float | None:
     if val is None or isinstance(val, bool):
         return None
     parsed = safe_float(val, None)
-    if parsed is None:
-        if isinstance(val, str) and val.strip():
-            parsed_area = parse_menseki(val)
-            if parsed_area is not None:
-                parsed = float(parsed_area)
+    if parsed is None and isinstance(val, str) and val.strip():
+        parsed_area = parse_menseki(val)
+        if parsed_area is not None:
+            parsed = float(parsed_area)
     if parsed is None or not math.isfinite(parsed) or parsed <= 0.0:
         return None
     return float(parsed)
@@ -111,8 +110,8 @@ def _prepare_stage2_inputs(
     for ev, prop in valid_pairs:
         try:
             prop._image_analysis = build_image_analysis_dict_from_eval(ev)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Could not attach _image_analysis to prop: %s", exc)
         props.append(prop)
         int_val = _to_optional_float(getattr(ev, "interior_score", None))
         lay_val = _to_optional_float(getattr(ev, "layout_score", None))

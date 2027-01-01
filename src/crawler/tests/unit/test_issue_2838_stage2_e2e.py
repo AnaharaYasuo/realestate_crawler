@@ -96,7 +96,7 @@ def test_run_second_stage_prediction_updates_price_and_falls_back_safely():
 
     updated = run_second_stage_prediction_for_evaluations([(ev, prop)], predictor_fn=_fake_predictor, save=True)
     assert updated == 1
-    assert ev.second_stage_predicted_price == Decimal("5000")
+    assert ev.second_stage_predicted_price == Decimal(5000)
     # P10 = 5000 * 0.9 = 4500, discount = (4500 - 4000) / 4500 * 100 = 11.11%
     assert ev.p10_discount_pct == pytest.approx(11.11)
     assert captured["analysis"]["maintenance_score"] == pytest.approx(4.0)
@@ -209,8 +209,8 @@ def test_train_and_compare_stage2_with_nan_and_groupkfold():
             "station1": ["渋谷"] * n,
             "walk1": rng.integers(3, 14, size=n),
             "interior_score": [np.nan if i % 2 == 0 else float(3.0 + (i % 3) * 0.5) for i in range(n)],
-            "layout_score": [np.nan if i % 3 == 0 else float(3.5) for i in range(n)],
-            "maintenance_score": [np.nan if i % 2 == 1 else float(4.0) for i in range(n)],
+            "layout_score": [np.nan if i % 3 == 0 else 3.5 for i in range(n)],
+            "maintenance_score": [np.nan if i % 2 == 1 else 4.0 for i in range(n)],
             "img_water_leak_risk": [np.nan if i % 2 == 1 else float(i % 2) for i in range(n)],
         }
     )
