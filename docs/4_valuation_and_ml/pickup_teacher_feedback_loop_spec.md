@@ -136,3 +136,17 @@
 evaluation_id	teacher_verdict	teacher_score	teacher_fair_price_man	failure_layer	reason_tags	teacher_summary	suggested_rule	sync_status
 （sync_status はすべて PENDING と出力すること）
 ```
+
+---
+
+## 6. AI 定性鑑定クォータ分離（`ai_report_quota`）とバックフィル運用 (Issue #2778, #2781)
+
+- **Slack 通知枠と AI 鑑定枠の分離**:
+  - `CategoryFilterSettings.ai_report_quota` を新設し、Slack 通知疲れを抑える `stage2_quota`（計 13 件/日）とは独立して、日次 **80 件/日**（`invest_apartment: 35 / invest_kodate: 10 / mansion: 15 / kodate: 10 / tochi: 10`）まで正規の Stage 2 AI 定性鑑定（`generate_professional_and_danchou_report`）を実行・永続化する。
+- **未鑑定 `is_site_pickup` 優先ロード**:
+  - `_fetch_recommendation_candidates` で `ViewerActiveProperty(is_site_pickup=True)` の未鑑定物件を優先取得し、新着の除外対象物件による候補枠圧迫を防止する。
+- **AI 鑑定バックフィルモード (`--ai-report-only`)**:
+  - `send_recommendations.py --ai-report-only --ai-quota-override "invest_apartment=150,..."` により、Slack 通知を一切発火せずに正規の AI 鑑定母数を拡充できる。
+- **自律改善スキル**:
+  - `.agents/skills/pickup-teacher-loop/SKILL.md` を定義し、定期実行オートメーション（`Daily Pickup Teacher Loop`）から未処理教師フィードバックの取得・集計・根本修正・回帰検証・`production` マージ・シート書き戻しを一気通貫で実行する。
+
