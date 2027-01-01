@@ -91,3 +91,45 @@ def test_non_rate_limit_error_raises_immediately(monkeypatch):
 
     assert calls == ["free-key"]
     sleep_mock.assert_not_called()
+
+
+def test_execute_gemini_report_call_prefers_free_tier_key(monkeypatch):
+    from package.ml import report_generator
+
+    monkeypatch.setenv("GEMINI_FREE_TIER_API_KEY", "free-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "paid-key")
+
+    called_keys = []
+    limiter = MagicMock()
+    monkeypatch.setattr("package.utils.gemini_rate_limiter.get_gemini_flash_limiter", lambda: limiter)
+    monkeypatch.setattr(
+        report_generator,
+        "_call_gemini_api",
+        lambda model, api_key, prompt: called_keys.append(api_key) or {"ok": True},
+    )
+
+    res = report_generator._execute_gemini_report_call("prompt", "paid-key", "gemini-2.5-flash")
+    assert res == {"ok": True}
+    assert called_keys == ["free-key"]
+
+
+def test_execute_gemini_report_call_falls_back_to_paid_key(monkeypatch):
+    from package.ml import report_generator
+
+    monkeypatch.setenv("GEMINI_FREE_TIER_API_KEY", "free-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "paid-key")
+
+    called_keys = []
+    limiter = MagicMock()
+    monkeypatch.setattr("package.utils.gemini_rate_limiter.get_gemini_flash_limiter", lambda: limiter)
+
+    def fake_call(model, api_key, prompt):
+        called_keys.append(api_key)
+        return {"ok": True, "key": api_key} if api_key == "paid-key" else None
+
+    monkeypatch.setattr(report_generator, "_call_gemini_api", fake_call)
+
+    res = report_generator._execute_gemini_report_call("prompt", "paid-key", "gemini-2.5-flash")
+    assert res == {"ok": True, "key": "paid-key"}
+    assert "free-key" in called_keys
+    assert "paid-key" in called_keys
