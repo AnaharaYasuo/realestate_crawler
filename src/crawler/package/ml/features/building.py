@@ -197,10 +197,16 @@ def calculate_kanri_and_lifespan(property_obj: Any, chikunen: float) -> tuple[in
     return kanrihi, syuzen, kouzou_str, kouzou_lifespan_ratio
 
 
-_TOTAL_UNITS_TEXT_RE = re.compile(r"(?:総戸数|全戸数|戸数)\s*[:：]?\s*(\d{1,5})\s*戸?")
+_TOTAL_UNITS_TEXT_RE = re.compile(r"(?:総戸数|全戸数|戸数)[\s:：]{0,4}(\d{1,5})戸?")
 _OWNER_CHANGE_RE = re.compile(r"オーナーチェンジ|賃貸中|現況賃貸中|サブリース|家賃保証")
 _TERRACE_NEGATION_RE = re.compile(r"(?:連棟式?|テラスハウス|タウンハウス|長屋)(?:では|じゃ)(?:ない|ありません|ございません)")
 _TERRACE_RE = re.compile(r"テラスハウス|タウンハウス|連棟|長屋")
+
+
+def _safe_positive_ratio(numerator: float, denominator: float, digits: int = 2) -> float:
+    if numerator > 0.0 and denominator > 0.0:
+        return round(numerator / denominator, digits)
+    return 0.0
 
 
 def extract_total_units(property_obj: Any, combined_text: str, bm_obj: Any = None) -> float:
@@ -222,21 +228,21 @@ def extract_total_units(property_obj: Any, combined_text: str, bm_obj: Any = Non
     return 0.0
 
 
+def _first_positive_float(property_obj: Any, attrs: tuple[str, ...]) -> float | None:
+    for attr in attrs:
+        v = safe_float(_get_attr(property_obj, attr, None), None)
+        if v is not None and v > 0.0:
+            return v
+    return None
+
+
 def _extract_occupancy_rate_est(property_obj: Any) -> float:
     """現況利回り / 満室想定利回りから稼働率推定値を算出する（欠損時は 0.0）。"""
-    cur_y = None
-    for attr in ("genkyoRimawari", "current_yield", "currentYield"):
-        v = safe_float(_get_attr(property_obj, attr, None), None)
-        if v is not None and v > 0.0:
-            cur_y = v
-            break
-    exp_y = None
-    for attr in ("manshitsuRimawari", "rimawari", "grossYield", "expected_yield", "expectedYield"):
-        v = safe_float(_get_attr(property_obj, attr, None), None)
-        if v is not None and v > 0.0:
-            exp_y = v
-            break
-    if cur_y is not None and exp_y is not None and exp_y > 0.0:
+    cur_y = _first_positive_float(property_obj, ("genkyoRimawari", "current_yield", "currentYield"))
+    exp_y = _first_positive_float(
+        property_obj, ("manshitsuRimawari", "rimawari", "grossYield", "expected_yield", "expectedYield")
+    )
+    if cur_y is not None and exp_y is not None:
         return round(min(1.0, max(0.0, cur_y / exp_y)), 4)
     return 0.0
 
@@ -255,29 +261,19 @@ def extract_mansion_and_apartment_quality_features(
     bm_obj = resolve_building_master_obj(property_obj, bm_lookup)
     total_units = extract_total_units(property_obj, combined_text, bm_obj=bm_obj)
 
-    area_f = float(area or 0.0)
-    tatemono_f = float(tatemono_area or 0.0)
-    tochi_f = float(tochi_area or 0.0)
+    text = combined_text or ""
     hoa_total = float(kanrihi or 0.0) + float(syuzen or 0.0)
-
-    hoa_per_sqm = round(hoa_total / area_f, 2) if (area_f > 0.0 and hoa_total > 0.0) else 0.0
-    area_per_unit = round(tatemono_f / total_units, 2) if (total_units > 0.0 and tatemono_f > 0.0) else 0.0
-    land_to_building_area_ratio = round(tochi_f / tatemono_f, 4) if (tatemono_f > 0.0 and tochi_f > 0.0) else 0.0
-
-    is_owner_change = 1.0 if _OWNER_CHANGE_RE.search(combined_text or "") else 0.0
-    is_self_managed = 1.0 if "自主管理" in (combined_text or "") else 0.0
-    sanitized_terrace = _TERRACE_NEGATION_RE.sub("", combined_text or "")
-    is_terrace_or_townhouse = 1.0 if _TERRACE_RE.search(sanitized_terrace) else 0.0
+    sanitized_terrace = _TERRACE_NEGATION_RE.sub("", text)
 
     return {
         "total_units": total_units,
-        "hoa_per_sqm": hoa_per_sqm,
-        "is_owner_change": is_owner_change,
-        "is_self_managed": is_self_managed,
-        "is_terrace_or_townhouse": is_terrace_or_townhouse,
-        "area_per_unit": area_per_unit,
+        "hoa_per_sqm": _safe_positive_ratio(hoa_total, float(area or 0.0), 2),
+        "is_owner_change": 1.0 if _OWNER_CHANGE_RE.search(text) else 0.0,
+        "is_self_managed": 1.0 if "自主管理" in text else 0.0,
+        "is_terrace_or_townhouse": 1.0 if _TERRACE_RE.search(sanitized_terrace) else 0.0,
+        "area_per_unit": _safe_positive_ratio(float(tatemono_area or 0.0), total_units, 2),
         "occupancy_rate_est": _extract_occupancy_rate_est(property_obj),
-        "land_to_building_area_ratio": land_to_building_area_ratio,
+        "land_to_building_area_ratio": _safe_positive_ratio(float(tochi_area or 0.0), float(tatemono_area or 0.0), 4),
     }
 
 
