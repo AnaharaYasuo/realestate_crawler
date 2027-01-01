@@ -37,16 +37,20 @@ def clean_env_and_db(monkeypatch):
     PropertyEvaluation.objects.all().delete()
     SumifuInvestmentApartment.objects.all().delete()
     try:
+        from package.ml.viewer_service import clear_viewer_summary_cache
         from package.models.viewer import (
+            ViewerActiveProperty,
             ViewerPropertyIndex,
             ViewerPropertyNote,
             ViewerPropertyTriage,
             ViewerSearchProfile,
         )
 
+        clear_viewer_summary_cache()
         ViewerPropertyNote.objects.all().delete()
         ViewerPropertyTriage.objects.all().delete()
         ViewerSearchProfile.objects.all().delete()
+        ViewerActiveProperty.objects.all().delete()
         ViewerPropertyIndex.objects.all().delete()
     except ImportError:
         pass
@@ -210,10 +214,21 @@ class TestAnomalyGuardAndUpstreamCaps:
         assert reason3 == "sekisan_ratio_outlier"
 
 
+def _sync_active(ev: PropertyEvaluation, prop: SumifuInvestmentApartment) -> None:
+    from package.ml.evaluation_ssot import populate_evaluation_ssot_fields
+    from package.ml.viewer_active_sync import sync_viewer_active_property_for_evaluation
+
+    now = datetime.datetime.now(datetime.UTC)
+    if ev.first_seen_at is None:
+        ev.first_seen_at = now
+    history = list(PropertyPriceHistory.objects.filter(property_url=prop.pageUrl))
+    populate_evaluation_ssot_fields(ev, prop, price_history_rows=history, now_utc=now)
+    ev.save()
+    sync_viewer_active_property_for_evaluation(ev, prop, now_utc=now)
+
+
 class TestViewerPropertyIndexAndFastFiltering:
     def test_index_sync_excludes_anomalies_and_supports_cursor_pagination(self, client):
-        from package.ml.viewer_index_sync import sync_viewer_index_for_evaluation
-
         p1 = _create_apt(idx=1, price=68_000_000)
         e1 = _create_eval(p1, pred_man=8000, p10_man=7800, score=88.0)
         PropertyPriceHistory.objects.create(
@@ -233,7 +248,7 @@ class TestViewerPropertyIndexAndFastFiltering:
         e_bad = _create_eval(p_bad, pred_man=5000, p10_man=4800, dcf_man=9_999_999, score=100.0)
 
         for ev, prop in ((e1, p1), (e2, p2), (e_bad, p_bad)):
-            sync_viewer_index_for_evaluation(ev, prop)
+            _sync_active(ev, prop)
 
         # 1. デフォルトは異常値を隔離し2件のみ返却（Issue #2732: 無条件 DB COUNT(*) 廃止によりページ内算出）
         res = client.get("/api/viewer/properties")
@@ -263,8 +278,6 @@ class TestViewerPropertyIndexAndFastFiltering:
         assert page2["items"][0]["id"] != page1["items"][0]["id"]
 
     def test_properties_count_endpoint_simulates_exact_and_near_pass(self, client):
-        from package.ml.viewer_index_sync import sync_viewer_index_for_evaluation
-
         # 即時合格 (6,800万 <= 8,000万, net 6.5% >= 6.0%, dscr 1.40 >= 1.20)
         p1 = _create_apt(idx=10, price=68_000_000, units=8)
         e1 = _create_eval(p1, pred_man=8200, p10_man=7800, net_yield="6.50", dscr="1.40", cf_man=130)
@@ -278,7 +291,7 @@ class TestViewerPropertyIndexAndFastFiltering:
         e3 = _create_eval(p3, dcf_man=8_000_000, score=100.0)
 
         for ev, prop in ((e1, p1), (e2, p2), (e3, p3)):
-            sync_viewer_index_for_evaluation(ev, prop)
+            _sync_active(ev, prop)
 
         res = client.post(
             "/api/viewer/properties/count",
@@ -332,11 +345,9 @@ class TestIapAuthProfilesAndTriagePersistence:
         assert res_ok.get_json()["profiles"] == []
 
     def test_profile_crud_and_triage_isolation_across_users(self, client):
-        from package.ml.viewer_index_sync import sync_viewer_index_for_evaluation
-
         p1 = _create_apt(idx=20, price=69_000_000)
         e1 = _create_eval(p1)
-        sync_viewer_index_for_evaluation(e1, p1)
+        _sync_active(e1, p1)
 
         headers_a = {"X-Viewer-User-Email": "user-a@example.com"}
         headers_b = {"X-Viewer-User-Email": "user-b@example.com"}

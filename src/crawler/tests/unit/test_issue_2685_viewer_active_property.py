@@ -427,14 +427,17 @@ def test_phase3_api_reads_viewer_active_property_without_touching_pe_and_support
     assert dcf_body["breakdown"]["dcf_theoretical_price_man"] == 5800
     assert all("property_evaluation" not in q["sql"] for q in ctx_dcf)
 
-    # 4. VIEWER_READ_SOURCE=legacy で旧 viewer_property_index へ即時切り戻しできること
+    # 4. Phase 4 (Issue #2775): VIEWER_READ_SOURCE=legacy が指定されていても
+    #    viewer_property_index へは一切クエリせず viewer_active_property のみ参照すること
     monkeypatch.setenv("VIEWER_READ_SOURCE", "legacy")
     clear_viewer_summary_cache()
-    resp_legacy = client.get("/api/viewer/properties?limit=20")
-    assert resp_legacy.status_code == 200
-    legacy_items = resp_legacy.get_json()["items"]
-    assert len(legacy_items) == 1
-    assert legacy_items[0]["propertyName"] == "旧テーブル専用物件"
+    with CaptureQueriesContext(connection) as ctx_phase4:
+        resp_phase4 = client.get("/api/viewer/properties?limit=20")
+    assert resp_phase4.status_code == 200
+    phase4_items = resp_phase4.get_json()["items"]
+    assert len(phase4_items) == 1
+    assert phase4_items[0]["propertyName"] == "新ホットテーブル物件"
+    assert all("viewer_property_index" not in q["sql"] for q in ctx_phase4)
 
 
 def test_db_write_batch_size_defaults_are_unified_to_100():
