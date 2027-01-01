@@ -32,3 +32,4 @@
 * GitHub Issue #2638: `poetry update --lock` による Python 依存パッケージ最新化（`anyio 4.17.0`, `boto3 1.45.10`, `botocore 1.45.10`, `curl-cffi 0.18.0`）・`requirements.txt` 同期（npm 依存関係はすべて最新を確認）
 * GitHub Issue #2705: `poetry update --lock` による Python 依存パッケージ最新化（`boto3 1.45.11`, `botocore 1.45.11`）・`requirements.txt` 同期（npm 依存関係はすべて最新を確認）
 * GitHub Issue #2776: `poetry update --lock` による Python 依存パッケージ最新化（`attrs 26.2.0`）・`requirements.txt` 同期（npm 依存関係はすべて最新を確認）
+* GitHub Issue #2843: `poetry update --lock` による Python 依存パッケージ最新化（`pycparser 3.13`）・`requirements.txt` 同期（npm 依存関係はすべて最新を確認）
