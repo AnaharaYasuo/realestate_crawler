@@ -94,7 +94,7 @@ DEFAULT_DB_BATCH_SIZE = 100
 DEFAULT_TIMEOUT_SEC = 60
 DEFAULT_MAX_CONSECUTIVE_FAILURES = 25
 POST_START_SETTLE_SEC = 25.0
-DEFAULT_PROD_GCS_BUCKET = "realestate-images-sumifu-prod"
+DEFAULT_PROD_GCS_BUCKET = "realestate-artifacts-sumifu-prod"
 JST = datetime.timezone(datetime.timedelta(hours=9), name="JST")
 PLAYWRIGHT_HEAVY_COMPANIES: frozenset[str] = frozenset(
     {"athome", "mizuho", "sekisui", "smtrc", "kenbiya"}

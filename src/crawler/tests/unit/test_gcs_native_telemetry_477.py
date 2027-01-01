@@ -82,7 +82,7 @@ class TestGcsNativeTelemetry477:
     def test_object_storage_manager_gcs_upload_image_bytes(self, monkeypatch):
         """Test upload_image_bytes returns valid public Google Cloud Storage URL."""
         monkeypatch.setenv("STORAGE_BACKEND", "gcs")
-        monkeypatch.setenv("STORAGE_BUCKET", "realestate-images-sumifu-prod")
+        monkeypatch.setenv("STORAGE_BUCKET", "realestate-artifacts-sumifu-prod")
 
         mock_gcs_client = MagicMock()
         mock_bucket = MagicMock()
@@ -94,7 +94,7 @@ class TestGcsNativeTelemetry477:
             sm = ObjectStorageManager()
 
             img_url = sm.upload_image_bytes(b"\xff\xd8\xff\xe0dummy", "nomura/mansion/prop1_0.jpg")
-            assert img_url == "https://storage.googleapis.com/realestate-images-sumifu-prod/nomura/mansion/prop1_0.jpg"
+            assert img_url == "https://storage.googleapis.com/realestate-artifacts-sumifu-prod/nomura/mansion/prop1_0.jpg"
             mock_blob.upload_from_string.assert_called_once_with(
                 b"\xff\xd8\xff\xe0dummy", content_type="image/jpeg"
             )
@@ -161,8 +161,8 @@ class TestGcsNativeTelemetry477:
         with patch("google.cloud.storage.Client", return_value=mock_gcs_client):
             sm = ObjectStorageManager()
             assert sm.is_gcs is True
-            assert sm.bucket_name == "realestate-images-sumifu-prod"
-            mock_gcs_client.bucket.assert_called_once_with("realestate-images-sumifu-prod")
+            assert sm.bucket_name == "realestate-artifacts-sumifu-prod"
+            mock_gcs_client.bucket.assert_called_once_with("realestate-artifacts-sumifu-prod")
 
     def test_object_storage_manager_gcs_uses_gcs_bucket_name_env_2307(self, monkeypatch):
         """Issue #2307: GCS_BUCKET_NAME is used when STORAGE_BUCKET is unset in GCS mode."""

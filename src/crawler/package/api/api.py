@@ -3063,7 +3063,9 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
                     ext = ".jpg"
                 object_key = f"{property_type}/{eval_record.id}_{idx}_{uuid.uuid4().hex}{ext}"
                 content_type = "image/jpeg" if ext == ".jpg" else f"image/{ext[1:]}"
-                storage_url = get_storage_manager().upload_image_bytes(img_bytes, object_key, content_type)
+                from package.utils.storage import get_image_storage_manager
+
+                storage_url = get_image_storage_manager().upload_image_bytes(img_bytes, object_key, content_type)
                 await sync_to_async(property_image_cls.objects.create)(
                     evaluation=eval_record, image_url=storage_url, local_path=object_key,
                     category=img["category"], is_cleaned=True

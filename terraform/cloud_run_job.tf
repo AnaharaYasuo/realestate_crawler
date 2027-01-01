@@ -116,7 +116,12 @@ resource "google_cloud_run_v2_job" "crawler_pipeline_job" {
         }
         env {
           name  = "STORAGE_BUCKET"
-          value = google_storage_bucket.property_images.name
+          value = google_storage_bucket.artifacts.name
+        }
+
+        env {
+          name  = "IMAGE_STORAGE_BUCKET"
+          value = google_storage_bucket.property_images_dedicated.name
         }
 
         # Slack トークン設定
@@ -684,7 +689,12 @@ resource "google_cloud_run_v2_job" "ml_pipeline_job" {
         }
         env {
           name  = "STORAGE_BUCKET"
-          value = google_storage_bucket.property_images.name
+          value = google_storage_bucket.artifacts.name
+        }
+
+        env {
+          name  = "IMAGE_STORAGE_BUCKET"
+          value = google_storage_bucket.property_images_dedicated.name
         }
 
         env {
