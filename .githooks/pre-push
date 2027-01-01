@@ -115,14 +115,9 @@ do
         continue
     fi
 
-    # 1. Try extracting issue number from branch name (e.g. feature/12-xxx, fix/issue-34-xxx, cursor/fix-312-xxx-c318)
-    issue_num=$(echo "$branch" | grep -oE '(issue[-/_]|#)?([0-9]+)' | grep -oE '[0-9]+' | head -n 1 || true)
-
-    # 2. Try extracting issue number from the commit message
-    if [ -z "$issue_num" ]; then
-        commit_msg=$(git log -1 --pretty=%B "$local_sha" 2>/dev/null || true)
-        issue_num=$(echo "$commit_msg" | grep -oE '(#[0-9]+|issue[ -]#[0-9]+|issue[ -][0-9]+)' | grep -oE '[0-9]+' | head -n 1 || true)
-    fi
+    # 1. Require standalone issue number in branch name (e.g. feature/12-xxx, fix/issue-34-xxx, cursor/fix-312-xxx-c318)
+    # Rejects version suffixes such as 'v2' in 'fix/foo-v2' and disallows missing issue numbers.
+    issue_num=$(echo "$branch" | grep -oE '(^|[-/_#])[0-9]+([-/_]|$)' | grep -oE '[0-9]+' | head -n 1 || true)
 
     if [ -z "$issue_num" ]; then
         echo ""
@@ -154,17 +149,18 @@ do
         exit 1
     fi
 
-    echo "🔍 Issue #$issue_num の存在を検証中..."
-    if ! gh issue view "$issue_num" >/dev/null 2>&1; then
+    echo "🔍 Issue #$issue_num の存在・OPEN状態を検証中..."
+    issue_state=$(gh issue view "$issue_num" --json state --jq .state 2>/dev/null || echo "")
+    if [ "$issue_state" != "OPEN" ]; then
         echo ""
         echo "================================================================================"
-        echo "⛔ [PRE-PUSH REJECTED] Issue #$issue_num は GitHub 上に存在しません。"
-        echo "GitHub Issues で該当の Issue を作成してからプッシュしてください。"
+        echo "⛔ [PRE-PUSH REJECTED] Issue #$issue_num は GitHub 上で OPEN 状態ではありません (state=${issue_state:-NOT_FOUND})。"
+        echo "GitHub Issues で OPEN の Issue を先行作成してからプッシュしてください。"
         echo "================================================================================"
         echo ""
         exit 1
     fi
-    echo "✅ Issue #$issue_num の存在を確認しました。"
+    echo "✅ Issue #$issue_num の存在 (OPEN) を確認しました。"
 
     # 4. GitHub Issue Acceptance Criteria Guardrail
     echo "🔍 Issue #$issue_num のアクセプタンスクライテリア (受入基準) を検証中..."
@@ -177,8 +173,10 @@ do
 
         if command -v docker >/dev/null 2>&1 && docker compose --project-directory "$main_root" ps --status running --services 2>/dev/null | grep -qx app; then
             CHECK_CRITERIA_CMD="docker compose --project-directory \"$main_root\" exec -T -w /app app python src/crawler/scripts/debug_tools/check_issue_criteria.py --issue $issue_num"
-        else
+        elif python3 -c "import sys" >/dev/null 2>&1; then
             CHECK_CRITERIA_CMD="python3 src/crawler/scripts/debug_tools/check_issue_criteria.py --issue $issue_num"
+        else
+            CHECK_CRITERIA_CMD="python src/crawler/scripts/debug_tools/check_issue_criteria.py --issue $issue_num"
         fi
         if ! eval "$CHECK_CRITERIA_CMD"; then
             echo ""
