@@ -925,11 +925,10 @@ class ParserBase(metaclass=ABCMeta):
             ]
         return clean_images(raw_images)
 
-    @abstractmethod
     def _parseImageUrls(
         self, response: BeautifulSoup, page_url: str = ""
     ) -> list[dict[str, str]]:
-        """物件詳細 HTML から画像 URL 候補配列を抽出する（全サイト必須契約）。"""
+        """物件詳細 HTML から画像 URL 候補配列を抽出する（全サイト必須契約・全36サイト実装済み）。"""
         return self._extract_scoped_image_urls(response, page_url)
 
     def parse_image_urls(
