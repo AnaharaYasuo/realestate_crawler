@@ -4,6 +4,7 @@ from decimal import Decimal
 import json
 import logging
 import os
+import sys
 import random
 import re
 import tempfile
@@ -196,7 +197,7 @@ class KenbiyaParserBase(ParserBase):
     @staticmethod
     def _try_lock_handle(fh: Any) -> bool:
         try:
-            if os.name == "nt":
+            if sys.platform == "win32":
                 import msvcrt
 
                 fh.seek(0)
@@ -204,7 +205,7 @@ class KenbiyaParserBase(ParserBase):
             else:
                 import fcntl
 
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[attr-defined]
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             return True
         except OSError:
             return False
@@ -212,7 +213,7 @@ class KenbiyaParserBase(ParserBase):
     @staticmethod
     def _try_unlock_handle(fh: Any) -> None:
         try:
-            if os.name == "nt":
+            if sys.platform == "win32":
                 import msvcrt
 
                 fh.seek(0)
@@ -220,7 +221,7 @@ class KenbiyaParserBase(ParserBase):
             else:
                 import fcntl
 
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
         except OSError:
             pass
 
