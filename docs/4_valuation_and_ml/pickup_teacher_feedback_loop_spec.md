@@ -216,6 +216,21 @@ Stage 1 通過（日次上限 200 件/日）で保存される `PropertyImage`�
 4. **既存保存画像のバックフィル＆内訳レポート (`scripts/ops/label_property_images.py`)**:
    - `ai_labeled_at IS NULL` の `PropertyImage` を GCS（`local_path`）優先で読み込み、`evaluation_id` 単位で 1 コール分類して書き戻し、全体・種別別・旧カテゴリ比較の内訳レポートを出力する。
 
+---
+
+## 11. Round 4-B Phase 2: 既解析画像 14 項目の DB 永続化＆Stage 2 ML 特徴量配線仕様 (Issue #2801)
+
+`image_handler.py` の Gemini 画像解析で既に算出されていた 14 項目（`maintenance_score`, `frontage_length_est`, `road_width_est`, `passage_width`, `retaining_wall_risk`, `ground_elevation_diff_m`, `demolition_difficulty`, `utility_pole_risk`, `foundation_crack_risk`, `water_leak_risk`, `stair_steepness`, `indoor_washing_machine_space`, `exposed_pipes_risk`, `renovation_budget_tier`）を、DB 保存から Stage 2 学習・推論まで一気通貫で配線する：
+
+1. **DB 永続化＆推論受け渡し (`package/api/api.py`)**:
+   - `_run_stage2_and_notify` 内で `item._image_analysis = analysis_res` を設定してから `predict_second_stage` を呼び出し、保存時は `eval_record.apply_image_analysis(analysis_res)` を呼び出して 14 項目すべてを `PropertyEvaluation` へ永続化する。
+2. **Stage 2 専用特徴量エンコーダ (`package/ml/features/image_features.py`, `builder.py`, `feature_sets.py`)**:
+   - 14 項目を数値特徴量へ変換（未取得時はダミー値を使わず `0.0`）。
+   - Stage 1 学習母集団への選択バイアスを防ぐため、`FEATURE_SETS[ptype]["first"]` には一切混入させず、**`FEATURE_SETS[ptype]["second"]`（Stage 2 専用）** に種別最適に配線する（区分マンション 5 項目・戸建/アパート 14 項目・土地 7 項目）。
+3. **ストリーミング学習ローダー統合 (`package/ml/training/data_loader.py`)**:
+   - `PropertyEvaluation` から 14 項目をチャンク取得し、`extract_stage2_image_features` で数値化して Stage 2 学習データへ供給する（既存 2-tuple / 9-column テスト互換維持）。
+
+
 
 
 
