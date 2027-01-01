@@ -55,6 +55,38 @@ def get_gemini_api_key_candidates() -> list[tuple[str, str]]:
     return candidates
 
 
+def _execute_with_backoff(
+    fn: Callable[[str], T],
+    api_key: str,
+    *,
+    is_free_tier: bool,
+    max_retries: int,
+    base_delay_sec: float,
+    max_delay_sec: float,
+    sleep_fn: Callable[[float], None],
+) -> T:
+    """Invoke *fn* for a single key with exponential backoff on rate limits."""
+    tier_name = "free_tier" if is_free_tier else "paid"
+    for attempt in range(max_retries + 1):
+        try:
+            return fn(api_key)
+        except Exception as exc:  # noqa: BLE001
+            if not is_gemini_rate_limit_error(exc):
+                raise
+            if attempt >= max_retries:
+                raise
+            delay = min(base_delay_sec * (2 ** attempt), max_delay_sec)
+            logger.warning(
+                "Gemini rate limit on %s tier (attempt %d/%d). Retrying in %.2fs.",
+                tier_name,
+                attempt + 1,
+                max_retries,
+                delay,
+            )
+            sleep_fn(delay)
+    raise RuntimeError("Gemini call exited retry loop unexpectedly.")
+
+
 def call_with_gemini_key_fallback(
     fn: Callable[[str], T],
     *,
@@ -76,33 +108,27 @@ def call_with_gemini_key_fallback(
 
     last_exc: BaseException | None = None
     for key_idx, (label, api_key) in enumerate(candidates):
+        is_free_tier = label == "free_tier"
         has_fallback = key_idx < len(candidates) - 1
-        for attempt in range(max_retries_per_key + 1):
-            try:
-                return fn(api_key)
-            except Exception as exc:  # noqa: BLE001
-                if not is_gemini_rate_limit_error(exc):
-                    raise
-                last_exc = exc
-                if attempt < max_retries_per_key:
-                    delay = min(base_delay_sec * (2 ** attempt), max_delay_sec)
-                    logger.warning(
-                        "Gemini rate limit on %s key (attempt %d/%d). Retrying in %.2fs.",
-                        label,
-                        attempt + 1,
-                        max_retries_per_key,
-                        delay,
-                    )
-                    sleep_fn(delay)
-                    continue
-                if has_fallback:
-                    logger.warning(
-                        "Gemini %s key exhausted %d rate-limit retries. Falling back to next key.",
-                        label,
-                        max_retries_per_key,
-                    )
-                    break
+        try:
+            return _execute_with_backoff(
+                fn,
+                api_key,
+                is_free_tier=is_free_tier,
+                max_retries=max_retries_per_key,
+                base_delay_sec=base_delay_sec,
+                max_delay_sec=max_delay_sec,
+                sleep_fn=sleep_fn,
+            )
+        except Exception as exc:  # noqa: BLE001
+            if not is_gemini_rate_limit_error(exc) or not has_fallback:
                 raise
+            last_exc = exc
+            logger.warning(
+                "Gemini %s tier exhausted %d rate-limit retries. Falling back to next tier.",
+                "free_tier" if is_free_tier else "paid",
+                max_retries_per_key,
+            )
 
     if last_exc is not None:
         raise last_exc
