@@ -277,6 +277,48 @@ def _invoke_free_tier_single_item(
         return "", False, False
 
 
+def _resolve_free_tier_client(api_key: str | None, client: Any) -> Any:
+    if client is not None:
+        return client
+    resolved_key = (api_key if api_key is not None else os.getenv("GEMINI_FREE_TIER_API_KEY", "")).strip()
+    return _build_free_tier_client(resolved_key) if resolved_key else None
+
+
+def _process_free_tier_batch(
+    genai_client: Any,
+    items: Sequence[dict[str, Any]],
+    *,
+    model: str,
+    daily_limit: int,
+    min_interval_sec: float,
+    sleep_fn: Any,
+) -> tuple[dict[int, str], list[dict[str, Any]], str]:
+    completed: dict[int, str] = {}
+    remaining: list[dict[str, Any]] = []
+    processed_calls = 0
+
+    for idx, item in enumerate(items):
+        if processed_calls >= daily_limit:
+            return completed, remaining + list(items[idx:]), "daily_limit_reached"
+        pairs = _decode_pil_thumbnails(item.get("image_bytes_list") or [])
+        if not pairs:
+            continue
+        if processed_calls > 0 and min_interval_sec > 0:
+            sleep_fn(min_interval_sec)
+        text, called, quota_hit = _invoke_free_tier_single_item(genai_client, model, item, pairs)
+        if quota_hit:
+            logger.info("Free-tier quota exhausted after %d calls; spilling remaining to Batch API.", processed_calls)
+            return completed, remaining + list(items[idx:]), "quota_exhausted"
+        if not called:
+            remaining.append(item)
+            continue
+        processed_calls += 1
+        if text:
+            completed[int(item["evaluation_id"])] = text
+
+    return completed, remaining, "completed_all"
+
+
 def run_free_tier_stage2_analysis(
     items: Sequence[dict[str, Any]],
     *,
@@ -294,42 +336,19 @@ def run_free_tier_stage2_analysis(
     Returns:
         (completed_texts_by_eval_id, remaining_items, stop_reason)
     """
-    resolved_key = (api_key if api_key is not None else os.getenv("GEMINI_FREE_TIER_API_KEY", "")).strip()
-    if client is None and not resolved_key:
+    genai_client = _resolve_free_tier_client(api_key, client)
+    if genai_client is None:
         return {}, list(items), "no_free_tier_key"
     if daily_limit <= 0 or not items:
         return {}, list(items), "limit_zero_or_empty"
-
-    genai_client = client if client is not None else _build_free_tier_client(resolved_key)
-    completed: dict[int, str] = {}
-    remaining: list[dict[str, Any]] = []
-    stop_reason = "completed_all"
-    processed_calls = 0
-
-    for idx, item in enumerate(items):
-        if processed_calls >= daily_limit:
-            remaining.extend(items[idx:])
-            stop_reason = "daily_limit_reached"
-            break
-        pairs = _decode_pil_thumbnails(item.get("image_bytes_list") or [])
-        if not pairs:
-            continue
-        if processed_calls > 0 and min_interval_sec > 0:
-            sleep_fn(min_interval_sec)
-        text, called, quota_hit = _invoke_free_tier_single_item(genai_client, model, item, pairs)
-        if quota_hit:
-            logger.info("Free-tier quota exhausted after %d calls; spilling remaining to Batch API.", processed_calls)
-            remaining.extend(items[idx:])
-            stop_reason = "quota_exhausted"
-            break
-        if called:
-            processed_calls += 1
-            if text:
-                completed[int(item["evaluation_id"])] = text
-        else:
-            remaining.append(item)
-
-    return completed, remaining, stop_reason
+    return _process_free_tier_batch(
+        genai_client,
+        items,
+        model=model,
+        daily_limit=daily_limit,
+        min_interval_sec=min_interval_sec,
+        sleep_fn=sleep_fn,
+    )
 
 
 def _run_plot_plan_opencv(
