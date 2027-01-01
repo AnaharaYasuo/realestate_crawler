@@ -27,7 +27,7 @@ from django.db.models import BooleanField, Case, Max, Min, Q, Value, When
 from django.utils import timezone
 from package.ml.constants import EVAL_DB_WRITE_BATCH_SIZE
 from package.ml.evaluation_ssot import normalize_utc_datetime
-from package.ml.viewer_index_sync import (
+from package.ml.viewer_field_helpers import (
     _compute_annual_cf_man,
     _compute_p10_discount_pct,
     _extract_pickup_tracks,

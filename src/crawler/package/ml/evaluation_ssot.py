@@ -131,7 +131,7 @@ def build_evaluation_ssot_defaults(
     now_utc: datetime.datetime | None = None,
 ) -> dict[str, Any]:
     """元物件オブジェクトと評価レコードから PropertyEvaluation 用 SSOT 28 列の辞書を構築する（N+1 ゼロ）。"""
-    from package.ml.viewer_index_sync import _build_index_defaults
+    from package.ml.viewer_field_helpers import _build_index_defaults
 
     now = normalize_utc_datetime(now_utc) or timezone.now().astimezone(datetime.UTC)
     has_explicit_history = price_history_rows is not None

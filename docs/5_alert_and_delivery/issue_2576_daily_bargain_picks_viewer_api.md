@@ -198,5 +198,12 @@ Slack（`src/crawler/scripts/ops/send_recommendations.py`）で日次配信し�
 - 2026-12-31 の本番 DB 実測で `viewer_active_property` が `651.67 MB`（平均行長 25,375 B、`dcf_breakdown_json` 平均 4,545 B/行）まで膨張し、Step 4.5a に 51.6 分を要していた問題を根治するため、`dcf_breakdown_json` のバッチ／即時事前生成を既定無効化（`None` 保存）し、詳細画面アクセス時のオンデマンド算出へ統一する。
 - 既存本番レコードの `dcf_breakdown_json` は 100 件チャンクで `NULL` 化＋テーブル領域回収（オンラインリビルド）を行い、`viewer_active_property` を Buffer Pool（51 MB）に収まる本来の軽量サイズ（約 30〜40 MB）へ縮小する。
 
+### 10.6 Phase 4: 旧 `viewer_property_index` の完全廃止 ＆ `viewer_active_property` 単一正本化（Issue #2775）
+- **背景**: 2027-01-01 05:10 JST の本番 ML パイプラインで `Step 4.5a (ViewerActiveProperty 7d Sync)` が 66,557 件 Upsert＋ピックアップ再集計込みで 699 秒完走、直近 10 時間の API エラー 0 件（0.38〜1.00 秒）を確認。一方、旧 `Step 4.5b (ViewerPropertyIndex Sync)` が唯一の失敗要因であり、約 365.8 MB の DB 領域を不要占有していた。
+- **ゼロダウンタイム 2 段階廃止**:
+  1. **Step 1（参照・書き込みの完全撤去）**: `run_ml_pipeline.py`（Step 4.5b 削除）、`send_recommendations.py`（旧同期削除）、`viewer_service.py` / `site_pickup_selector.py`（`ViewerActiveProperty` 単一正本化）を本番反映し、全ランタイムの `viewer_property_index` アクセスをゼロ化する。共通正規化ヘルパーは `package.ml.viewer_field_helpers` へ分離する。
+  2. **Step 2（モデル・旧スクリプト削除 ＆ `DROP TABLE viewer_property_index`）**: Step 1 本番反映後に `ViewerPropertyIndex` モデル・旧同期スクリプト・専用テストを削除し、冪等マイグレーション（`0087_drop_viewer_property_index.py`）でテーブルを完全削除する。
+
+
 
 

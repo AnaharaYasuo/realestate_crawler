@@ -14,10 +14,11 @@ from unittest.mock import patch
 import pytest
 
 from package.ml import recommendation_filter_config as rfc
-from package.ml.viewer_index_sync import sync_viewer_index_for_evaluation
+from package.ml.evaluation_ssot import populate_evaluation_ssot_fields
+from package.ml.viewer_active_sync import sync_viewer_active_property_for_evaluation
 from package.ml.viewer_service import clear_viewer_summary_cache, query_viewer_properties_indexed
 from package.models.evaluation import PropertyEvaluation
-from package.models.viewer import ViewerPropertyIndex
+from package.models.viewer import ViewerActiveProperty
 from scripts.ops import send_recommendations as sr
 
 
@@ -495,6 +496,7 @@ def test_fetch_recommendation_candidates_includes_non_bargain_track_candidates_o
 
 def test_viewer_index_sync_and_api_multi_track_filtering(viewer_client):
     clear_viewer_summary_cache()
+    ViewerActiveProperty.objects.filter(page_url__startswith="https://example.com/vpi/").delete()
     PropertyEvaluation.objects.filter(property_url__startswith="https://example.com/vpi/").delete()
     now = datetime.datetime.now(datetime.UTC)
 
@@ -509,6 +511,7 @@ def test_viewer_index_sync_and_api_multi_track_filtering(viewer_client):
             first_stage_p10_price=5800,
             total_investment_score=85.0,
             is_published=True,
+            first_seen_at=now,
             is_slack_notified=True,
             slack_notified_at=now - datetime.timedelta(hours=2),
             recommendation_reason="【市場予測価格より 23.0% 割安】",
@@ -516,7 +519,10 @@ def test_viewer_index_sync_and_api_multi_track_filtering(viewer_client):
             primary_pickup_track="",
             analyzed_at=now,
         )
-        sync_viewer_index_for_evaluation(ev_legacy, _make_prop(1001, pageUrl=ev_legacy.property_url))
+        prop_legacy = _make_prop(1001, pageUrl=ev_legacy.property_url)
+        populate_evaluation_ssot_fields(ev_legacy, prop_legacy, now_utc=now)
+        ev_legacy.save()
+        sync_viewer_active_property_for_evaluation(ev_legacy, prop_legacy, now_utc=now)
 
         # 2) マルチトラック該当レコード（high_cf + sekisan_over）
         ev_multi = PropertyEvaluation.objects.create(
@@ -532,6 +538,7 @@ def test_viewer_index_sync_and_api_multi_track_filtering(viewer_client):
             sekisan_ratio=112.0,
             total_investment_score=88.0,
             is_published=True,
+            first_seen_at=now,
             is_slack_notified=True,
             slack_notified_at=now - datetime.timedelta(hours=1),
             recommendation_reason="【💰高CF・高利回り / 🏦積算オーバー】",
@@ -539,13 +546,16 @@ def test_viewer_index_sync_and_api_multi_track_filtering(viewer_client):
             primary_pickup_track="high_cf",
             analyzed_at=now,
         )
-        sync_viewer_index_for_evaluation(ev_multi, _make_prop(1002, pageUrl=ev_multi.property_url))
+        prop_multi = _make_prop(1002, pageUrl=ev_multi.property_url)
+        populate_evaluation_ssot_fields(ev_multi, prop_multi, now_utc=now)
+        ev_multi.save()
+        sync_viewer_active_property_for_evaluation(ev_multi, prop_multi, now_utc=now)
 
-        idx_legacy = ViewerPropertyIndex.objects.get(evaluation=ev_legacy)
+        idx_legacy = ViewerActiveProperty.objects.get(evaluation=ev_legacy)
         assert idx_legacy.pickup_tracks == ["asset_bargain"]
         assert idx_legacy.primary_pickup_track == "asset_bargain"
 
-        idx_multi = ViewerPropertyIndex.objects.get(evaluation=ev_multi)
+        idx_multi = ViewerActiveProperty.objects.get(evaluation=ev_multi)
         assert idx_multi.pickup_tracks == ["high_cf", "sekisan_over"]
         assert idx_multi.primary_pickup_track == "high_cf"
 
