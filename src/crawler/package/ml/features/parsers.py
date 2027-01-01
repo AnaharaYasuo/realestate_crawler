@@ -413,12 +413,17 @@ def _parse_seireki_date(text: str) -> datetime.date | None:
         return None
 
 
-def calculate_chikunen(chikunengetsu: Any, base_date: datetime.date | None = None) -> float:
-    """築年数を算出 (基準日を指定可能。文字列からのパースにも対応)"""
+def calculate_chikunen(
+    chikunengetsu: Any,
+    base_date: datetime.date | None = None,
+    *,
+    default: float | None = 20.0,
+) -> float | None:
+    """築年数を算出 (基準日を指定可能。文字列からのパースにも対応。default=None で欠損補完を抑止)"""
     if not base_date:
         base_date = datetime.date.today()
     if not chikunengetsu:
-        return 20.0
+        return default
 
     if isinstance(chikunengetsu, (datetime.date, datetime.datetime)):
         dt = chikunengetsu.date() if isinstance(chikunengetsu, datetime.datetime) else chikunengetsu
@@ -428,9 +433,9 @@ def calculate_chikunen(chikunengetsu: Any, base_date: datetime.date | None = Non
         parsed_dt = _parse_wareki_date(chikunengetsu) or _parse_seireki_date(chikunengetsu)
         if parsed_dt:
             return (base_date - parsed_dt).days / 365.25
-        return 20.0
+        return default
 
-    return 20.0
+    return default
 
 
 def _parse_float_from_str(val_str: str, default_val: Any) -> Any:
@@ -731,8 +736,14 @@ def extract_traffic_and_walk_min(property_obj: Any) -> tuple[int, float, float, 
         bus_walk = safe_float(bus_walk, 0.0)
 
     if walk_min is None:
-        m_walk = re.search(r'(?:徒歩|歩)\s*(\d+)\s*分', raw_traffic)
-        walk_min = safe_float(m_walk.group(1), 15) if m_walk else 15
+        if bus_use:
+            # バス便で駅徒歩が欠損している場合、「停歩〇分」を駅徒歩と誤パースせず保守的な等価徒歩分数へ変換 (Issue #2791)
+            walk_min = max(20.0, bus_min * 2.0 + bus_walk)
+        else:
+            # 「停歩」を除外して駅徒歩表記のみ抽出
+            cleaned_traffic = re.sub(r"(?:停歩|停\s*徒歩|バス停徒歩)\s*\d+\s*分", " ", raw_traffic)
+            m_walk = re.search(r"(?:徒歩|歩)\s*(\d+)\s*分", cleaned_traffic)
+            walk_min = safe_float(m_walk.group(1), 20.0) if m_walk else 20.0
     return int(walk_min), bus_min, bus_walk, bus_use
 
 
