@@ -40,7 +40,14 @@ from package.utils.batch_image_pipeline import DELIVERABLE_ANALYSIS_STATUS
 from package.utils.crawl_jobs import LOCAL_IMAGE_FETCH_COMPANIES, is_local_image_fetch_company
 from package.utils.image_handler import verify_image_bytes
 from package.utils.image_source_cache import extract_clean_image_candidates, save_property_image_source
-from package.utils.storage import get_image_storage_manager
+from package.utils.stage2_candidate_queue import (
+    DEFAULT_STAGE2_CANDIDATE_QUEUE_KEY,
+    build_candidate_queue_payload,
+    extract_scope_ids,
+    load_candidate_queue,
+    save_candidate_queue,
+)
+from package.utils.storage import get_image_storage_manager, get_storage_manager
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -211,6 +218,141 @@ def _fetch_evaluations_by_ids(ordered_ids: list[int]) -> list[PropertyEvaluation
     return [rows_by_id[row_id] for row_id in ordered_ids if row_id in rows_by_id]
 
 
+def _base_candidate_queryset() -> Any:
+    """公開中・非重複・解析待ち・画像未保存の基本 QuerySet を返す。"""
+    saved_image_exists = PropertyImage.objects.filter(evaluation_id=OuterRef("pk")).exclude(local_path="")
+    return (
+        PropertyEvaluation.objects.filter(
+            is_published=True,
+            duplicate_of__isnull=True,
+            analysis_status="pending",
+        )
+        .annotate(_has_saved_image=Exists(saved_image_exists))
+        .filter(_has_saved_image=False)
+        .exclude(property_url__isnull=True)
+        .exclude(property_url="")
+    )
+
+
+def select_target_ids_by_company(
+    companies: list[str],
+    *,
+    stage1_limit: int = DEFAULT_STAGE1_LIMIT,
+    normal_sample_limit: int = DEFAULT_NORMAL_SAMPLE_LIMIT,
+    per_company_stage1_limit: int = 300,
+    per_company_normal_limit: int = 50,
+    seed: int | None = None,
+) -> tuple[list[int], list[int]]:
+    """会社単位の分割クエリで Stage 1 通過・通常サンプルの evaluation_id を収集する。
+
+    MySQL の index_merge (company, duplicate_of_id, is_published) を活用して
+    57 万行テーブルでのタイムアウトを回避する（実測: ローカル 10 社合計約 18 秒）。
+    """
+    base_qs = _base_candidate_queryset()
+    scored_stage1: list[tuple[float, int]] = []
+    normal_pool_ids: list[int] = []
+
+    for company in companies:
+        co_qs = base_qs.filter(company=company)
+        rows = list(
+            co_qs.filter(is_first_stage_passed=True)
+            .order_by("-p10_discount_pct", "-id")
+            .values_list("id", "p10_discount_pct")[: max(1, int(per_company_stage1_limit))]
+        )
+        for eid, pct in rows:
+            score = float(pct) if pct is not None else float("-inf")
+            scored_stage1.append((score, int(eid)))
+        if normal_sample_limit > 0 and per_company_normal_limit > 0:
+            n_ids = list(
+                co_qs.filter(is_first_stage_passed=False)
+                .order_by("-id")
+                .values_list("id", flat=True)[: max(1, int(per_company_normal_limit))]
+            )
+            normal_pool_ids.extend(int(eid) for eid in n_ids)
+
+    scored_stage1.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
+    stage1_ids = [eid for _, eid in scored_stage1[: max(0, int(stage1_limit))]]
+
+    if normal_sample_limit <= 0 or not normal_pool_ids:
+        return stage1_ids, []
+    rng = random.Random(seed)
+    sample_count = min(int(normal_sample_limit), len(normal_pool_ids))
+    normal_ids = rng.sample(normal_pool_ids, sample_count)
+    return stage1_ids, normal_ids
+
+
+def build_and_save_candidate_queue(
+    storage: Any,
+    *,
+    per_company_stage1_limit: int = 300,
+    per_company_normal_limit: int = 50,
+    gcs_key: str = DEFAULT_STAGE2_CANDIDATE_QUEUE_KEY,
+    seed: int | None = None,
+) -> dict[str, Any]:
+    """会社別分割クエリで local / cloud の候補 ID を抽出し、GCS JSON キューへ保存する。"""
+    all_companies = sorted(
+        {
+            str(co).strip().lower()
+            for co in PropertyEvaluation.objects.values_list("company", flat=True).distinct()
+            if co
+        }
+    )
+    local_companies = [co for co in all_companies if is_local_image_fetch_company(co)]
+    cloud_companies = [co for co in all_companies if not is_local_image_fetch_company(co)]
+
+    local_s1, local_norm = select_target_ids_by_company(
+        local_companies,
+        stage1_limit=max(len(local_companies) * per_company_stage1_limit, 1),
+        normal_sample_limit=max(len(local_companies) * per_company_normal_limit, 0),
+        per_company_stage1_limit=per_company_stage1_limit,
+        per_company_normal_limit=per_company_normal_limit,
+        seed=seed,
+    )
+    cloud_s1, cloud_norm = select_target_ids_by_company(
+        cloud_companies,
+        stage1_limit=max(len(cloud_companies) * per_company_stage1_limit, 1),
+        normal_sample_limit=max(len(cloud_companies) * per_company_normal_limit, 0),
+        per_company_stage1_limit=per_company_stage1_limit,
+        per_company_normal_limit=per_company_normal_limit,
+        seed=seed,
+    )
+    payload = build_candidate_queue_payload(
+        {"local": local_s1, "cloud": cloud_s1},
+        {"local": local_norm, "cloud": cloud_norm},
+        source="per_company_backfill",
+    )
+    save_candidate_queue(storage, payload, gcs_key=gcs_key)
+    return payload
+
+
+def load_target_evaluations_from_queue(
+    storage: Any,
+    *,
+    site_scope: str = "all",
+    stage1_limit: int = DEFAULT_STAGE1_LIMIT,
+    normal_sample_limit: int = DEFAULT_NORMAL_SAMPLE_LIMIT,
+    gcs_key: str = DEFAULT_STAGE2_CANDIDATE_QUEUE_KEY,
+) -> list[PropertyEvaluation] | None:
+    """GCS JSON 候補キューから対象評価レコードを読み込む。キュー未存在時は None。"""
+    payload = load_candidate_queue(storage, gcs_key=gcs_key)
+    if not payload:
+        return None
+    s1_ids, norm_ids = extract_scope_ids(
+        payload,
+        site_scope,
+        stage1_limit=stage1_limit,
+        normal_sample_limit=normal_sample_limit,
+    )
+    ordered_ids = s1_ids + norm_ids
+    if not ordered_ids:
+        return []
+    eligible_ids = set(
+        _base_candidate_queryset().filter(id__in=ordered_ids).values_list("id", flat=True)
+    )
+    filtered_ids = [eid for eid in ordered_ids if eid in eligible_ids]
+    return _fetch_evaluations_by_ids(filtered_ids)
+
+
 def select_target_evaluations(
     *,
     site_scope: str = "all",
@@ -223,19 +365,7 @@ def select_target_evaluations(
     全カラムを含む filesort を回避するため、まず ``values_list("id", flat=True)`` で
     対象 ID のみを確定させてからレコード本体を取得する二段階取得を行う。
     """
-    saved_image_exists = PropertyImage.objects.filter(evaluation_id=OuterRef("pk")).exclude(local_path="")
-    base_qs = (
-        PropertyEvaluation.objects.filter(
-            is_published=True,
-            duplicate_of__isnull=True,
-            analysis_status="pending",
-        )
-        .annotate(_has_saved_image=Exists(saved_image_exists))
-        .filter(_has_saved_image=False)
-        .exclude(property_url__isnull=True)
-        .exclude(property_url="")
-    )
-    base_qs = _apply_site_scope_filter(base_qs, site_scope)
+    base_qs = _apply_site_scope_filter(_base_candidate_queryset(), site_scope)
 
     stage1_ids = list(
         base_qs.filter(is_first_stage_passed=True)
@@ -281,16 +411,78 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--max-side", type=int, default=DEFAULT_MAX_SIDE, help="JPEG 圧縮後の長辺ピクセル上限")
     parser.add_argument("--dry-run", action="store_true", help="GCS 保存・DB 登録を行わず対象件数のみ表示")
+    parser.add_argument(
+        "--build-queue",
+        action="store_true",
+        help="会社別分割クエリで候補 ID を抽出し GCS JSON 候補キューを作成・保存して終了",
+    )
+    parser.add_argument(
+        "--use-queue",
+        action="store_true",
+        help="GCS JSON 候補キューから対象 ID を読み込む（未存在時は会社別分割クエリへフォールバック）",
+    )
+    parser.add_argument(
+        "--queue-gcs-key",
+        default=DEFAULT_STAGE2_CANDIDATE_QUEUE_KEY,
+        help="候補キュー JSON の GCS キー",
+    )
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
-    targets = select_target_evaluations(
+def _resolve_targets_for_main(args: argparse.Namespace) -> list[PropertyEvaluation]:
+    if args.use_queue:
+        storage = get_storage_manager()
+        queued = load_target_evaluations_from_queue(
+            storage,
+            site_scope=args.site_scope,
+            stage1_limit=args.limit,
+            normal_sample_limit=args.normal_sample_limit,
+            gcs_key=args.queue_gcs_key,
+        )
+        if queued is not None:
+            logger.info("Loaded %d target evaluations from GCS queue (%s)", len(queued), args.queue_gcs_key)
+            return queued
+        logger.warning("GCS queue not found (%s); falling back to per-company split query", args.queue_gcs_key)
+        companies = sorted(LOCAL_IMAGE_FETCH_COMPANIES) if args.site_scope == "local" else sorted(
+            {
+                str(co).strip().lower()
+                for co in PropertyEvaluation.objects.values_list("company", flat=True).distinct()
+                if co and matches_site_scope(co, args.site_scope)
+            }
+        )
+        s1_ids, norm_ids = select_target_ids_by_company(
+            companies,
+            stage1_limit=args.limit,
+            normal_sample_limit=args.normal_sample_limit,
+        )
+        return _fetch_evaluations_by_ids(s1_ids + norm_ids)
+    return select_target_evaluations(
         site_scope=args.site_scope,
         stage1_limit=args.limit,
         normal_sample_limit=args.normal_sample_limit,
     )
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    if args.build_queue:
+        storage = get_storage_manager()
+        payload = build_and_save_candidate_queue(
+            storage,
+            per_company_stage1_limit=args.limit,
+            per_company_normal_limit=args.normal_sample_limit,
+            gcs_key=args.queue_gcs_key,
+        )
+        logger.info(
+            "Built candidate queue (%s): local(s1=%d, norm=%d) cloud(s1=%d, norm=%d)",
+            args.queue_gcs_key,
+            len(payload["local"]["stage1_ids"]),
+            len(payload["local"]["normal_sample_ids"]),
+            len(payload["cloud"]["stage1_ids"]),
+            len(payload["cloud"]["normal_sample_ids"]),
+        )
+        return 0
+    targets = _resolve_targets_for_main(args)
     logger.info(
         "Selected %d target evaluations for image fetch (site_scope=%s, dry_run=%s)",
         len(targets),
