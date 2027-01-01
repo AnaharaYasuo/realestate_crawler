@@ -92,7 +92,13 @@ class ReguideInvestmentParser(InvestmentParser):
                 page = await context.new_page()
                 await page.goto(url, wait_until="networkidle", timeout=35000)
                 content_str = await page.content()
-                if "awswaf" in content_str.lower() or "challenge-container" in content_str.lower():
+                lower_content = content_str.lower()
+                if (
+                    len(content_str) < 2000
+                    or "<title></title>" in lower_content
+                    or "awswaf" in lower_content
+                    or "challenge-container" in lower_content
+                ):
                     try:
                         await page.wait_for_selector("h1", timeout=10000)
                     except Exception:
@@ -144,6 +150,7 @@ class ReguideInvestmentParser(InvestmentParser):
         try:
             pw_data = await self._reguide_fetch_with_playwright(url)
             if pw_data and not self._is_aws_waf_challenge(pw_data):
+                self._last_charset = "utf-8"
                 return pw_data
         except Exception as pw_exc:
             logger.warning("RE-Guide Playwright fallback failed for %s: %s", url, pw_exc)
@@ -172,6 +179,7 @@ class ReguideInvestmentParser(InvestmentParser):
                         break
                     data = await self._handle_response_data(resp, url, attempt, max_attempts)
                     if data is not None:
+                        self._last_charset = "euc-jp"
                         return data
             except (ListingEndedException, AccessBlockedException):
                 raise
@@ -362,7 +370,12 @@ class ReguideInvestmentParser(InvestmentParser):
         return item
 
     def getCharset(self):
-        return "euc-jp"
+        return getattr(self, "_last_charset", "euc-jp")
+
+    async def getResponseBs(self, session, url: str, charset: str | None = None) -> BeautifulSoup:
+        # Defer charset resolution until after _getContent() sets _last_charset
+        # (Playwright returns UTF-8 bytes; aiohttp returns EUC-JP bytes).
+        return await super().getResponseBs(session, url, charset=None)
 
     @staticmethod
     def _extract_row_specs(tr, specs: dict) -> None:
