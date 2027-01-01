@@ -242,6 +242,7 @@ class PropertyEvaluation(models.Model):
     visual_extended_attributes = models.JSONField(
         default=dict,
         blank=True,
+        null=True,
         verbose_name="拡張視覚リスク属性(JSON)",
     )
 
