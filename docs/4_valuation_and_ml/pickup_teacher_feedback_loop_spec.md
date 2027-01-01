@@ -271,6 +271,26 @@ Stage 1 通過（日次上限 200 件/日）で保存される `PropertyImage`�
 3. **未取得 14 視覚属性の抽出・DB 永続化・Stage 2 配線 (`evaluation.py`, `migrations/0090`, `image_features.py`, `feature_sets.py`)**:
    - `flagpole_alley_length_m`, `parking_car_count_realistic`, `has_setback_or_private_road_note`, `usable_flat_land_ratio`, `is_terraced_or_shared_wall_visual`, `elevation_access_type`, `adjacent_nuisance_visible`, `common_area_management_grade`, `has_3point_unit_bath`, `has_windowless_bedroom`, `has_legacy_plumbing_fixture`, `view_blockage_severity`, `has_clutter_or_mold_or_tilt`, `visual_text_contradiction_flags` を `PropertyEvaluation.visual_extended_attributes`（JSONField）へ保存し、Stage 2 専用特徴量へ配線する。
 
+---
+
+## 15. Batch 統一 Stage 2 画像取得・解析パイプライン＆配信可能状態ゲート仕様 (Issue #2812)
+
+即時レーンとバッチレーンを分離せず、全件を **無料枠優先（Free Tier）＋溢れ分を Gemini Batch API（50% OFF）** の単一パイプラインで統一運用する：
+
+1. **ローカル必須サイト vs Google Cloud 実行サイトの責務分離 (`package/utils/crawl_jobs.py`)**:
+   - `LOCAL_IMAGE_FETCH_COMPANIES = PORTAL_COMPANIES | set(LOCAL_PHASE3_WAF_SITES) | UNCRAWLED_COMPANIES`（`athome`, `homes`, `smtrc`, `keikyu`, `reguide`, `kenbiya`, `ietan`, `haseko`, `adcast`, `toho`）を SSOT として定義。
+   - **ローカル端末（健美家クロールと同一端末）**: `fetch_stage2_property_images.py --site-scope local` を毎日 07:00 JST にスケジュール実行し、WAF/PPPoE 必須サイトの画像を 512px JPEG 圧縮して `realestate-property-images-sumifu-prod` へ保存＆`PropertyImage` 登録する。
+   - **Google Cloud (`Cloud Run Job` + `Cloud Scheduler`)**: `realestate-stage2-image-batch-prod` を毎日 07:30 JST にスケジュール実行し、①前回 Batch 結果回収 (`collect`) ➔ ②クラウド可能サイトの画像取得 (`--site-scope cloud`) ➔ ③`GEMINI_FREE_TIER_API_KEY` による無料枠優先解析（1日上限既定 850 件、429/RPD 到達で安全停止） ➔ ④溢れ分を Gemini Batch API（50% OFF）へ JSONL 投入 (`submit`) を一気通貫で実行する。
+2. **ML 学習バイアス防止のための通常物件サンプリング (`scripts/ops/fetch_stage2_property_images.py`)**:
+   - Stage 1 通過物件（`is_first_stage_passed=True`）を優先取得しつつ、一定数（既定 `--normal-sample-limit 50`）の非通過通常物件もランダム抽出して画像取得・解析対象に含めることで、Stage 2 モデルの選択バイアスを抑制する。
+   - 画像 URL は `PropertyImageSource` キャッシュを最優先参照し、未登録時のみ元ページ HTML からフォールバック抽出する。
+3. **1 物件 = 1 リクエスト統合 JSON 出力＆OpenCV 実面積補正 (`package/utils/batch_image_pipeline.py`)**:
+   - 1 物件の全対象画像（最大 10 枚・512px JPEG）を 1 リクエストで送信し、`image_labels`（10 カテゴリ分類）＋既存 14 項目＋新規 14 視覚属性を 1 つの JSON で同時出力する（複数物件まとめ送信は混線防止のため禁止）。
+   - 解析反映時（`apply_stage2_combined_result`）に `PropertyImage.ai_label*` を更新し、`ai_label == "plot_plan"` の画像のみ実 `land_area_m2` で OpenCV スケール補正を実行し、`eval_record.apply_image_analysis()` を適用して `analysis_status = "completed"` へ遷移させる。
+4. **配信可能状態ゲート＆教師シート 200 件出力 (`batch_image_pipeline.py`, `scripts/ops/export_pickups_to_sheet.py`)**:
+   - `analysis_status == "completed"` を「画像取得・精緻推論が完了した配信可能状態（`is_deliverable_stage2_evaluation`）」と定義する。
+   - `export_pickups_to_sheet.py` は Stage 1 通過上位 **200 件**（`--stage1-limit 200`）をデフォルト対象とし、Stage 2 完了済み物件を優先して `review_queue` へ出力する。
+
 
 
 
