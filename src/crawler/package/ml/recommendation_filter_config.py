@@ -657,7 +657,6 @@ def _validate_single_track(track_key: str, raw_track: Any, base: TrackFilterSett
         ),
         stage1_quota=int(_check_int(merged["stage1_quota"], f"{prefix}.stage1_quota", min_val=0, max_val=500)),
         stage2_quota=int(_check_int(merged["stage2_quota"], f"{prefix}.stage2_quota", min_val=0, max_val=100)),
-        ai_report_quota=int(_check_int(merged["ai_report_quota"], f"{prefix}.ai_report_quota", min_val=0, max_val=500)),
         min_net_yield_apartment_pct=min_apt,
         min_net_yield_kodate_pct=min_kod,
         max_realistic_net_yield_pct=max_ny,

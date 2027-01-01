@@ -2882,6 +2882,7 @@ def send_recommendations(
     ai_report_only: bool = False,
     ai_quota_override: dict[str, int] | None = None,
     max_ai_duration_sec: float = 900.0,
+    include_additional_ai_reports: bool = False,
 ):
     close_old_connections()
     connections.close_all()
@@ -3096,22 +3097,23 @@ def send_recommendations(
             metrics.record_failed(1)
 
     # Stage 2 拡張: Slack通知枠外の次点上位候補にも正規AI鑑定を永続化（通知疲れゼロで母数拡大、Issue #2781）
-    additional_ai_candidates = _select_additional_ai_report_candidates(
-        matched_candidates,
-        already_selected=top_candidates,
-        ai_report_quotas=effective_ai_quotas,
-    )
-    if additional_ai_candidates:
-        extra_generated = _generate_stage2_reports_for_entries(
-            additional_ai_candidates,
-            active_cfg,
-            max_duration_sec=max_ai_duration_sec,
+    if include_additional_ai_reports:
+        additional_ai_candidates = _select_additional_ai_report_candidates(
+            matched_candidates,
+            already_selected=top_candidates,
+            ai_report_quotas=effective_ai_quotas,
         )
-        logger.info(
-            "Additional AI-only Stage 2 reports persisted (no Slack): %d / %d",
-            len(extra_generated),
-            len(additional_ai_candidates),
-        )
+        if additional_ai_candidates:
+            extra_generated = _generate_stage2_reports_for_entries(
+                additional_ai_candidates,
+                active_cfg,
+                max_duration_sec=max_ai_duration_sec,
+            )
+            logger.info(
+                "Additional AI-only Stage 2 reports persisted (no Slack): %d / %d",
+                len(extra_generated),
+                len(additional_ai_candidates),
+            )
 
     metrics.finish()
     logger.info(
@@ -3202,6 +3204,7 @@ def main(argv: list[str] | None = None):
         ai_report_only=args.ai_report_only,
         ai_quota_override=ai_quota_override,
         max_ai_duration_sec=args.max_ai_duration_sec,
+        include_additional_ai_reports=True,
     )
 
 
