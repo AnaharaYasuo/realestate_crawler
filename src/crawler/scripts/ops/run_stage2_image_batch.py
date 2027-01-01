@@ -78,8 +78,12 @@ def _load_pending_evaluations_with_images(limit: int) -> list[tuple[PropertyEval
     if not downloaded_eval_ids:
         return []
     evals = list(
-        PropertyEvaluation.objects.filter(id__in=downloaded_eval_ids)
-        .exclude(analysis_status=DELIVERABLE_ANALYSIS_STATUS)
+        PropertyEvaluation.objects.filter(
+            id__in=downloaded_eval_ids,
+            is_published=True,
+            duplicate_of__isnull=True,
+            analysis_status="pending",
+        )
         .order_by("-is_first_stage_passed", "-p10_discount_pct", "-id")[:limit]
     )
     result: list[tuple[PropertyEvaluation, list[PropertyImage]]] = []
