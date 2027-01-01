@@ -142,46 +142,169 @@ def check_daily_analysis_limit():
 check_api_budget_cap = check_daily_analysis_limit
 
 
+EXTENDED_VISUAL_ATTRIBUTE_KEYS: tuple[str, ...] = (
+    "flagpole_alley_length_m",
+    "parking_car_count_realistic",
+    "has_setback_or_private_road_note",
+    "usable_flat_land_ratio",
+    "is_terraced_or_shared_wall_visual",
+    "elevation_access_type",
+    "adjacent_nuisance_visible",
+    "common_area_management_grade",
+    "has_3point_unit_bath",
+    "has_windowless_bedroom",
+    "has_legacy_plumbing_fixture",
+    "view_blockage_severity",
+    "has_clutter_or_mold_or_tilt",
+    "visual_text_contradiction_flags",
+)
+
+_BALANCED_AI_LABEL_ORDER: tuple[str, ...] = (
+    "plot_plan",
+    "floor_plan",
+    "front_road_and_access",
+    "retaining_wall_or_slope",
+    "exterior_building",
+    "interior_water",
+    "common_area",
+    "interior_living",
+    "view_or_balcony",
+)
+
+
+def _opt_float(val: object) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _opt_int(val: object) -> int | None:
+    f = _opt_float(val)
+    return int(round(f)) if f is not None else None
+
+
+def _opt_bool(val: object) -> bool | None:
+    return bool(val) if isinstance(val, bool) else None
+
+
+def _opt_str_list(val: object) -> list[str]:
+    if not isinstance(val, list):
+        return []
+    return [str(x).strip() for x in val if str(x).strip()]
+
+
+def _extract_extended_visual_attributes(data: dict) -> dict:
+    """拡張14視覚属性を型検証して抽出し、未取得は None / 'unknown' / [] のまま保持する (Issue #2813)。"""
+    elev = str(data.get("elevation_access_type") or "unknown").strip().lower()
+    if elev not in ("flat", "slope", "stairs_only", "below_road", "unknown"):
+        elev = "unknown"
+    view = str(data.get("view_blockage_severity") or "unknown").strip().lower()
+    if view not in ("none", "partial", "wall_adjacent", "unknown"):
+        view = "unknown"
+    return {
+        "flagpole_alley_length_m": _opt_float(data.get("flagpole_alley_length_m")),
+        "parking_car_count_realistic": _opt_int(data.get("parking_car_count_realistic")),
+        "has_setback_or_private_road_note": _opt_bool(data.get("has_setback_or_private_road_note")),
+        "usable_flat_land_ratio": _opt_float(data.get("usable_flat_land_ratio")),
+        "is_terraced_or_shared_wall_visual": _opt_bool(data.get("is_terraced_or_shared_wall_visual")),
+        "elevation_access_type": elev,
+        "adjacent_nuisance_visible": _opt_str_list(data.get("adjacent_nuisance_visible")),
+        "common_area_management_grade": _opt_float(data.get("common_area_management_grade")),
+        "has_3point_unit_bath": _opt_bool(data.get("has_3point_unit_bath")),
+        "has_windowless_bedroom": _opt_bool(data.get("has_windowless_bedroom")),
+        "has_legacy_plumbing_fixture": _opt_bool(data.get("has_legacy_plumbing_fixture")),
+        "view_blockage_severity": view,
+        "has_clutter_or_mold_or_tilt": _opt_bool(data.get("has_clutter_or_mold_or_tilt")),
+        "visual_text_contradiction_flags": _opt_str_list(data.get("visual_text_contradiction_flags")),
+    }
+
+
+def select_balanced_images_for_analysis(cleaned_images: list[dict], max_images: int = 6) -> list[dict]:
+    """ai_label (10カテゴリ) があればノイズを除外し、各重要カテゴリからバランス良く代表画像を選抜する (Issue #2813)。"""
+    seen_urls: set[str] = set()
+    unique_items: list[dict] = []
+    for item in cleaned_images:
+        url = item.get("url")
+        ai_lbl = str(item.get("ai_label") or "").strip().lower()
+        if not url or url in seen_urls or ai_lbl == "noise_or_surroundings":
+            continue
+        seen_urls.add(url)
+        unique_items.append(item)
+
+    if not any(item.get("ai_label") for item in unique_items):
+        category_priority = {"plot_plan": 0, "layout": 1, "exterior": 2, "interior": 3}
+        return sorted(unique_items, key=lambda x: category_priority.get(x.get("category", ""), 99))[:max_images]
+
+    buckets: dict[str, list[dict]] = {}
+    for item in unique_items:
+        key = str(item.get("ai_label") or item.get("category") or "other").strip().lower()
+        buckets.setdefault(key, []).append(item)
+
+    selected: list[dict] = []
+    used_urls: set[str] = set()
+    for lbl in _BALANCED_AI_LABEL_ORDER:
+        if len(selected) >= max_images:
+            break
+        if buckets.get(lbl):
+            picked = buckets[lbl].pop(0)
+            selected.append(picked)
+            used_urls.add(picked["url"])
+
+    for item in unique_items:
+        if len(selected) >= max_images:
+            break
+        if item["url"] not in used_urls:
+            selected.append(item)
+            used_urls.add(item["url"])
+    return selected
+
+
 def _parse_gemini_analysis_response(text: str, default_result: dict) -> dict:
-    """Gemini APIのテキストレスポンスからJSONをパースし、評価結果辞書を構築する。"""
-    match = re.search(r'\{.*\}', text, re.DOTALL)
-    if not match:
+    """Gemini APIのテキストレスポンスからJSONをパースし、評価結果辞書を構築する（ダミー3.5/medium補完なし）。"""
+    start = text.find('{')
+    end = text.rfind('}')
+    if start == -1 or end == -1 or end < start:
         logger.warning(f"Failed to parse Gemini response: {text}")
         return default_result
 
-    data = json.loads(match.group(0))
+    data = json.loads(text[start : end + 1])
     result = default_result.copy()
 
-    shadow_ratio = float(data.get('shadow_area_ratio')) if data.get('shadow_area_ratio') is not None else None
+    shadow_ratio = _opt_float(data.get('shadow_area_ratio'))
     nta_discount = None
     shape_score_100 = None
     if shadow_ratio is not None:
         nta_discount = calculate_nta_irregular_discount(shadow_ratio)
         shape_score_100 = round(max(0.0, min(100.0, 100.0 - (shadow_ratio * 100.0))), 1)
 
+    ext_attrs = _extract_extended_visual_attributes(data)
     result.update({
-        'interior_score': float(data.get('interior_score', 3.5)),
-        'layout_score': float(data.get('layout_score', 3.5)),
-        'plot_shape_type': str(data.get('plot_shape_type', 'unknown')),
-        'plot_shape_description': str(data.get('plot_shape_description', '')),
-        'maintenance_score': float(data.get('maintenance_score', 3.5)),
-        'maintenance_comment': str(data.get('maintenance_comment', '')),
+        'interior_score': _opt_float(data.get('interior_score')),
+        'layout_score': _opt_float(data.get('layout_score')),
+        'plot_shape_type': str(data.get('plot_shape_type') or 'unknown'),
+        'plot_shape_description': str(data.get('plot_shape_description') or ''),
+        'maintenance_score': _opt_float(data.get('maintenance_score')),
+        'maintenance_comment': str(data.get('maintenance_comment') or ''),
         'shadow_area_ratio': shadow_ratio,
-        'frontage_length_est': float(data.get('frontage_length_est')) if data.get('frontage_length_est') is not None else None,
-        'road_width_est': float(data.get('road_width_est')) if data.get('road_width_est') is not None else None,
-        'passage_width': float(data.get('passage_width')) if data.get('passage_width') is not None else None,
+        'frontage_length_est': _opt_float(data.get('frontage_length_est')),
+        'road_width_est': _opt_float(data.get('road_width_est')),
+        'passage_width': _opt_float(data.get('passage_width')),
         'shape_score_100': shape_score_100,
         'nta_irregular_discount': nta_discount,
-        'retaining_wall_risk': str(data.get('retaining_wall_risk', 'none')),
-        'ground_elevation_diff_m': float(data.get('ground_elevation_diff_m')) if data.get('ground_elevation_diff_m') is not None else None,
-        'demolition_difficulty': str(data.get('demolition_difficulty', 'medium')),
-        'utility_pole_risk': str(data.get('utility_pole_risk', 'none')),
-        'foundation_crack_risk': bool(data['foundation_crack_risk']) if data.get('foundation_crack_risk') is not None else None,
-        'water_leak_risk': bool(data['water_leak_risk']) if data.get('water_leak_risk') is not None else None,
-        'stair_steepness': str(data.get('stair_steepness', 'unknown')),
-        'indoor_washing_machine_space': str(data.get('indoor_washing_machine_space', 'unknown')),
-        'exposed_pipes_risk': bool(data['exposed_pipes_risk']) if data.get('exposed_pipes_risk') is not None else None,
-        'renovation_budget_tier': str(data.get('renovation_budget_tier', 'tier_medium')),
+        'retaining_wall_risk': str(data.get('retaining_wall_risk') or 'none'),
+        'ground_elevation_diff_m': _opt_float(data.get('ground_elevation_diff_m')),
+        'demolition_difficulty': str(data.get('demolition_difficulty') or 'unknown'),
+        'utility_pole_risk': str(data.get('utility_pole_risk') or 'none'),
+        'foundation_crack_risk': _opt_bool(data.get('foundation_crack_risk')),
+        'water_leak_risk': _opt_bool(data.get('water_leak_risk')),
+        'stair_steepness': str(data.get('stair_steepness') or 'unknown'),
+        'indoor_washing_machine_space': str(data.get('indoor_washing_machine_space') or 'unknown'),
+        'exposed_pipes_risk': _opt_bool(data.get('exposed_pipes_risk')),
+        'renovation_budget_tier': str(data.get('renovation_budget_tier') or 'unknown'),
+        'visual_extended_attributes': ext_attrs,
     })
     return result
 
@@ -303,12 +426,13 @@ def analyze_property_images_with_gemini(cleaned_images):
 
 
 def _default_image_analysis_result() -> dict:
+    """未判定・欠損時のデフォルト辞書（楽観ダミー 3.5 / medium / tier_medium を廃止, Issue #2813）。"""
     return {
-        'interior_score': 3.5,
-        'layout_score': 3.5,
+        'interior_score': None,
+        'layout_score': None,
         'plot_shape_type': 'unknown',
         'plot_shape_description': '',
-        'maintenance_score': 3.5,
+        'maintenance_score': None,
         'maintenance_comment': '',
         'shadow_area_ratio': None,
         'frontage_length_est': None,
@@ -318,14 +442,15 @@ def _default_image_analysis_result() -> dict:
         'nta_irregular_discount': None,
         'retaining_wall_risk': 'none',
         'ground_elevation_diff_m': None,
-        'demolition_difficulty': 'medium',
+        'demolition_difficulty': 'unknown',
         'utility_pole_risk': 'none',
         'foundation_crack_risk': None,
         'water_leak_risk': None,
         'stair_steepness': 'unknown',
         'indoor_washing_machine_space': 'unknown',
         'exposed_pipes_risk': None,
-        'renovation_budget_tier': 'tier_medium',
+        'renovation_budget_tier': 'unknown',
+        'visual_extended_attributes': {},
     }
 
 
@@ -359,20 +484,10 @@ def _fetch_single_pil_image(url: str, cat: str) -> Image.Image | None:
     return None
 
 
-def _download_categorized_images(cleaned_images: list[dict], max_images: int = 5) -> list[tuple[str, Image.Image]]:
-    seen_urls: set[str] = set()
-    unique_items: list[dict] = []
-    for item in cleaned_images:
-        url = item.get('url')
-        if url and url not in seen_urls:
-            seen_urls.add(url)
-            unique_items.append(item)
-
-    category_priority = {'plot_plan': 0, 'layout': 1, 'exterior': 2, 'interior': 3}
-    sorted_items = sorted(unique_items, key=lambda x: category_priority.get(x.get('category', ''), 99))
-
+def _download_categorized_images(cleaned_images: list[dict], max_images: int = 6) -> list[tuple[str, Image.Image]]:
+    selected_items = select_balanced_images_for_analysis(cleaned_images, max_images=max_images)
     loaded: list[tuple[str, Image.Image]] = []
-    for item in sorted_items[:max_images]:
+    for item in selected_items:
         url = str(item.get('url') or '')
         cat = str(item.get('category') or 'interior')
         pil_img = _fetch_single_pil_image(url, cat) if url else None
@@ -396,6 +511,7 @@ _GEMINI_SEMANTIC_KEYS: tuple[str, ...] = (
     'road_width_est',
     'maintenance_comment',
     'layout_score',
+    'visual_extended_attributes',
 )
 
 
@@ -437,34 +553,74 @@ def _fuse_opencv_and_gemini_results(base_res: dict, cv_res: dict, gemini_res: di
     return fused
 
 
-def analyze_property_images_hybrid(cleaned_images: list[dict]) -> dict:
-    """OpenCV の精密幾何・測光解析と、2秒間隔レート制限付き `gemini-2.5-flash` の意味査定を融合する。"""
+STRICT_VISION_ANALYSIS_PROMPT = """あなたは日本の不動産買い付けのプロ査定士です。
+提供された物件画像群のみを根拠に、以下の厳格ルールに従って JSON のみ出力してください。
+
+【厳格ルール】
+1. 該当箇所が画像に写っていない・判断できない項目は、絶対に推測で埋めず必ず null（または "unknown" / []）にする。
+2. 間口・道路幅・路地幅・路地長さは、区画図・測量図に寸法数値（例: 2.0m, 12.50m）が記載されていればそれを最優先で読み取る。
+3. ground_elevation_diff_m は道路面を基準に高台なら正（+）、窪地なら負（-）の符号付きで返す。
+4. interior_score / layout_score / maintenance_score / common_area_management_grade は 1.0(致命的劣化/難あり)〜3.0(築年相応)〜5.0(新築・フルリノベ/良好) の基準で採点し、該当画像がなければ null。
+
+{
+  "interior_score": float or null,
+  "layout_score": float or null,
+  "maintenance_score": float or null,
+  "maintenance_comment": "",
+  "plot_shape_type": "regular" | "irregular" | "flagpole" | "unknown",
+  "plot_shape_description": "",
+  "shadow_area_ratio": float or null,
+  "frontage_length_est": float or null,
+  "road_width_est": float or null,
+  "passage_width": float or null,
+  "retaining_wall_risk": "none" | "rc_legal" | "stone_masonry" | "two_tier_illegal",
+  "ground_elevation_diff_m": float or null,
+  "demolition_difficulty": "low" | "medium" | "high" | "unknown",
+  "utility_pole_risk": "none" | "pole" | "guy_wire",
+  "foundation_crack_risk": bool or null,
+  "water_leak_risk": bool or null,
+  "stair_steepness": "normal" | "steep" | "unknown",
+  "indoor_washing_machine_space": "indoor" | "outdoor" | "unknown",
+  "exposed_pipes_risk": bool or null,
+  "renovation_budget_tier": "tier_none" | "tier_light" | "tier_medium" | "tier_heavy" | "tier_full" | "unknown",
+  "flagpole_alley_length_m": float or null,
+  "parking_car_count_realistic": int or null,
+  "has_setback_or_private_road_note": bool or null,
+  "usable_flat_land_ratio": float or null,
+  "is_terraced_or_shared_wall_visual": bool or null,
+  "elevation_access_type": "flat" | "slope" | "stairs_only" | "below_road" | "unknown",
+  "adjacent_nuisance_visible": [],
+  "common_area_management_grade": float or null,
+  "has_3point_unit_bath": bool or null,
+  "has_windowless_bedroom": bool or null,
+  "has_legacy_plumbing_fixture": bool or null,
+  "view_blockage_severity": "none" | "partial" | "wall_adjacent" | "unknown",
+  "has_clutter_or_mold_or_tilt": bool or null,
+  "visual_text_contradiction_flags": []
+}"""
+
+
+def analyze_property_images_hybrid(
+    cleaned_images: list[dict],
+    *,
+    land_area_m2: float | None = None,
+) -> dict:
+    """OpenCV の精密幾何・測光解析（実土地面積スケール補正）と Gemini Vision の意味査定を融合する (Issue #2813)。"""
     base_res = _default_image_analysis_result()
     if not cleaned_images:
         return base_res
 
-    categorized_pil = _download_categorized_images(cleaned_images, max_images=5)
+    categorized_pil = _download_categorized_images(cleaned_images, max_images=6)
     if not categorized_pil:
         return base_res
 
-    cv_res = analyze_pil_images_with_opencv(categorized_pil)
+    cv_res = analyze_pil_images_with_opencv(categorized_pil, land_area_m2=land_area_m2)
     api_key = os.getenv('GEMINI_API_KEY')
     if not api_key:
         return _fuse_opencv_and_gemini_results(base_res, cv_res, None)
 
     gemini_res = None
-    prompt = (
-        "あなたは不動産買い付けのプロ査定士です。提供画像から擁壁リスク・電柱支線・基礎クラック・"
-        "漏水サイン・階段勾配・洗濯機置場・間取り動線・想定リフォーム規模を厳密査定しJSONのみで回答してください。\n"
-        '{"interior_score": 3.5, "layout_score": 3.5, "maintenance_score": 3.5, '
-        '"maintenance_comment": "", "plot_shape_type": "unknown", "shadow_area_ratio": null, '
-        '"frontage_length_est": null, "road_width_est": null, "passage_width": null, '
-        '"retaining_wall_risk": "none", "ground_elevation_diff_m": null, '
-        '"demolition_difficulty": "medium", "utility_pole_risk": "none", '
-        '"foundation_crack_risk": false, "water_leak_risk": false, '
-        '"stair_steepness": "unknown", "indoor_washing_machine_space": "unknown", '
-        '"exposed_pipes_risk": false, "renovation_budget_tier": "tier_medium"}'
-    )
+    prompt = STRICT_VISION_ANALYSIS_PROMPT
     try:
         from package.utils.gemini_rate_limiter import (
             DEFAULT_GEMINI_PRIMARY_MODEL,

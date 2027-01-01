@@ -239,6 +239,11 @@ class PropertyEvaluation(models.Model):
         ],
         verbose_name="想定リフォーム費用規模"
     )
+    visual_extended_attributes = models.JSONField(
+        default=dict,
+        blank=True,
+        verbose_name="拡張視覚リスク属性(JSON)",
+    )
 
     # テキストスクレイピング由来プロ目線リスクフラグ
     is_psychological_defect = models.BooleanField(default=False, verbose_name="心理的瑕疵フラグ")
@@ -394,7 +399,10 @@ class PropertyEvaluation(models.Model):
         self.stair_steepness = analysis_res.get('stair_steepness', 'unknown')
         self.indoor_washing_machine_space = analysis_res.get('indoor_washing_machine_space', 'unknown')
         self.exposed_pipes_risk = analysis_res.get('exposed_pipes_risk')
-        self.renovation_budget_tier = analysis_res.get('renovation_budget_tier', 'tier_medium')
+        self.renovation_budget_tier = analysis_res.get('renovation_budget_tier') or 'unknown'
+        ext_attrs = analysis_res.get('visual_extended_attributes')
+        if isinstance(ext_attrs, dict):
+            self.visual_extended_attributes = ext_attrs
 
     def __str__(self):
         return f"[{self.company}/{self.property_type}] URL: {self.property_url} (一次合格: {self.is_first_stage_passed}, ステータス: {self.analysis_status})"

@@ -75,7 +75,7 @@ def test_extract_stage2_image_features_encodes_all_14_fields_and_zero_on_missing
     # 欠損時はダミー値を補完せず 0.0
     empty = extract_stage2_image_features(property_obj={})
     assert all(v == 0.0 for v in empty.values())
-    assert len(empty) == 14
+    assert len(empty) == len(STAGE2_IMAGE_FULL_FEATURES)
 
 
 def test_extract_stage2_image_features_reads_attached_image_analysis():
@@ -123,6 +123,7 @@ def test_data_loader_accumulate_supports_23col_and_legacy_9col():
         "outdoor",
         True,
         "tier_heavy",
+        {"is_terraced_or_shared_wall_visual": True},
     )
     assert len(row_23) == 9 + len(STAGE2_IMAGE_EVAL_DB_COLUMNS)
     _accumulate_eval_cache_rows([row_23], eval_map_23, set(), set())
