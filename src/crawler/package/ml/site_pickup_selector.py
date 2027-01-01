@@ -16,6 +16,7 @@ import math
 from typing import Any
 
 from package.ml.constants import EVAL_DB_WRITE_BATCH_SIZE
+from package.ml.pickup_quality_guard import detect_pickup_quality_exclusion
 from package.ml.recommendation_filter_config import (
     TRACK_ASSET_BARGAIN,
     TRACK_HIGH_CF,
@@ -46,7 +47,18 @@ _MAJOR_RETAINING_WALL_RISKS: frozenset[str] = frozenset({"rc_legal", "stone_maso
 _SITE_PICKUP_ONLY_FIELDS: tuple[str, ...] = (
     "evaluation_id",
     "property_type",
+    "property_name",
+    "page_url",
     "prefecture",
+    "city",
+    "address",
+    "station_name",
+    "walk_min",
+    "station_passenger_volume",
+    "structure",
+    "age_years",
+    "land_area_m2",
+    "building_area_m2",
     "price_man",
     "predicted_price_man",
     "p10_discount_pct",
@@ -127,7 +139,16 @@ def _passes_common_site_guard(row: Any, cfg: RecommendationFilterSettings) -> bo
         return False
     if _has_legal_or_wall_risk(row, cfg.common):
         return False
-    return not _has_narrow_road_risk(row, cfg.common)
+    if _has_narrow_road_risk(row, cfg.common):
+        return False
+    return (
+        detect_pickup_quality_exclusion(
+            row,
+            max_walk_minutes=cfg.common.max_walk_minutes,
+            min_station_volume=cfg.common.min_station_passenger_volume,
+        )
+        is None
+    )
 
 
 def _score_asset_bargain(
