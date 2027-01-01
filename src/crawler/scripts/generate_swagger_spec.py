@@ -55,7 +55,7 @@ def _get_viewer_api_paths():
                 "tags": [TAG_VIEWER],
                 "summary": "評価済み物件一覧を取得（高速インデックス＋カーソルページネーション＋仕分け統合）",
                 "description": (
-                    "ViewerPropertyIndex（未バックフィル時は PropertyEvaluation へフォールバック）から評価済み物件一覧を取得します。"
+                    "ViewerActiveProperty（7 日限定ホットテーブル。未同期時は PropertyEvaluation へフォールバック）から評価済み物件一覧を取得します。"
                     "デフォルトで外れ値（isAnomaly=true）を自動隔離し、tab・profile_id・cursor による高速フィルタリングを行います。"
                     "※金額単位: price/annualRent は円、priceMan/annualRentMan および evaluation 内の理論価格・積算・CF は万円です。"
                 ),

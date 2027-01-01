@@ -21,19 +21,17 @@ from package.ml.viewer_active_sync import (
 )
 from package.ml.viewer_service import serialize_ai_report
 from package.models.evaluation import PropertyEvaluation
-from package.models.viewer import ViewerActiveProperty, ViewerPropertyIndex, ViewerPropertyTriage
+from package.models.viewer import ViewerActiveProperty, ViewerPropertyTriage
 
 
 @pytest.fixture(autouse=True)
 def _clean_tables():
     ViewerPropertyTriage.objects.all().delete()
     ViewerActiveProperty.objects.all().delete()
-    ViewerPropertyIndex.objects.all().delete()
     PropertyEvaluation.objects.all().delete()
     yield
     ViewerPropertyTriage.objects.all().delete()
     ViewerActiveProperty.objects.all().delete()
-    ViewerPropertyIndex.objects.all().delete()
     PropertyEvaluation.objects.all().delete()
 
 
@@ -182,15 +180,6 @@ def test_sync_viewer_active_properties_enforces_7d_window_and_purges_expired_eve
         first_seen_at=within_3d,
     )
 
-    # 旧 viewer_property_index の無変更確認用ダミー
-    ViewerPropertyIndex.objects.create(
-        evaluation=ev_expired,
-        company="sumifu",
-        property_type="mansion",
-        page_url=ev_expired.property_url,
-        price_man=4000,
-    )
-
     assert is_evaluation_active(ev_new, now - datetime.timedelta(days=ACTIVE_WINDOW_DAYS)) is True
     assert is_evaluation_active(ev_repriced, now - datetime.timedelta(days=ACTIVE_WINDOW_DAYS)) is True
     assert is_evaluation_active(ev_expired, now - datetime.timedelta(days=ACTIVE_WINDOW_DAYS)) is False
@@ -217,9 +206,6 @@ def test_sync_viewer_active_properties_enforces_7d_window_and_purges_expired_eve
     assert report["summary"] == "好立地の優良アパート"
     assert report["danchouComment"] == "買い推奨"
     assert active_new.first_seen_at == within_3d
-
-    # 旧 viewer_property_index は一切変更されていないこと
-    assert ViewerPropertyIndex.objects.count() == 1
 
 
 def test_paired_dcf_price_and_breakdown_never_diverge_and_reuses_unchanged():
@@ -352,26 +338,6 @@ def test_phase3_api_reads_viewer_active_property_without_touching_pe_and_support
         is_published=True,
         first_seen_at=now - datetime.timedelta(days=3),
     )
-    ev_legacy_only = PropertyEvaluation.objects.create(
-        company="sumifu",
-        property_type="mansion",
-        property_id=4002,
-        property_url="https://example.com/vap/4002",
-        price_man=3900,
-        is_published=True,
-        first_seen_at=now - datetime.timedelta(days=90),
-    )
-    ViewerPropertyIndex.objects.create(
-        evaluation=ev_legacy_only,
-        company="sumifu",
-        property_type="mansion",
-        property_id=4002,
-        property_name="旧テーブル専用物件",
-        page_url=ev_legacy_only.property_url,
-        price_man=3900,
-        total_investment_score=99.0,
-        is_published=True,
-    )
     ViewerActiveProperty.objects.create(
         evaluation=ev_active,
         company="kenbiya",
@@ -427,7 +393,7 @@ def test_phase3_api_reads_viewer_active_property_without_touching_pe_and_support
     assert dcf_body["breakdown"]["dcf_theoretical_price_man"] == 5800
     assert all("property_evaluation" not in q["sql"] for q in ctx_dcf)
 
-    # 4. Phase 4 (Issue #2775): VIEWER_READ_SOURCE=legacy が指定されていても
+    # 4. Phase 4 (Issue #2775 / #2783): VIEWER_READ_SOURCE=legacy が指定されていても
     #    viewer_property_index へは一切クエリせず viewer_active_property のみ参照すること
     monkeypatch.setenv("VIEWER_READ_SOURCE", "legacy")
     clear_viewer_summary_cache()
@@ -444,31 +410,15 @@ def test_db_write_batch_size_defaults_are_unified_to_100():
     """Issue #2691: viewer / SSOT 同期および ML パイプラインの DB 書き込み既定 batch_size が 100 であること。"""
     import inspect
     from package.ml.constants import EVAL_DB_WRITE_BATCH_SIZE
-    from package.ml.viewer_index_sync import bulk_sync_viewer_index
     from scripts.maintenance.backfill_property_evaluation_ssot import (
         backfill_evaluation_timestamps,
-        copy_viewer_index_to_property_evaluation,
     )
-    from scripts.ops.run_ml_pipeline import _build_viewer_index_sync_cmd
 
     assert EVAL_DB_WRITE_BATCH_SIZE == 100
     assert inspect.signature(sync_viewer_active_properties).parameters["batch_size"].default == 100
-    assert inspect.signature(bulk_sync_viewer_index).parameters["batch_size"].default == 100
-    assert (
-        inspect.signature(copy_viewer_index_to_property_evaluation).parameters["batch_size"].default
-        == 100
-    )
     assert (
         inspect.signature(backfill_evaluation_timestamps).parameters["batch_size"].default == 100
     )
-
-    delta_cmd, _ = _build_viewer_index_sync_cmd(
-        "/tmp",
-        now_jst=datetime.datetime(2026, 12, 30, 5, 0, tzinfo=datetime.UTC),
-    )
-    full_cmd, _ = _build_viewer_index_sync_cmd("/tmp", force_full=True)
-    assert delta_cmd[delta_cmd.index("--batch-size") + 1] == "100"
-    assert full_cmd[full_cmd.index("--batch-size") + 1] == "100"
 
 
 def test_sync_viewer_active_properties_suppresses_gsi_http_and_skips_unchanged_rows(monkeypatch):
@@ -655,6 +605,33 @@ def test_issue_2756_refresh_site_pickups_retries_once_on_operational_error():
 
     assert updated == 42
     assert mock_refresh.call_count == 2
+
+
+def test_migration_0087_drop_viewer_property_index_is_idempotent_on_sqlite():
+    """Issue #2783 (Phase 4 Step 2): Migration 0087 が viewer_property_index を冪等 DROP すること。"""
+    from package.models import viewer as viewer_models
+
+    assert not hasattr(viewer_models, "ViewerPropertyIndex")
+
+    mig = importlib.import_module("package.migrations.0087_drop_viewer_property_index")
+    assert mig.Migration.atomic is False
+
+    # 旧テーブルが存在する状態を再現して DROP されることを確認
+    with connection.cursor() as cursor:
+        cursor.execute("CREATE TABLE IF NOT EXISTS viewer_property_index (evaluation_id INTEGER PRIMARY KEY)")
+        tables_before = {t.name for t in connection.introspection.get_table_list(cursor)}
+    assert "viewer_property_index" in tables_before
+
+    with connection.schema_editor() as schema_editor:
+        mig.drop_viewer_property_index_forwards(None, schema_editor)
+        # 2 回目（既に存在しない状態）でもエラーにならず冪等完走すること
+        mig.drop_viewer_property_index_forwards(None, schema_editor)
+
+    with connection.cursor() as cursor:
+        tables_after = {t.name for t in connection.introspection.get_table_list(cursor)}
+    assert "viewer_property_index" not in tables_after
+    assert "viewer_active_property" in tables_after
+
 
 
 
