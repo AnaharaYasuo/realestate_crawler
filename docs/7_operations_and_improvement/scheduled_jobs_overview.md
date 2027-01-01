@@ -20,9 +20,9 @@ flowchart TD
     subgraph LocalPC["ローカル端末 (Sidecar Automation)"]
         L1["07:00 JST<br/>daily-local-stage2-image-fetch<br/>(ローカル必須サイト画像取得 → GCS保存)"]
         L2["09:00 JST<br/>daily-pickup-teacher-loop<br/>(教師フィードバック参照・コード改善)"]
-        L3["15:00 JST (〜18:30)<br/>daily-ttl-expired-recrawl<br/>(14日TTL経過物件再クロール)"]
+        L3["15:00 JST (〜17:45)<br/>daily-ttl-expired-recrawl<br/>(14日TTL経過物件再クロール)"]
         L4["18:00 JST<br/>daily-kenbiya-crawl<br/>(健美家・athome 等ローカルクロール)"]
-        L5["03:30 / 07:30 JST<br/>daily-auto-heal-issue-solver<br/>(Issue/Cloud Logging 自動修復)"]
+        L5["08:30 JST<br/>daily-auto-heal-issue-solver<br/>(Issue/Cloud Logging 自動修復)"]
     end
 
     subgraph GHA["GitHub Actions (CI / 監査)"]
@@ -63,10 +63,10 @@ flowchart TD
 
 | 実行時刻 (JST) | Cron (`Asia/Tokyo`) | Sidecar 名 | 主な役割 | 前提・依存先 |
 | :--- | :--- | :--- | :--- | :--- |
-| **03:30 / 07:30** | `30 3,7 * * *` | `daily-auto-heal-issue-solver` | auto-heal Issue・Cloud Logging エラーの一括修復 & `production` マージ | `sync-auto-heal-issues.yml` |
+| **08:30** | `30 8 * * *` | `daily-auto-heal-issue-solver` | auto-heal Issue・Cloud Logging エラーの一括修復 & `production` マージ | `sync-auto-heal-issues.yml`（08:20 パス完了後） |
 | **07:00** | `0 7 * * *` | `daily-local-stage2-image-fetch` | ローカル必須サイト（`kenbiya`, `athome`, `homes` 等）の画像取得 → 512px JPEG 圧縮 → GCS 保存 | 05:10 Stage 1 確定 |
-| **09:00** | `0 9 * * *` | `daily-pickup-teacher-loop` | 教師スプレッドシートのフィードバック参照・改善サイクル | 教師シート出力（06:00 推奨） |
-| **15:00** (〜18:30) | `0 15 * * *` | `daily-ttl-expired-recrawl` | 14日 TTL 経過物件のローカル本番再クロール（完了後 ProxySQL 停止） | ProxySQL 空き |
+| **09:00** | `0 9 * * *` | `daily-pickup-teacher-loop` | 教師スプレッドシートのフィードバック参照・改善サイクル | 教師シート出力（06:00 完了後） |
+| **15:00** (〜17:45) | `0 15 * * *` | `daily-ttl-expired-recrawl` | 14日 TTL 経過物件のローカル本番再クロール（完了後 ProxySQL 停止） | ProxySQL 空き |
 | **18:00** | `0 18 * * *` | `daily-kenbiya-crawl` | 健美家・athome 等のローカル必須サイト日次クロール | ProxySQL 空き |
 
 ### 2.3 GitHub Actions（`.github/workflows/`）
@@ -86,7 +86,7 @@ flowchart TD
 
 | # | 問題点 | 影響 | 推奨される修正 |
 | :--- | :--- | :--- | :--- |
-| **1** | **教師シート出力（`export_pickups_to_sheet.py`）に定期スケジュールが未登録** | `09:00 JST` の `daily-pickup-teacher-loop` が古いシートを参照してしまう | Cloud Scheduler に **06:00 JST**（`05:10` ML パイプライン直後）で定期実行を追加する |
-| **2** | **`daily-ttl-expired-recrawl`（15:00〜18:30 JST）と `daily-kenbiya-crawl`（18:00 JST）が 30 分重複** | ProxySQL の停止・起動やローカル回線／PPPoE の衝突リスク | `daily-ttl-expired-recrawl` の終了上限（`--stop-at-jst`）を **`17:45`** に早めるか、`daily-kenbiya-crawl` を **`18:45 JST`** にずらす |
-| **3** | **`daily-auto-heal-issue-solver`（03:30 / 07:30 JST）のタイミングが上流と噛み合っていない** | `03:30` はクロール中・`07:30` は `sync-auto-heal-issues.yml`（08:20 セーフティパス）より前、`07:00`/`07:30` 画像バッチとも重複 | `08:30 JST`（`sync-auto-heal-issues.yml` 08:20 パス完了直後）の 1 回実行へ寄せることを検討 |
-| **4** | **`stage2_image_batch_job` に `GEMINI_FREE_TIER_API_KEY` が未配線** | 無料枠優先でなく有料枠へ落ちる恐れ | Issue `#2817` にて Secret Manager (`realestate-gemini-free-tier-api-key-prod`) を Terraform で配線済み |
+| **1** | **教師シート出力（`export_pickups_to_sheet.py`）に定期スケジュールが未登録** | `09:00 JST` の `daily-pickup-teacher-loop` が古いシートを参照してしまう | **是正済**: Cloud Scheduler `realestate-teacher-sheet-export-daily-prod` を **06:00 JST**（`0 21 * * *` UTC）で追加 |
+| **2** | **`daily-ttl-expired-recrawl`（15:00〜18:30 JST）と `daily-kenbiya-crawl`（18:00 JST）が 30 分重複** | ProxySQL の停止・起動やローカル回線／PPPoE の衝突リスク | **是正済**: `daily-ttl-expired-recrawl` の終了上限（`--stop-at-jst`）を **`17:45`** に前倒し |
+| **3** | **`daily-auto-heal-issue-solver`（03:30 / 07:30 JST）のタイミングが上流と噛み合っていない** | `03:30` はクロール中・`07:30` は `sync-auto-heal-issues.yml`（08:20 パス）より前、`07:00`/`07:30` 画像バッチとも重複 | **是正済**: **`08:30 JST`**（`CRON_TZ=Asia/Tokyo 30 8 * * *`）の 1 回実行へ集約 |
+| **4** | **`stage2_image_batch_job` に `GEMINI_FREE_TIER_API_KEY` が未配線** | 無料枠優先でなく有料枠へ落ちる恐れ | **是正済**: Issue `#2817` にて Secret Manager (`realestate-gemini-free-tier-api-key-prod`) を Terraform で配線 |
