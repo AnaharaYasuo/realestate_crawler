@@ -2451,23 +2451,6 @@ def _dispatch_single_recommendation(eval_rec, prop, reason: str, report_data: di
                     raise
                 time.sleep(1.0)
         try:
-            from package.ml.viewer_index_sync import sync_viewer_index_for_evaluation
-            from package.models.viewer import ViewerPropertyIndex
-
-            if ViewerPropertyIndex.objects.exists():
-                sync_viewer_index_for_evaluation(eval_rec, prop)
-            else:
-                logger.info(
-                    "ViewerPropertyIndex is empty (unbackfilled); skipping partial sync for %s to preserve legacy fallback.",
-                    eval_rec.property_url,
-                )
-        except Exception as sync_err:  # noqa: BLE001
-            logger.warning(
-                "ViewerPropertyIndex sync skipped after recommendation notify for %s: %s",
-                eval_rec.property_url,
-                sync_err,
-            )
-        try:
             from package.ml.viewer_active_sync import sync_viewer_active_property_for_evaluation
 
             sync_viewer_active_property_for_evaluation(eval_rec, prop)

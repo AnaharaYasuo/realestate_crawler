@@ -26,7 +26,7 @@ from package.ml.recommendation_filter_config import (
     TrackFilterSettings,
     load_recommendation_filter_config_with_meta,
 )
-from package.models.viewer import ViewerActiveProperty, ViewerPropertyIndex
+from package.models.viewer import ViewerActiveProperty
 
 logger = logging.getLogger(__name__)
 
@@ -471,12 +471,12 @@ def _build_rows_to_update(
 
 def refresh_site_pickup_tracks(
     *,
-    model_cls: type[ViewerActiveProperty] | type[ViewerPropertyIndex] = ViewerActiveProperty,
+    model_cls: type[ViewerActiveProperty] = ViewerActiveProperty,
     filter_config: RecommendationFilterSettings | None = None,
     batch_size: int = EVAL_DB_WRITE_BATCH_SIZE,
 ) -> dict[str, Any]:
     """
-    指定ビューワーモデル（既定 ViewerActiveProperty）の全公開・非異常物件に対し、
+    ViewerActiveProperty（7日アクティブ正本）の全公開・非異常物件に対し、
     4 トラックの「絶対品質ライン AND トラック内上位 P%（件数上限なし）」を一括判定し、
     pickup_tracks / primary_pickup_track / is_site_pickup を差分更新する。
     """
@@ -485,15 +485,7 @@ def refresh_site_pickup_tracks(
         cfg, _ = load_recommendation_filter_config_with_meta(use_db=True)
 
     qs = model_cls.objects.all()
-    if model_cls is ViewerPropertyIndex:
-        qs = qs.filter(is_published=True)
-
-    has_site_pickup_flag = model_cls is ViewerActiveProperty
-    only_fields = (
-        (*_SITE_PICKUP_ONLY_FIELDS, "is_site_pickup")
-        if has_site_pickup_flag
-        else _SITE_PICKUP_ONLY_FIELDS
-    )
+    only_fields = (*_SITE_PICKUP_ONLY_FIELDS, "is_site_pickup")
     rows = list(qs.only(*only_fields))
     scored_by_track, scores_map = _collect_track_scores(rows, cfg)
     selected_by_track, track_stats = _select_all_track_percentiles(scored_by_track, cfg)
@@ -501,14 +493,10 @@ def refresh_site_pickup_tracks(
         rows,
         selected_by_track,
         scores_map,
-        include_site_pickup_flag=has_site_pickup_flag,
+        include_site_pickup_flag=True,
     )
 
-    update_fields = (
-        ["pickup_tracks", "primary_pickup_track", "is_site_pickup"]
-        if has_site_pickup_flag
-        else ["pickup_tracks", "primary_pickup_track"]
-    )
+    update_fields = ["pickup_tracks", "primary_pickup_track", "is_site_pickup"]
     effective_batch = max(1, min(batch_size, EVAL_DB_WRITE_BATCH_SIZE))
     for offset in range(0, len(to_update), effective_batch):
         model_cls.objects.bulk_update(

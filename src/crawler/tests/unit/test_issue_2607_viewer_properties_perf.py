@@ -16,14 +16,14 @@ from package.ml.viewer_service import (
     query_viewer_properties_indexed,
 )
 from package.models.evaluation import PropertyEvaluation
-from package.models.viewer import ViewerPropertyIndex
+from package.models.viewer import ViewerActiveProperty
 
 
 @pytest.fixture(autouse=True)
 def clean_db_and_cache(monkeypatch):
     monkeypatch.delenv("VIEWER_SUMMARY_CACHE_TTL_SECONDS", raising=False)
     clear_viewer_summary_cache()
-    ViewerPropertyIndex.objects.all().delete()
+    ViewerActiveProperty.objects.all().delete()
     PropertyEvaluation.objects.all().delete()
     yield
     clear_viewer_summary_cache()
@@ -37,18 +37,20 @@ def _create_index_row(
     is_anomaly: bool = False,
     is_slack_notified: bool = False,
     slack_notified_at: datetime.datetime | None = None,
-) -> ViewerPropertyIndex:
+) -> ViewerActiveProperty:
+    now = datetime.datetime.now(datetime.UTC)
     ev = PropertyEvaluation.objects.create(
         company="kenbiya",
         property_type="invest_apartment",
         property_id=900000 + idx_num,
         property_url=f"https://example.com/perf-test/{idx_num}",
         is_published=True,
+        first_seen_at=now,
         total_investment_score=score,
         is_slack_notified=is_slack_notified,
         slack_notified_at=slack_notified_at,
     )
-    return ViewerPropertyIndex.objects.create(
+    return ViewerActiveProperty.objects.create(
         evaluation=ev,
         company="kenbiya",
         property_type="invest_apartment",
@@ -59,15 +61,17 @@ def _create_index_row(
         total_investment_score=score,
         price_drop_count=price_drop_count,
         is_published=True,
+        first_seen_at=now,
         is_anomaly=is_anomaly,
         is_slack_notified=is_slack_notified,
         slack_notified_at=slack_notified_at,
+        is_site_pickup=is_slack_notified,
     )
 
 
 def test_order_by_desc_nulls_last_avoids_is_null_sort_on_mysql():
     """MySQL 環境では複合インデックスを活かすため IS NULL ソートを生成しないこと。"""
-    qs = ViewerPropertyIndex.objects.filter(is_published=True, is_anomaly=False)
+    qs = ViewerActiveProperty.objects.filter(is_published=True, is_anomaly=False)
     with patch("package.ml.viewer_service.connection") as mock_conn:
         mock_conn.vendor = "mysql"
         ordered = _order_by_desc_nulls_last(qs, "total_investment_score", "-evaluation_id")
@@ -94,7 +98,7 @@ def test_compute_daily_picks_summary_ignores_null_notified_at():
     _create_index_row(3, is_slack_notified=True, slack_notified_at=t2)
 
     daily_count, _, latest_iso = _compute_daily_picks_summary(
-        ViewerPropertyIndex.objects.filter(is_published=True)
+        ViewerActiveProperty.objects.filter(is_published=True)
     )
     assert daily_count == 3
     assert latest_iso == t2.isoformat()
@@ -105,7 +109,7 @@ def test_global_viewer_summary_ttl_cache_reuses_and_clears(monkeypatch):
     monkeypatch.setenv("VIEWER_SUMMARY_CACHE_TTL_SECONDS", "60")
     _create_index_row(1, is_slack_notified=True)
 
-    base_qs = ViewerPropertyIndex.objects.filter(is_published=True)
+    base_qs = ViewerActiveProperty.objects.filter(is_published=True)
     first = _get_global_viewer_summary(base_qs)
     assert first["daily_picks_count"] == 1
     assert first["quarantined_count"] == 0
