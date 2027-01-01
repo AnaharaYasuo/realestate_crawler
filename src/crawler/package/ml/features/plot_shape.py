@@ -38,8 +38,8 @@ def _build_shape_metrics_features(shape_metrics: Any) -> tuple[dict[str, float],
 
 def _build_fallback_shape_features(is_hatasao: bool, is_fuseigei: bool, kagechi_ratio: float) -> tuple[dict[str, float], float]:
     # 形状未確認時の「100点満点・最高ランク5整形地」楽観フォールバックを廃止し保守化 (Issue #2791)
-    is_unknown_shape = not is_hatasao and not is_fuseigei
-    base_penalty = 0.95 if is_unknown_shape and kagechi_ratio == 0.0 else (1.0 - (kagechi_ratio * 0.35))
+    is_unknown_shape = not is_hatasao and not is_fuseigei and kagechi_ratio <= 0.0
+    base_penalty = 0.95 if is_unknown_shape else (1.0 - (kagechi_ratio * 0.35))
     shape_penalty = round(max(0.60, min(1.0, base_penalty)), 4)
     if is_hatasao:
         s_type = 'flagpole'
@@ -49,7 +49,7 @@ def _build_fallback_shape_features(is_hatasao: bool, is_fuseigei: bool, kagechi_
         s_type = 'regular'
     shape_code_map = {'regular': 1.0, 'irregular': 2.0, 'slender': 3.0, 'flagpole': 4.0}
     grade_num = 3.0 if (is_fuseigei or is_hatasao) else 3.5
-    score_100 = 85.0 if is_unknown_shape and kagechi_ratio == 0.0 else round(shape_penalty * 100.0, 1)
+    score_100 = 85.0 if is_unknown_shape else round(shape_penalty * 100.0, 1)
     return {
         "kagechi_ratio": kagechi_ratio,
         "plot_shadow_ratio": kagechi_ratio,
