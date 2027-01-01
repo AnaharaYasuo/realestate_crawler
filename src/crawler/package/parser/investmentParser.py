@@ -1,6 +1,8 @@
 import logging
 import re
 
+from bs4 import BeautifulSoup
+
 from package.parser.baseParser import InvestmentParserBase
 from package.utils import converter
 

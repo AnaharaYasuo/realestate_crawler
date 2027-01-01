@@ -127,8 +127,8 @@ def _accumulate_eval_cache_rows(
         last_pk = pk
         if not prop_url:
             continue
-        int_val = float(int_score) if int_score is not None else 3.0
-        lay_val = float(lay_score) if lay_score is not None else 3.0
+        int_val = float(int_score) if int_score is not None else float("nan")
+        lay_val = float(lay_score) if lay_score is not None else float("nan")
         if len(row) >= 9 + len(STAGE2_IMAGE_EVAL_DB_COLUMNS):
             img_raw = dict(zip(STAGE2_IMAGE_EVAL_DB_COLUMNS, row[9 : 9 + len(STAGE2_IMAGE_EVAL_DB_COLUMNS)]))
             eval_map[prop_url] = (int_val, lay_val, extract_stage2_image_features(image_analysis=img_raw))
@@ -296,7 +296,7 @@ def _process_model_chunk(
             if item_info is None:
                 continue
             _, _, price_man, page_url = item_info
-            eval_entry = eval_map.get(page_url, (3.0, 3.0))
+            eval_entry = eval_map.get(page_url, (float("nan"), float("nan")))
             int_score = float(eval_entry[0])
             lay_score = float(eval_entry[1])
 

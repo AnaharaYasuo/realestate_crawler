@@ -393,7 +393,7 @@ def _update_property_image_labels(
         img_obj.ai_label = label
         img_obj.ai_label_confidence = entry.get("confidence")
         img_obj.ai_labeled_at = now_dt
-        img_obj.ai_label_model = model_name[:100]
+        img_obj.ai_label_model = model_name[:64]
         if hasattr(img_obj, "save"):
             img_obj.save(
                 update_fields=["ai_label", "ai_label_confidence", "ai_labeled_at", "ai_label_model"]

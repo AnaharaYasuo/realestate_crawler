@@ -30,6 +30,10 @@ from package.utils.slack import (
     send_slack_message,
 )
 from package.utils.batch_metrics import BatchMetrics, format_timestamp_jst
+from package.utils.batch_image_pipeline import (
+    DELIVERABLE_ANALYSIS_STATUS,
+    is_deliverable_stage2_evaluation,
+)
 from package.utils.db_timeouts import bound_mysql_timeouts
 from package.utils.property_type_detector import PropertyTypeDetector
 from package.utils.url_matcher import UrlMatcher
@@ -2875,6 +2879,85 @@ def _generate_stage2_reports_for_entries(
     return report_cache
 
 
+def _env_flag(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _has_any_completed_stage2_in_db(lookback_days: int) -> bool:
+    try:
+        cutoff = timezone.now() - datetime.timedelta(days=lookback_days)
+        return PropertyEvaluation.objects.filter(
+            is_published=True,
+            analysis_status=DELIVERABLE_ANALYSIS_STATUS,
+            analyzed_at__gte=cutoff,
+        ).exists()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to check completed Stage 2 existence in DB: %s", exc)
+        return False
+
+
+def filter_deliverable_stage2_candidates(
+    candidates: list[Any],
+    *,
+    require_stage2: bool | None = None,
+    allow_bootstrap_fallback: bool | None = None,
+    has_any_completed_in_db: bool | None = None,
+    lookback_days: int = 30,
+) -> list[Any]:
+    """
+    Stage 2 配信ゲート (Issue #2838):
+    - require_stage2=True (既定): analysis_status == 'completed'（写真0枚確認済み含む）のみ配信可能とする。
+    - 初回ブートストラップ期フォールバック: deliverable が 0 件かつ DB 直近 lookback に completed が 0 件のときのみ、
+      allow_bootstrap_fallback=True なら Stage 1 候補をそのまま返して全件停止を防ぐ。
+    """
+    req_flag = (
+        require_stage2
+        if require_stage2 is not None
+        else _env_flag("RECOMMENDATION_REQUIRE_STAGE2_COMPLETED", True)
+    )
+    if not req_flag or not candidates:
+        return candidates
+
+    deliverable = [rec for rec in candidates if is_deliverable_stage2_evaluation(rec)]
+    if deliverable:
+        logger.info(
+            "Stage 2 delivery gate: %d / %d candidates are deliverable (analysis_status=%s).",
+            len(deliverable),
+            len(candidates),
+            DELIVERABLE_ANALYSIS_STATUS,
+        )
+        return deliverable
+
+    fallback_flag = (
+        allow_bootstrap_fallback
+        if allow_bootstrap_fallback is not None
+        else _env_flag("RECOMMENDATION_ALLOW_STAGE1_BOOTSTRAP_FALLBACK", True)
+    )
+    if fallback_flag:
+        db_has_completed = (
+            has_any_completed_in_db
+            if has_any_completed_in_db is not None
+            else _has_any_completed_stage2_in_db(lookback_days)
+        )
+        if not db_has_completed:
+            logger.warning(
+                "Stage 2 delivery gate bootstrap fallback: 0 completed evaluations exist in DB (lookback=%dd); "
+                "temporarily proceeding with %d Stage 1 candidates.",
+                lookback_days,
+                len(candidates),
+            )
+            return candidates
+
+    logger.info(
+        "Stage 2 delivery gate: 0 / %d candidates are deliverable; suppressing unanalyzed candidates.",
+        len(candidates),
+    )
+    return []
+
+
 def send_recommendations(
     target_categories: set[str] | None = None,
     filter_config: RecommendationFilterSettings | None = None,
@@ -2920,6 +3003,11 @@ def send_recommendations(
         filter_config=active_cfg,
         include_slack_notified=ai_report_only,
     )
+    if not ai_report_only:
+        candidates = filter_deliverable_stage2_candidates(
+            candidates,
+            lookback_days=active_cfg.common.lookback_days,
+        )
     metrics.total_count = len(candidates)
     matched_candidates = []
 

@@ -4,7 +4,7 @@ Stage 2 専用・画像解析由来リスク＆維持管理特徴量エンコー
 - image_handler.py の Gemini 画像解析結果 (PropertyEvaluation に保存される 14 項目) を
   Stage 2 ML モデル用の数値特徴量へ変換する。
 - Stage 1 (first) への選択バイアス混入を防ぐため、FEATURE_SETS[ptype]["second"] 専用とする。
-- 未取得項目には架空のダミー値を補完せず 0.0 を返す。
+- 未取得項目には架空のダミー値を補完せず float("nan") を返す（明示的に none/False の場合のみ 0.0）。
 """
 
 from __future__ import annotations
@@ -151,41 +151,70 @@ def _resolve_raw(property_obj: Any, image_analysis: dict[str, Any] | None, key: 
     return _read_value(property_obj, key)
 
 
+_NAN = float("nan")
+
+
 def _to_pos_float(val: Any) -> float:
     parsed = safe_float(val, None)
     if parsed is None or parsed <= 0.0:
-        return 0.0
+        return _NAN
     return float(parsed)
 
 
 def _to_signed_float(val: Any) -> float:
     if val is None or isinstance(val, bool):
-        return 0.0
+        return _NAN
     try:
         f = float(val)
     except (TypeError, ValueError):
-        return 0.0
-    return f if math.isfinite(f) else 0.0
+        return _NAN
+    return f if math.isfinite(f) else _NAN
 
 
 def _to_bool_flag(val: Any) -> float:
+    if val is None:
+        return _NAN
     if isinstance(val, bool):
         return 1.0 if val else 0.0
     if isinstance(val, (int, float)):
         return 1.0 if float(val) >= 0.5 else 0.0
     if isinstance(val, str):
-        return 1.0 if val.strip().lower() in ("true", "1", "yes") else 0.0
-    return 0.0
+        norm = val.strip().lower()
+        if not norm:
+            return _NAN
+        if norm in ("true", "1", "yes"):
+            return 1.0
+        if norm in ("false", "0", "no"):
+            return 0.0
+    return _NAN
 
 
 def _to_enum_score(val: Any, mapping: dict[str, float]) -> float:
-    if not val:
+    if val is None:
+        return _NAN
+    norm = str(val).strip().lower()
+    if not norm or norm == "unknown":
+        return _NAN
+    return mapping.get(norm, _NAN)
+
+
+def _to_washing_machine_outdoor(val: Any) -> float:
+    if val is None:
+        return _NAN
+    norm = str(val).strip().lower()
+    if not norm or norm == "unknown":
+        return _NAN
+    if norm == "outdoor":
+        return 1.0
+    if norm == "indoor":
         return 0.0
-    return mapping.get(str(val).strip().lower(), 0.0)
+    return _NAN
 
 
 def _extract_extended_stage2_features(ext: dict[str, Any]) -> dict[str, float]:
-    elev_type = str(ext.get("elevation_access_type") or "").strip().lower()
+    elev_raw = ext.get("elevation_access_type")
+    elev_type = str(elev_raw).strip().lower() if elev_raw is not None else ""
+    elev_known = bool(elev_type and elev_type != "unknown")
     nuisances = ext.get("adjacent_nuisance_visible")
     contradictions = ext.get("visual_text_contradiction_flags")
     return {
@@ -193,16 +222,16 @@ def _extract_extended_stage2_features(ext: dict[str, Any]) -> dict[str, float]:
         "img_parking_car_count": _to_pos_float(ext.get("parking_car_count_realistic")),
         "img_usable_flat_land_ratio": _to_pos_float(ext.get("usable_flat_land_ratio")),
         "img_is_terraced_visual": _to_bool_flag(ext.get("is_terraced_or_shared_wall_visual")),
-        "img_is_stairs_only_access": 1.0 if elev_type == "stairs_only" else 0.0,
-        "img_is_below_road": 1.0 if elev_type == "below_road" else 0.0,
-        "img_adjacent_nuisance_count": float(len(nuisances)) if isinstance(nuisances, list) else 0.0,
+        "img_is_stairs_only_access": (1.0 if elev_type == "stairs_only" else 0.0) if elev_known else _NAN,
+        "img_is_below_road": (1.0 if elev_type == "below_road" else 0.0) if elev_known else _NAN,
+        "img_adjacent_nuisance_count": float(len(nuisances)) if isinstance(nuisances, list) else _NAN,
         "img_common_area_grade": _to_pos_float(ext.get("common_area_management_grade")),
         "img_has_3point_unit_bath": _to_bool_flag(ext.get("has_3point_unit_bath")),
         "img_has_windowless_bedroom": _to_bool_flag(ext.get("has_windowless_bedroom")),
         "img_has_legacy_plumbing": _to_bool_flag(ext.get("has_legacy_plumbing_fixture")),
         "img_view_blockage_level": _to_enum_score(ext.get("view_blockage_severity"), _VIEW_BLOCKAGE_MAP),
         "img_has_clutter_or_mold": _to_bool_flag(ext.get("has_clutter_or_mold_or_tilt")),
-        "img_contradiction_count": float(len(contradictions)) if isinstance(contradictions, list) else 0.0,
+        "img_contradiction_count": float(len(contradictions)) if isinstance(contradictions, list) else _NAN,
     }
 
 
@@ -211,7 +240,7 @@ def extract_stage2_image_features(
     image_analysis: dict[str, Any] | None = None,
 ) -> dict[str, float]:
     """image_handler.py / PropertyEvaluation の画像解析項目（基本14＋拡張14）を Stage 2 特徴量辞書へ変換する。"""
-    wash_raw = str(_resolve_raw(property_obj, image_analysis, "indoor_washing_machine_space") or "").strip().lower()
+    wash_val = _resolve_raw(property_obj, image_analysis, "indoor_washing_machine_space")
     raw_ext = _resolve_raw(property_obj, image_analysis, "visual_extended_attributes")
     ext_dict = raw_ext if isinstance(raw_ext, dict) else {}
     feats = {
@@ -242,7 +271,7 @@ def extract_stage2_image_features(
             _resolve_raw(property_obj, image_analysis, "stair_steepness"),
             _STAIR_STEEPNESS_MAP,
         ),
-        "img_outdoor_washing_machine": 1.0 if wash_raw == "outdoor" else 0.0,
+        "img_outdoor_washing_machine": _to_washing_machine_outdoor(wash_val),
         "img_exposed_pipes_risk": _to_bool_flag(_resolve_raw(property_obj, image_analysis, "exposed_pipes_risk")),
         "img_renovation_budget_level": _to_enum_score(
             _resolve_raw(property_obj, image_analysis, "renovation_budget_tier"),

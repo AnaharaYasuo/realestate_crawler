@@ -404,6 +404,18 @@ class PropertyEvaluation(models.Model):
         if isinstance(ext_attrs, dict):
             self.visual_extended_attributes = ext_attrs
 
+    def apply_image_analysis(self, analysis_res: dict) -> None:
+        """統合画像解析結果（interior/layout スコア＋14基本項目＋14拡張属性）を反映する。"""
+        if not isinstance(analysis_res, dict):
+            return
+        interior = analysis_res.get("interior_score")
+        if interior is not None:
+            self.interior_score = interior
+        layout = analysis_res.get("layout_score")
+        if layout is not None:
+            self.layout_score = layout
+        self.update_from_gemini(analysis_res)
+
     def __str__(self):
         return f"[{self.company}/{self.property_type}] URL: {self.property_url} (一次合格: {self.is_first_stage_passed}, ステータス: {self.analysis_status})"
 

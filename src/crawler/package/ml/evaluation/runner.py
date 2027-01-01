@@ -23,6 +23,9 @@ from package.ml.evaluation.targets import (
     get_all_property_models,
     iter_unprocessed_chunks,
 )
+from package.ml.evaluation.stage2_inference import (
+    run_second_stage_prediction_for_evaluations,
+)
 from package.ml.predict import (
     bulk_predict_first_stage,
     bulk_predict_first_stage_with_p10,
@@ -78,6 +81,27 @@ def _save_chunk_with_retry(
     return 0, 0
 
 
+def _run_stage2_for_completed_in_chunk(chunk: list[Any], existing_eval_map: dict[str, Any]) -> None:
+    """チャンク内の画像解析完了済み物件をまとめて再取得し、Stage 2 推論を実行する。"""
+    completed_url_to_prop: dict[str, Any] = {}
+    for prop_obj in chunk:
+        p_url = getattr(prop_obj, "pageUrl", None) or getattr(prop_obj, "url", None)
+        ev = existing_eval_map.get(p_url) if p_url else None
+        if ev is not None and getattr(ev, "analysis_status", None) == "completed":
+            completed_url_to_prop[p_url] = prop_obj
+    if not completed_url_to_prop:
+        return
+    completed_evals = list(
+        PropertyEvaluation.objects.filter(property_url__in=list(completed_url_to_prop.keys()))
+    )
+    completed_pairs = [
+        (ev, completed_url_to_prop[ev.property_url])
+        for ev in completed_evals
+        if ev.property_url in completed_url_to_prop
+    ]
+    run_second_stage_prediction_for_evaluations(completed_pairs, save=True)
+
+
 def evaluate_single_model(
     model: Any,
     existing_eval_map: dict[str, Any],
@@ -129,6 +153,7 @@ def evaluate_single_model(
                 model_name,
                 save_kwargs,
             )
+            _run_stage2_for_completed_in_chunk(chunk, existing_eval_map)
 
             evaluated_count += len(chunk)
             passed_count += p_cnt

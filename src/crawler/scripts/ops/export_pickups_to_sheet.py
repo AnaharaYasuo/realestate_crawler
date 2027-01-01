@@ -43,7 +43,7 @@ from package.ml.teacher_feedback import (
 )
 from package.models.evaluation import PropertyEvaluation
 from package.models.viewer import ViewerActiveProperty
-from package.utils.batch_image_pipeline import DELIVERABLE_ANALYSIS_STATUS
+from package.utils.batch_image_pipeline import is_deliverable_stage2_evaluation
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -65,12 +65,8 @@ def _load_existing_eval_ids_from_sheet(client: GoogleSheetsClient) -> set[int]:
 
 
 def _fetch_stage1_completed_eval_ids() -> set[int]:
-    return set(
-        PropertyEvaluation.objects.filter(
-            is_first_stage_passed=True,
-            analysis_status=DELIVERABLE_ANALYSIS_STATUS,
-        ).values_list("id", flat=True)
-    )
+    evals = PropertyEvaluation.objects.filter(is_first_stage_passed=True).only("id", "analysis_status")
+    return {ev.id for ev in evals if is_deliverable_stage2_evaluation(ev)}
 
 
 def _fetch_pickup_candidates(limit_scan: int = 2000) -> list[ViewerActiveProperty]:

@@ -140,6 +140,10 @@ def _check_first_stage_passed(
     )
 
 
+def _resolve_next_analysis_status(existing: Any) -> str:
+    return "completed" if getattr(existing, "analysis_status", None) == "completed" else "pending"
+
+
 def build_or_update_eval_record(
     item: Any,
     price_stage1: float,
@@ -177,7 +181,7 @@ def build_or_update_eval_record(
         rec.first_stage_p10_price = p10_dec
         rec.prediction_uncertainty_ratio = unc_ratio
         rec.is_first_stage_passed = is_passed
-        rec.analysis_status = "pending"
+        rec.analysis_status = _resolve_next_analysis_status(existing)
         rec.analyzed_at = timezone.now()
         rec.heal_status = "healthy"
         rec.monthly_land_rent = monthly_rent
