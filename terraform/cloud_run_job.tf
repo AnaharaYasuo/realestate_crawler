@@ -1135,3 +1135,98 @@ resource "google_cloud_run_v2_job" "stage2_image_batch_job" {
     ]
   }
 }
+
+
+# Cloud Run Job for Daily Teacher Sheet Export (06:00 JST / 21:00 UTC)
+resource "google_cloud_run_v2_job" "teacher_sheet_export_job" {
+  name     = "realestate-teacher-sheet-export-${var.environment}"
+  location = var.region
+
+  depends_on = [
+    google_project_service.enabled_services,
+    google_sql_database_instance.mysql_instance,
+    google_compute_address.proxysql_ip,
+    google_compute_subnetwork.subnet,
+    google_secret_manager_secret_version.db_password_version,
+    google_secret_manager_secret_iam_member.secret_accessor
+  ]
+
+  template {
+    template {
+      service_account = google_service_account.crawler_runner.email
+      timeout         = "600s"
+      max_retries     = 0
+
+      vpc_access {
+        network_interfaces {
+          network    = google_compute_network.vpc_network.name
+          subnetwork = google_compute_subnetwork.subnet.name
+        }
+        egress = "PRIVATE_RANGES_ONLY"
+      }
+
+      containers {
+        image   = "python:3.11-slim"
+        command = ["python", "src/crawler/scripts/ops/export_pickups_to_sheet.py", "--limit", "200"]
+
+        resources {
+          limits = {
+            cpu    = "1"
+            memory = "1Gi"
+          }
+        }
+
+        env {
+          name  = "IS_CLOUD"
+          value = "true"
+        }
+        env {
+          name  = "LOG_FORMAT"
+          value = "json"
+        }
+        env {
+          name  = "PYTHONIOENCODING"
+          value = "utf-8"
+        }
+        env {
+          name  = "DB_HOST"
+          value = google_compute_address.proxysql_ip.address
+        }
+        env {
+          name  = "DB_NAME"
+          value = var.db_name
+        }
+        env {
+          name  = "DB_USER"
+          value = var.db_user
+        }
+        env {
+          name  = "DB_PORT"
+          value = "6033"
+        }
+        env {
+          name  = "CONN_MAX_AGE"
+          value = "0"
+        }
+        env {
+          name = "DB_PASSWORD"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.db_password_secret.secret_id
+              version = "latest"
+            }
+          }
+        }
+      }
+    }
+  }
+
+  lifecycle {
+    ignore_changes = [
+      client,
+      client_version,
+      template[0].template[0].containers[0].image,
+      template[0].template[0].containers[0].command
+    ]
+  }
+}
