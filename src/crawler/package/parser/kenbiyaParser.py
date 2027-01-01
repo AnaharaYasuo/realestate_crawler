@@ -204,7 +204,7 @@ class KenbiyaParserBase(ParserBase):
             else:
                 import fcntl
 
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[attr-defined]
             return True
         except OSError:
             return False
@@ -220,7 +220,7 @@ class KenbiyaParserBase(ParserBase):
             else:
                 import fcntl
 
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
         except OSError:
             pass
 
@@ -1224,6 +1224,7 @@ class KenbiyaParserBase(ParserBase):
 
     _session_impersonate: str | None = None
     _session_accept_language: str | None = None
+    _last_seen_ip_rotated_at: float = 0.0
 
     @classmethod
     def _select_impersonate_for_ua(cls, user_agent: str | None) -> str:
