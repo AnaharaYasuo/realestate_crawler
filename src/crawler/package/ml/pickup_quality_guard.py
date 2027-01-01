@@ -20,6 +20,29 @@ OLD_EARTHQUAKE_AGE_YEARS = 45
 MIN_MANSION_PICKUP_NET_YIELD_PCT = 5.0
 MIN_INVEST_PICKUP_NET_YIELD_PCT = 6.5
 MIN_HIGH_CF_STATION_VOLUME = 5000
+MIN_PRICE_TO_SEKISAN_RATIO = 0.25
+WALK_METERS_PER_MIN = 80.0
+WALK_DISTANCE_MISMATCH_FACTOR = 1.4
+
+_HIDDEN_LEASEHOLD_KEYWORDS: tuple[str, ...] = (
+    "定期借地",
+    "一般定期借地",
+    "旧法借地",
+    "新法借地",
+    "借地権",
+    "賃借権",
+    "地上権",
+    "シティタワー品川",
+)
+_HIDDEN_NON_REBUILDABLE_KEYWORDS: tuple[str, ...] = (
+    "再建築不可",
+    "建築不可",
+    "建替不可",
+    "無道路地",
+    "未接道",
+    "43条2項",
+    "43条但し書き",
+)
 
 _NOMU_NON_DETAIL_PATHS: frozenset[str] = frozenset(
     {"/pro/special", "/pro/mansion", "/pro/store", "/pro/kubun", "/pro/building", "/pro/kodate"}
@@ -131,6 +154,49 @@ def _check_age_and_yield_risk(row: Any) -> str | None:
     return None
 
 
+def detect_walk_distance_mismatch(
+    walk_min: float | None,
+    straight_distance_m: float | None,
+) -> str | None:
+    """直線距離と記載徒歩分数の物理的不整合（バス停徒歩の誤パース等）を検知する (Issue #2791)。"""
+    if walk_min is None or straight_distance_m is None:
+        return None
+    if walk_min <= 0 or straight_distance_m < 1600.0:
+        return None
+    implied_max_m = walk_min * WALK_METERS_PER_MIN * WALK_DISTANCE_MISMATCH_FACTOR
+    if straight_distance_m > implied_max_m:
+        return f"walk_distance_mismatch(walk={round(walk_min)}m,dist={round(straight_distance_m)}m)"
+    return None
+
+
+def detect_hidden_legal_risk_in_text(row: Any) -> str | None:
+    """物件名・所在地・抽出理由・AI懸念文中の見落とし借地権・再建築不可キーワードを検知する (Issue #2791)。"""
+    blob = " ".join(
+        str(_get(row, attr, "") or "")
+        for attr in ("property_name", "address", "recommendation_reason", "ai_negative_points")
+    )
+    if not blob.strip():
+        return None
+    for kw in _HIDDEN_LEASEHOLD_KEYWORDS:
+        if kw in blob and f"{kw}なし" not in blob and f"{kw}ではない" not in blob:
+            return f"hidden_leasehold_keyword({kw})"
+    for kw in _HIDDEN_NON_REBUILDABLE_KEYWORDS:
+        if kw in blob:
+            return f"hidden_non_rebuildable_keyword({kw})"
+    return None
+
+
+def detect_extreme_below_sekisan_risk(row: Any) -> str | None:
+    """売出価格が積算価格の 25% 未満という非現実的な激安ワケあり疑い物件を検知する (Issue #2791)。"""
+    price = _to_float(_get(row, "price_man", None))
+    sekisan = _to_float(_get(row, "sekisan_price_man", None))
+    if price is not None and sekisan is not None and price > 0 and sekisan > 0:
+        ratio = price / sekisan
+        if ratio < MIN_PRICE_TO_SEKISAN_RATIO:
+            return f"extreme_below_sekisan({ratio:.2f}x)"
+    return None
+
+
 def detect_pickup_quality_exclusion(
     row: Any,
     *,
@@ -150,6 +216,21 @@ def detect_pickup_quality_exclusion(
     anomaly = has_anomalous_dscr_or_area(row)
     if anomaly:
         return anomaly
+
+    hidden_legal = detect_hidden_legal_risk_in_text(row)
+    if hidden_legal:
+        return hidden_legal
+
+    below_sekisan = detect_extreme_below_sekisan_risk(row)
+    if below_sekisan:
+        return below_sekisan
+
+    walk_mismatch = detect_walk_distance_mismatch(
+        _to_float(_get(row, "walk_min", None)),
+        _to_float(_get(row, "station_straight_distance_m", None)),
+    )
+    if walk_mismatch:
+        return walk_mismatch
 
     access_err = _check_access_and_station_risk(
         row,

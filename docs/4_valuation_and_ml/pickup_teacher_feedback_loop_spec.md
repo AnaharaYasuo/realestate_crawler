@@ -164,4 +164,21 @@ evaluation_id	teacher_verdict	teacher_score	teacher_fair_price_man	failure_layer
    - 異常値（`dscr > 5.0`、一棟物件の `land_area_m2 == building_area_m2` 完全一致）の遮断
    - 立地・旧耐震・最低実質利回りガード（徒歩 14 分超・乗降 1 万人未満※高CF優良物件は5,000人以上許容・築 45 年超旧耐震・区分マンション実質利回り 5.0% 未満・投資物件実質利回り 6.5% 未満を遮断）
 
+---
+
+## 8. Round 3 楽観デフォルト補完撤廃・バス徒歩誤パース修正・教師 ML バイアス補正仕様 (Issue #2791)
+
+1. **過剰ポジティブデフォルト補完の保守化・撤廃**:
+   - `features/parsers.py`: `calculate_chikunen(..., default=...)` で欠損補完を制御可能化し、`extract_traffic_and_walk_min` でバス便の「停歩〇分」を駅徒歩と誤パースするバグを修正（バス便時は等価徒歩 `max(20, bus_min*2 + bus_walk)`、欠損時も保守的 20 分）。
+   - `features/builder.py`: `walk_min` 欠損時の `0.0` 分（駅直結扱い）を `20.0` 分へ修正。
+   - `dcf_valuation.py`: 区分マンションの管理費・修繕積立金欠損時に 0 円とせず、面積ベース保守的 HOA（`max(15,000円, 専有面積×400円)/月`）を充当。
+   - `investment_evaluator.py`: 築古木造（築 35 年以上→10 年、築 25 年以上→15 年）の融資期間 20 年固定底上げを是正し、地価マスタ未ヒット時の 10 万円/㎡補完を保守的 3 万円/㎡へ引き下げ。
+2. **品質ガード追加 (`pickup_quality_guard.py`)**:
+   - 直線距離 vs 記載徒歩分数の物理不整合検知 (`detect_walk_distance_mismatch`)
+   - 見落とし借地権・再建築不可テキストキーワード検知 (`detect_hidden_legal_risk_in_text`)
+   - 売出価格 / 積算価格 < 0.25 の極端な激安ワケあり疑い遮断 (`detect_extreme_below_sekisan_risk`)
+3. **教師妥当価格ベースの ML バイアス補正 (`daily_feedback.compute_teacher_price_bias_table`)**:
+   - 教師フィードバックの `teacher_fair_price_man / ml_predicted_price_man` から種別別 Empirical-Bayes 補正係数を算出するクローズドループ基盤を追加。
+
+
 
