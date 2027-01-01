@@ -3323,9 +3323,36 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
                 raise
             await self._save_property_and_price_history(item)
 
+    async def _cache_property_image_urls(self, item):
+        """全サイト共通: 詳細 HTML の soup から画像 URL 配列のみを軽量保存する (Issue #2809)。"""
+        soup = getattr(item, "_soup", None)
+        page_url = getattr(item, "pageUrl", "") or ""
+        if soup is None or not page_url:
+            return
+        try:
+            from package.utils.image_source_cache import (
+                extract_clean_image_candidates,
+                save_property_image_source,
+            )
+
+            candidates = extract_clean_image_candidates(soup, page_url)
+            if not candidates:
+                return
+            company = self._detect_company_name(item)
+            property_type = PropertyTypeDetector.detect_from_object(item)
+            await sync_to_async(save_property_image_source)(
+                page_url=page_url,
+                company=company,
+                property_type=property_type,
+                images=candidates,
+            )
+        except Exception as cache_err:  # noqa: BLE001
+            logger.debug("PropertyImageSource cache skipped for %s: %s", page_url, cache_err)
+
     async def _handle_saved_property(self, item):
         try:
             await self._save_with_db_recovery(item)
+            await self._cache_property_image_urls(item)
             if os.getenv("ENABLE_INLINE_ML_EVALUATION", "false").lower() in ("true", "1"):
                 await self._perform_inline_ml_evaluation(item)
             self._check_crawler_limit()

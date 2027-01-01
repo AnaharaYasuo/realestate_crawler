@@ -142,6 +142,15 @@ resource "google_cloud_run_v2_job_iam_member" "ml_pipeline_run_invoker" {
   member   = "serviceAccount:${google_service_account.scheduler_invoker.email}"
 }
 
+# Grant Cloud Run Invoker to Scheduler Service Account (Stage 2 image batch job, Issue #2812)
+resource "google_cloud_run_v2_job_iam_member" "stage2_image_batch_run_invoker" {
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_job.stage2_image_batch_job.name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${google_service_account.scheduler_invoker.email}"
+}
+
 # Grant Cloud Run Invoker to Scheduler Service Account (Safety net job)
 resource "google_cloud_run_v2_job_iam_member" "safety_net_run_invoker" {
   project  = var.project_id

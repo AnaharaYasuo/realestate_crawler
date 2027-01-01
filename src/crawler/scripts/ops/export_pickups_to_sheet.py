@@ -41,10 +41,14 @@ from package.ml.teacher_feedback import (
     select_pickup_rows_for_export,
     write_rows_to_delimited_file,
 )
+from package.models.evaluation import PropertyEvaluation
 from package.models.viewer import ViewerActiveProperty
+from package.utils.batch_image_pipeline import DELIVERABLE_ANALYSIS_STATUS
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
+
+DEFAULT_STAGE1_TEACHER_LIMIT = 200
 
 
 def _load_existing_eval_ids_from_sheet(client: GoogleSheetsClient) -> set[int]:
@@ -60,17 +64,43 @@ def _load_existing_eval_ids_from_sheet(client: GoogleSheetsClient) -> set[int]:
     return ids
 
 
-def _fetch_pickup_candidates(limit_scan: int = 1000) -> list[ViewerActiveProperty]:
+def _fetch_stage1_completed_eval_ids() -> set[int]:
+    return set(
+        PropertyEvaluation.objects.filter(
+            is_first_stage_passed=True,
+            analysis_status=DELIVERABLE_ANALYSIS_STATUS,
+        ).values_list("id", flat=True)
+    )
+
+
+def _fetch_pickup_candidates(limit_scan: int = 2000) -> list[ViewerActiveProperty]:
+    """
+    Stage 1 通過物件およびピックアップ候補を取得し、
+    Stage 2 精緻推論完了済み (analysis_status='completed') を最優先に並べる (Issue #2812)。
+    """
+    stage1_eval_ids = set(
+        PropertyEvaluation.objects.filter(is_first_stage_passed=True).values_list("id", flat=True)
+    )
+    completed_ids = _fetch_stage1_completed_eval_ids()
     qs = (
         ViewerActiveProperty.objects.filter(is_anomaly=False)
-        .filter(Q(is_slack_notified=True) | Q(is_site_pickup=True))
+        .filter(Q(is_slack_notified=True) | Q(is_site_pickup=True) | Q(evaluation_id__in=stage1_eval_ids))
         .order_by("-is_slack_notified", "-p10_discount_pct")
     )
-    return list(qs[:limit_scan])
+    rows = list(qs[:limit_scan])
+    rows.sort(
+        key=lambda r: (
+            1 if getattr(r, "evaluation_id", None) in completed_ids else 0,
+            1 if getattr(r, "is_slack_notified", False) else 0,
+            float(getattr(r, "p10_discount_pct", None) or 0.0),
+        ),
+        reverse=True,
+    )
+    return rows
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="ピックアップ物件を教師評価シートへエクスポートする")
+    parser = argparse.ArgumentParser(description="ピックアップ物件（Stage 1 通過上位200件）を教師評価シートへエクスポートする")
     parser.add_argument(
         "--sheet-id",
         default=os.getenv("TEACHER_FEEDBACK_SHEET_ID", ""),
@@ -81,8 +111,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="",
         help="ローカル出力ファイルパス（.tsv または .csv）",
     )
-    parser.add_argument("--slack-limit", type=int, default=10, help="Slack通知済み物件の最大出力件数")
-    parser.add_argument("--site-limit", type=int, default=15, help="サイトピックアップ上位の最大出力件数")
+    parser.add_argument("--slack-limit", type=int, default=40, help="Slack通知済み物件の最大出力件数")
+    parser.add_argument(
+        "--site-limit",
+        type=int,
+        default=160,
+        help="サイトピックアップ・Stage 1 通過上位の最大出力件数（合計デフォルト 200 件）",
+    )
     parser.add_argument("--dry-run", action="store_true", help="書き込みを行わず件数のみ表示")
     return parser.parse_args(argv)
 

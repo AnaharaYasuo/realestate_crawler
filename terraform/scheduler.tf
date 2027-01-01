@@ -63,6 +63,33 @@ resource "google_cloud_scheduler_job" "ml_pipeline_daily_trigger" {
   ]
 }
 
+# Cloud Scheduler Job for Stage 2 Image Fetch (Cloud Sites) & Gemini Batch API Pipeline (Issue #2812)
+# Runs daily at 07:30 JST (22:30 UTC), after local 07:00 JST fetch and 05:10 JST ML pipeline
+resource "google_cloud_scheduler_job" "stage2_image_batch_daily_trigger" {
+  name             = "realestate-stage2-image-batch-daily-${var.environment}"
+  description      = "Triggers Stage 2 cloud image fetch + Free-Tier & Gemini Batch API (50% OFF) pipeline daily at 07:30 JST (22:30 UTC)"
+  schedule         = var.stage2_image_batch_schedule_cron
+  time_zone        = "Etc/UTC"
+  attempt_deadline = "300s"
+  paused           = false
+
+  http_target {
+    http_method = "POST"
+    uri         = "https://${var.region}-run.googleapis.com/v2/projects/${var.project_id}/locations/${var.region}/jobs/${google_cloud_run_v2_job.stage2_image_batch_job.name}:run"
+
+    oauth_token {
+      service_account_email = google_service_account.scheduler_invoker.email
+      scope                 = "https://www.googleapis.com/auth/cloud-platform"
+    }
+  }
+
+  depends_on = [
+    google_project_service.enabled_services,
+    google_cloud_run_v2_job.stage2_image_batch_job,
+    google_cloud_run_v2_job_iam_member.stage2_image_batch_run_invoker
+  ]
+}
+
 # Cloud Scheduler Job for Resource Safety-Net (Hourly 24/7)
 resource "google_cloud_scheduler_job" "crawler_safety_net_trigger" {
   name             = "realestate-safety-net-daily-${var.environment}"

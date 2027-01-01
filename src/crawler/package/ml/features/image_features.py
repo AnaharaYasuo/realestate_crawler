@@ -9,6 +9,7 @@ Stage 2 専用・画像解析由来リスク＆維持管理特徴量エンコー
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from package.ml.features.parsers import safe_float
@@ -28,6 +29,7 @@ STAGE2_IMAGE_EVAL_DB_COLUMNS: tuple[str, ...] = (
     "indoor_washing_machine_space",
     "exposed_pipes_risk",
     "renovation_budget_tier",
+    "visual_extended_attributes",
 )
 
 STAGE2_IMAGE_MANSION_FEATURES: tuple[str, ...] = (
@@ -36,6 +38,13 @@ STAGE2_IMAGE_MANSION_FEATURES: tuple[str, ...] = (
     "img_outdoor_washing_machine",
     "img_exposed_pipes_risk",
     "img_renovation_budget_level",
+    "img_common_area_grade",
+    "img_has_3point_unit_bath",
+    "img_has_windowless_bedroom",
+    "img_has_legacy_plumbing",
+    "img_view_blockage_level",
+    "img_has_clutter_or_mold",
+    "img_contradiction_count",
 )
 
 STAGE2_IMAGE_LAND_FEATURES: tuple[str, ...] = (
@@ -46,6 +55,13 @@ STAGE2_IMAGE_LAND_FEATURES: tuple[str, ...] = (
     "img_ground_elevation_diff_m",
     "img_demolition_difficulty_level",
     "img_utility_pole_risk_level",
+    "img_flagpole_alley_length_m",
+    "img_parking_car_count",
+    "img_usable_flat_land_ratio",
+    "img_is_stairs_only_access",
+    "img_is_below_road",
+    "img_adjacent_nuisance_count",
+    "img_contradiction_count",
 )
 
 STAGE2_IMAGE_FULL_FEATURES: tuple[str, ...] = (
@@ -63,6 +79,20 @@ STAGE2_IMAGE_FULL_FEATURES: tuple[str, ...] = (
     "img_outdoor_washing_machine",
     "img_exposed_pipes_risk",
     "img_renovation_budget_level",
+    "img_flagpole_alley_length_m",
+    "img_parking_car_count",
+    "img_usable_flat_land_ratio",
+    "img_is_terraced_visual",
+    "img_is_stairs_only_access",
+    "img_is_below_road",
+    "img_adjacent_nuisance_count",
+    "img_common_area_grade",
+    "img_has_3point_unit_bath",
+    "img_has_windowless_bedroom",
+    "img_has_legacy_plumbing",
+    "img_view_blockage_level",
+    "img_has_clutter_or_mold",
+    "img_contradiction_count",
 )
 
 _RETAINING_WALL_MAP: dict[str, float] = {
@@ -97,6 +127,12 @@ _RENOVATION_TIER_MAP: dict[str, float] = {
     "tier_full": 4.0,
 }
 
+_VIEW_BLOCKAGE_MAP: dict[str, float] = {
+    "none": 0.0,
+    "partial": 1.0,
+    "wall_adjacent": 2.0,
+}
+
 
 def _read_value(source: Any, key: str) -> Any:
     if source is None:
@@ -122,6 +158,16 @@ def _to_pos_float(val: Any) -> float:
     return float(parsed)
 
 
+def _to_signed_float(val: Any) -> float:
+    if val is None or isinstance(val, bool):
+        return 0.0
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return 0.0
+    return f if math.isfinite(f) else 0.0
+
+
 def _to_bool_flag(val: Any) -> float:
     if isinstance(val, bool):
         return 1.0 if val else 0.0
@@ -138,13 +184,37 @@ def _to_enum_score(val: Any, mapping: dict[str, float]) -> float:
     return mapping.get(str(val).strip().lower(), 0.0)
 
 
+def _extract_extended_stage2_features(ext: dict[str, Any]) -> dict[str, float]:
+    elev_type = str(ext.get("elevation_access_type") or "").strip().lower()
+    nuisances = ext.get("adjacent_nuisance_visible")
+    contradictions = ext.get("visual_text_contradiction_flags")
+    return {
+        "img_flagpole_alley_length_m": _to_pos_float(ext.get("flagpole_alley_length_m")),
+        "img_parking_car_count": _to_pos_float(ext.get("parking_car_count_realistic")),
+        "img_usable_flat_land_ratio": _to_pos_float(ext.get("usable_flat_land_ratio")),
+        "img_is_terraced_visual": _to_bool_flag(ext.get("is_terraced_or_shared_wall_visual")),
+        "img_is_stairs_only_access": 1.0 if elev_type == "stairs_only" else 0.0,
+        "img_is_below_road": 1.0 if elev_type == "below_road" else 0.0,
+        "img_adjacent_nuisance_count": float(len(nuisances)) if isinstance(nuisances, list) else 0.0,
+        "img_common_area_grade": _to_pos_float(ext.get("common_area_management_grade")),
+        "img_has_3point_unit_bath": _to_bool_flag(ext.get("has_3point_unit_bath")),
+        "img_has_windowless_bedroom": _to_bool_flag(ext.get("has_windowless_bedroom")),
+        "img_has_legacy_plumbing": _to_bool_flag(ext.get("has_legacy_plumbing_fixture")),
+        "img_view_blockage_level": _to_enum_score(ext.get("view_blockage_severity"), _VIEW_BLOCKAGE_MAP),
+        "img_has_clutter_or_mold": _to_bool_flag(ext.get("has_clutter_or_mold_or_tilt")),
+        "img_contradiction_count": float(len(contradictions)) if isinstance(contradictions, list) else 0.0,
+    }
+
+
 def extract_stage2_image_features(
     property_obj: Any = None,
     image_analysis: dict[str, Any] | None = None,
 ) -> dict[str, float]:
-    """image_handler.py / PropertyEvaluation の 14 画像解析項目を Stage 2 特徴量辞書へ変換する。"""
+    """image_handler.py / PropertyEvaluation の画像解析項目（基本14＋拡張14）を Stage 2 特徴量辞書へ変換する。"""
     wash_raw = str(_resolve_raw(property_obj, image_analysis, "indoor_washing_machine_space") or "").strip().lower()
-    return {
+    raw_ext = _resolve_raw(property_obj, image_analysis, "visual_extended_attributes")
+    ext_dict = raw_ext if isinstance(raw_ext, dict) else {}
+    feats = {
         "maintenance_score": _to_pos_float(_resolve_raw(property_obj, image_analysis, "maintenance_score")),
         "img_frontage_length_est": _to_pos_float(_resolve_raw(property_obj, image_analysis, "frontage_length_est")),
         "img_road_width_est": _to_pos_float(_resolve_raw(property_obj, image_analysis, "road_width_est")),
@@ -153,7 +223,7 @@ def extract_stage2_image_features(
             _resolve_raw(property_obj, image_analysis, "retaining_wall_risk"),
             _RETAINING_WALL_MAP,
         ),
-        "img_ground_elevation_diff_m": _to_pos_float(
+        "img_ground_elevation_diff_m": _to_signed_float(
             _resolve_raw(property_obj, image_analysis, "ground_elevation_diff_m")
         ),
         "img_demolition_difficulty_level": _to_enum_score(
@@ -179,3 +249,5 @@ def extract_stage2_image_features(
             _RENOVATION_TIER_MAP,
         ),
     }
+    feats.update(_extract_extended_stage2_features(ext_dict))
+    return feats
