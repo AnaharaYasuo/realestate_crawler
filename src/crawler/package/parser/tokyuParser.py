@@ -1830,8 +1830,10 @@ class TokyuInvestmentApartmentParser(TokyuInvestmentParser, InvestmentParserBase
         if TOKYU_TOCHI_PATH in page_url or TOKYU_KODATE_PATH in page_url:
             raise SkipPropertyException(f"Non-apartment URL in TokyuInvestmentApartmentParser: {page_url}")
         item = super()._parsePropertyDetailPage(item, response)
+        land_area = float(item.tochiMenseki) if getattr(item, "tochiMenseki", None) is not None else 0.0
         if (
-            getattr(item, "tatemonoMenseki", None) is not None
+            land_area <= 0.0
+            and getattr(item, "tatemonoMenseki", None) is not None
             and getattr(item, "soukosu", None) is not None
             and int(item.soukosu) >= 4
             and float(item.tatemonoMenseki) > 0
