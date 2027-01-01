@@ -59,13 +59,14 @@ def _parse_era_year(chikunen_str: str, current_year: int):
                 return max(0, current_year - (base_year + offset))
     return None
 
-def parse_chikunen(chikunengetsu_date_or_str):
+def parse_chikunen(chikunengetsu_date_or_str, *, default: int | None = 20):
     """
     築年数を算出する。
     日付型または文字列から経過年数を計算。
+    default=None を指定すると欠損・パース不能時に 20 へ補完せず None を返す (Issue #2788)。
     """
     if not chikunengetsu_date_or_str:
-        return 20  # 不明な場合は築20年と仮定
+        return default
         
     current_year = timezone.now().year
     
@@ -88,7 +89,7 @@ def parse_chikunen(chikunengetsu_date_or_str):
     if m:
         return int(m.group(1))
 
-    return 20  # デフォルト
+    return default
 
 def calculate_loan_term(structure_type, age):
     """
