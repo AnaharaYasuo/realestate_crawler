@@ -32,11 +32,12 @@ while True:
     _cur = _parent
 
 from bs4 import BeautifulSoup
+from django.db.models import Exists, OuterRef
 from PIL import Image
 
 from package.models.evaluation import PropertyEvaluation, PropertyImage, PropertyImageSource
 from package.utils.batch_image_pipeline import DELIVERABLE_ANALYSIS_STATUS
-from package.utils.crawl_jobs import is_local_image_fetch_company
+from package.utils.crawl_jobs import LOCAL_IMAGE_FETCH_COMPANIES, is_local_image_fetch_company
 from package.utils.image_handler import verify_image_bytes
 from package.utils.image_source_cache import extract_clean_image_candidates, save_property_image_source
 from package.utils.storage import get_image_storage_manager
@@ -191,6 +192,25 @@ def mark_evaluation_no_images_completed(eval_obj: PropertyEvaluation) -> None:
         eval_obj.save(update_fields=["visual_extended_attributes", "analysis_status"])
 
 
+def _apply_site_scope_filter(queryset: Any, site_scope: str) -> Any:
+    """site_scope (all / local / cloud) に応じた company 条件を SQL 側へ適用する。"""
+    scope = str(site_scope or "all").strip().lower()
+    if scope == "all":
+        return queryset
+    local_companies = sorted(LOCAL_IMAGE_FETCH_COMPANIES)
+    if scope == "local":
+        return queryset.filter(company__in=local_companies)
+    return queryset.exclude(company__in=local_companies)
+
+
+def _fetch_evaluations_by_ids(ordered_ids: list[int]) -> list[PropertyEvaluation]:
+    """ID リストの順序を維持して PropertyEvaluation レコードを取得する。"""
+    if not ordered_ids:
+        return []
+    rows_by_id = {row.id: row for row in PropertyEvaluation.objects.filter(id__in=ordered_ids)}
+    return [rows_by_id[row_id] for row_id in ordered_ids if row_id in rows_by_id]
+
+
 def select_target_evaluations(
     *,
     site_scope: str = "all",
@@ -198,36 +218,44 @@ def select_target_evaluations(
     normal_sample_limit: int = DEFAULT_NORMAL_SAMPLE_LIMIT,
     seed: int | None = None,
 ) -> list[PropertyEvaluation]:
-    """画像未保存の Stage 1 通過物件（優先）＋通常物件サンプルを site_scope で絞って返す。"""
-    existing_eval_ids = set(
-        PropertyImage.objects.exclude(local_path="").values_list("evaluation_id", flat=True)
-    )
+    """画像未保存の公開中・非重複・解析待ち Stage 1 通過物件（優先）＋通常物件サンプルを返す。
+
+    全カラムを含む filesort を回避するため、まず ``values_list("id", flat=True)`` で
+    対象 ID のみを確定させてからレコード本体を取得する二段階取得を行う。
+    """
+    saved_image_exists = PropertyImage.objects.filter(evaluation_id=OuterRef("pk")).exclude(local_path="")
     base_qs = (
-        PropertyEvaluation.objects.exclude(id__in=existing_eval_ids)
-        .exclude(analysis_status=DELIVERABLE_ANALYSIS_STATUS)
+        PropertyEvaluation.objects.filter(
+            is_published=True,
+            duplicate_of__isnull=True,
+            analysis_status="pending",
+        )
+        .annotate(_has_saved_image=Exists(saved_image_exists))
+        .filter(_has_saved_image=False)
         .exclude(property_url__isnull=True)
         .exclude(property_url="")
     )
+    base_qs = _apply_site_scope_filter(base_qs, site_scope)
 
-    stage1_rows: list[PropertyEvaluation] = []
-    for row in base_qs.filter(is_first_stage_passed=True).order_by("-p10_discount_pct", "-id")[: max(stage1_limit * 3, 100)]:
-        if matches_site_scope(row.company, site_scope):
-            stage1_rows.append(row)
-            if len(stage1_rows) >= stage1_limit:
-                break
+    stage1_ids = list(
+        base_qs.filter(is_first_stage_passed=True)
+        .order_by("-p10_discount_pct", "-id")
+        .values_list("id", flat=True)[:stage1_limit]
+    )
+    stage1_rows = _fetch_evaluations_by_ids(stage1_ids)
 
     if normal_sample_limit <= 0:
         return stage1_rows
 
-    normal_pool = [
-        row
-        for row in base_qs.filter(is_first_stage_passed=False).order_by("-id")[: max(normal_sample_limit * 6, 200)]
-        if matches_site_scope(row.company, site_scope)
-    ]
+    normal_pool_ids = list(
+        base_qs.filter(is_first_stage_passed=False)
+        .order_by("-id")
+        .values_list("id", flat=True)[: max(normal_sample_limit * 6, 200)]
+    )
     rng = random.Random(seed)
-    sample_count = min(normal_sample_limit, len(normal_pool))
-    sampled = rng.sample(normal_pool, sample_count) if sample_count > 0 else []
-    return stage1_rows + sampled
+    sample_count = min(normal_sample_limit, len(normal_pool_ids))
+    sampled_ids = rng.sample(normal_pool_ids, sample_count) if sample_count > 0 else []
+    return stage1_rows + _fetch_evaluations_by_ids(sampled_ids)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
