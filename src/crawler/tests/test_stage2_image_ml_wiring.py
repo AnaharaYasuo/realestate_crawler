@@ -7,6 +7,7 @@ Round 4-B Phase 2 テスト (Issue #2801):
 - PropertyEvaluation.apply_image_analysis と _image_analysis 受け渡し
 """
 
+import math
 from decimal import Decimal
 import pytest
 
@@ -72,9 +73,9 @@ def test_extract_stage2_image_features_encodes_all_14_fields_and_zero_on_missing
     assert encoded["img_exposed_pipes_risk"] == pytest.approx(1.0)
     assert encoded["img_renovation_budget_level"] == pytest.approx(4.0)
 
-    # 欠損時はダミー値を補完せず 0.0
+    # 欠損時はダミー値を補完せず NaN を維持
     empty = extract_stage2_image_features(property_obj={})
-    assert all(v == 0.0 for v in empty.values())
+    assert all(math.isnan(v) for v in empty.values())
     assert len(empty) == len(STAGE2_IMAGE_FULL_FEATURES)
 
 
@@ -134,8 +135,14 @@ def test_data_loader_accumulate_supports_23col_and_legacy_9col():
     assert entry[2]["img_retaining_wall_risk_level"] == pytest.approx(3.0)
     assert entry[2]["img_renovation_budget_level"] == pytest.approx(3.0)
 
-    # 旧9列テスト互換
+    # 旧9列テスト互換（欠損時は NaN 維持）
     eval_map_9 = {}
     row_9 = (102, "https://example.com/p/102", 3.2, 3.8, None, False, False, "", "")
     _accumulate_eval_cache_rows([row_9], eval_map_9, set(), set())
     assert eval_map_9["https://example.com/p/102"] == (3.2, 3.8)
+
+    eval_map_none = {}
+    row_none = (103, "https://example.com/p/103", None, None, None, False, False, "", "")
+    _accumulate_eval_cache_rows([row_none], eval_map_none, set(), set())
+    assert math.isnan(eval_map_none["https://example.com/p/103"][0])
+    assert math.isnan(eval_map_none["https://example.com/p/103"][1])

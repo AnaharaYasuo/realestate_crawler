@@ -30,6 +30,10 @@ from package.utils.slack import (
     send_slack_message,
 )
 from package.utils.batch_metrics import BatchMetrics, format_timestamp_jst
+from package.utils.batch_image_pipeline import (
+    DELIVERABLE_ANALYSIS_STATUS,
+    is_deliverable_stage2_evaluation,
+)
 from package.utils.db_timeouts import bound_mysql_timeouts
 from package.utils.property_type_detector import PropertyTypeDetector
 from package.utils.url_matcher import UrlMatcher
@@ -1454,7 +1458,7 @@ def _check_category_extended_thresholds(cat_key: str, cat_cfg: Any, prop: Any) -
     # 5. 築年数上限 (chikunengetsu)
     if cat_cfg.max_building_age_years is not None:
         built_date = getattr(prop, "chikunengetsu", None)
-        if hasattr(built_date, "year"):
+        if built_date is not None and hasattr(built_date, "year"):
             age_years = max(0, datetime.date.today().year - int(built_date.year))
             if age_years > cat_cfg.max_building_age_years:
                 return f"{cat_key} building_age > {cat_cfg.max_building_age_years}年"
@@ -1962,7 +1966,9 @@ def _select_multi_track_recommendations(
     ordered_urls: list[str] = []
 
     def _register(entry: tuple) -> None:
-        url = getattr(entry[1], "property_url", None) or getattr(entry[2], "pageUrl", "")
+        url = str(getattr(entry[1], "property_url", None) or getattr(entry[2], "pageUrl", "") or "")
+        if not url:
+            return
         if url not in selected_by_url:
             selected_by_url[url] = entry
             ordered_urls.append(url)
@@ -2556,22 +2562,22 @@ def _build_candidate_track_include_q(cfg: RecommendationFilterSettings):
 
     clauses = []
     bargain_cfg = cfg.get_track(TRACK_ASSET_BARGAIN)
-    if bargain_cfg.enabled:
+    if bargain_cfg is not None and bargain_cfg.enabled:
         clauses.append(Q(is_first_stage_passed=True))
 
     high_cf_cfg = cfg.get_track(TRACK_HIGH_CF)
-    if high_cf_cfg.enabled:
+    if high_cf_cfg is not None and high_cf_cfg.enabled:
         cf_q = _build_high_cf_include_q(high_cf_cfg)
         if cf_q:
             clauses.append(cf_q)
 
     sekisan_cfg = cfg.get_track(TRACK_SEKISAN_OVER)
-    if sekisan_cfg.enabled:
+    if sekisan_cfg is not None and sekisan_cfg.enabled:
         min_sekisan = sekisan_cfg.min_sekisan_ratio_pct or 100.0
         clauses.append(Q(sekisan_ratio__gte=min_sekisan))
 
     drop_cfg = cfg.get_track(TRACK_PRICE_DROP)
-    if drop_cfg.enabled:
+    if drop_cfg is not None and drop_cfg.enabled:
         price_drop_subq = PropertyPriceHistory.objects.filter(
             property_url=OuterRef("property_url"),
             new_price__lt=F("old_price"),
@@ -2875,6 +2881,85 @@ def _generate_stage2_reports_for_entries(
     return report_cache
 
 
+def _env_flag(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _has_any_completed_stage2_in_db(lookback_days: int) -> bool:
+    try:
+        cutoff = timezone.now() - datetime.timedelta(days=lookback_days)
+        return PropertyEvaluation.objects.filter(
+            is_published=True,
+            analysis_status=DELIVERABLE_ANALYSIS_STATUS,
+            analyzed_at__gte=cutoff,
+        ).exists()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to check completed Stage 2 existence in DB: %s", exc)
+        return False
+
+
+def filter_deliverable_stage2_candidates(
+    candidates: list[Any],
+    *,
+    require_stage2: bool | None = None,
+    allow_bootstrap_fallback: bool | None = None,
+    has_any_completed_in_db: bool | None = None,
+    lookback_days: int = 30,
+) -> list[Any]:
+    """
+    Stage 2 配信ゲート (Issue #2838):
+    - require_stage2=True (既定): analysis_status == 'completed'（写真0枚確認済み含む）のみ配信可能とする。
+    - 初回ブートストラップ期フォールバック: deliverable が 0 件かつ DB 直近 lookback に completed が 0 件のときのみ、
+      allow_bootstrap_fallback=True なら Stage 1 候補をそのまま返して全件停止を防ぐ。
+    """
+    req_flag = (
+        require_stage2
+        if require_stage2 is not None
+        else _env_flag("RECOMMENDATION_REQUIRE_STAGE2_COMPLETED", True)
+    )
+    if not req_flag or not candidates:
+        return candidates
+
+    deliverable = [rec for rec in candidates if is_deliverable_stage2_evaluation(rec)]
+    if deliverable:
+        logger.info(
+            "Stage 2 delivery gate: %d / %d candidates are deliverable (analysis_status=%s).",
+            len(deliverable),
+            len(candidates),
+            DELIVERABLE_ANALYSIS_STATUS,
+        )
+        return deliverable
+
+    fallback_flag = (
+        allow_bootstrap_fallback
+        if allow_bootstrap_fallback is not None
+        else _env_flag("RECOMMENDATION_ALLOW_STAGE1_BOOTSTRAP_FALLBACK", True)
+    )
+    if fallback_flag:
+        db_has_completed = (
+            has_any_completed_in_db
+            if has_any_completed_in_db is not None
+            else _has_any_completed_stage2_in_db(lookback_days)
+        )
+        if not db_has_completed:
+            logger.warning(
+                "Stage 2 delivery gate bootstrap fallback: 0 completed evaluations exist in DB (lookback=%dd); "
+                "temporarily proceeding with %d Stage 1 candidates.",
+                lookback_days,
+                len(candidates),
+            )
+            return candidates
+
+    logger.info(
+        "Stage 2 delivery gate: 0 / %d candidates are deliverable; suppressing unanalyzed candidates.",
+        len(candidates),
+    )
+    return []
+
+
 def send_recommendations(
     target_categories: set[str] | None = None,
     filter_config: RecommendationFilterSettings | None = None,
@@ -2920,13 +3005,19 @@ def send_recommendations(
         filter_config=active_cfg,
         include_slack_notified=ai_report_only,
     )
+    if not ai_report_only:
+        candidates = filter_deliverable_stage2_candidates(
+            candidates,
+            lookback_days=active_cfg.common.lookback_days,
+        )
     metrics.total_count = len(candidates)
     matched_candidates = []
 
     prop_lookup = batch_resolve_properties(candidates)
+    price_drop_track = active_cfg.get_track(TRACK_PRICE_DROP)
     price_drop_lookup = (
         _prefetch_price_drop_stats([c.property_url for c in candidates if getattr(c, "property_url", None)])
-        if active_cfg.get_track(TRACK_PRICE_DROP) and active_cfg.get_track(TRACK_PRICE_DROP).enabled
+        if price_drop_track is not None and price_drop_track.enabled
         else {}
     )
 

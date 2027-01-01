@@ -191,7 +191,8 @@ def _extract_text_from_batch_response(response_obj: Any) -> str:
     if not isinstance(candidates, list) or not candidates:
         return ""
     first = candidates[0] if isinstance(candidates[0], dict) else {}
-    content = first.get("content") if isinstance(first.get("content"), dict) else {}
+    raw_content = first.get("content")
+    content = raw_content if isinstance(raw_content, dict) else {}
     parts = content.get("parts")
     if not isinstance(parts, list):
         return ""
@@ -393,7 +394,7 @@ def _update_property_image_labels(
         img_obj.ai_label = label
         img_obj.ai_label_confidence = entry.get("confidence")
         img_obj.ai_labeled_at = now_dt
-        img_obj.ai_label_model = model_name[:100]
+        img_obj.ai_label_model = model_name[:64]
         if hasattr(img_obj, "save"):
             img_obj.save(
                 update_fields=["ai_label", "ai_label_confidence", "ai_labeled_at", "ai_label_model"]

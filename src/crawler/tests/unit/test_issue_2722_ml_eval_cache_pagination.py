@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from unittest.mock import patch
 
 from package.ml.training import data_loader as dl
@@ -35,7 +36,8 @@ def test_get_evaluation_and_duplicate_caches_paginates_and_classifies():
 
     assert seen_last_pks == [0, 2, 4]
     assert eval_map["https://example.com/ok"] == (4.0, 3.5)
-    assert eval_map["https://example.com/bad_issue"] == (3.0, 3.0)
+    assert math.isnan(eval_map["https://example.com/bad_issue"][0])
+    assert math.isnan(eval_map["https://example.com/bad_issue"][1])
     assert excluded == {
         "https://example.com/dup",
         "https://example.com/bad_issue",

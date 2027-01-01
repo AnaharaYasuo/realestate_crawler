@@ -32,6 +32,10 @@ while True:
         break
     _cur = _parent
 
+from package.ml.evaluation.stage2_inference import (
+    resolve_land_area_m2_for_evaluation,
+    run_second_stage_prediction_for_evaluations,
+)
 from package.models.evaluation import PropertyEvaluation, PropertyImage
 from package.utils.batch_image_pipeline import (
     BATCH_STATE_GCS_KEY,
@@ -62,25 +66,27 @@ logger = logging.getLogger(__name__)
 _COMPLETED_JOB_STATES: frozenset[str] = frozenset({"JOB_STATE_SUCCEEDED", "SUCCEEDED"})
 
 
+def _get_image_storage_path(img: Any) -> str:
+    return str(getattr(img, "local_path", "") or getattr(img, "storage_path", "") or "").strip()
+
+
 def _load_pending_evaluations_with_images(limit: int) -> list[tuple[PropertyEvaluation, list[PropertyImage]]]:
     """GCS 保存済み画像を持つ未完了 PropertyEvaluation 一覧を取得する。"""
-    downloaded_urls = set(
-        PropertyImage.objects.filter(is_downloaded=True)
-        .exclude(storage_path="")
-        .values_list("property_url", flat=True)
+    downloaded_eval_ids = set(
+        PropertyImage.objects.exclude(local_path="").values_list("evaluation_id", flat=True)
     )
-    if not downloaded_urls:
+    if not downloaded_eval_ids:
         return []
     evals = list(
-        PropertyEvaluation.objects.filter(property_url__in=downloaded_urls)
+        PropertyEvaluation.objects.filter(id__in=downloaded_eval_ids)
         .exclude(analysis_status=DELIVERABLE_ANALYSIS_STATUS)
-        .order_by("-is_first_stage_passed", "-discount_pct", "-id")[:limit]
+        .order_by("-is_first_stage_passed", "-p10_discount_pct", "-id")[:limit]
     )
     result: list[tuple[PropertyEvaluation, list[PropertyImage]]] = []
     for ev in evals:
         imgs = list(
-            PropertyImage.objects.filter(property_url=ev.property_url, is_downloaded=True)
-            .exclude(storage_path="")
+            PropertyImage.objects.filter(evaluation_id=ev.id)
+            .exclude(local_path="")
             .order_by("id")[:DEFAULT_MAX_IMAGES_PER_PROPERTY]
         )
         if imgs:
@@ -91,9 +97,22 @@ def _load_pending_evaluations_with_images(limit: int) -> list[tuple[PropertyEval
 def _download_images_bytes(image_storage: Any, images: list[PropertyImage]) -> list[bytes]:
     out: list[bytes] = []
     for img in images:
-        raw = image_storage.download_bytes(img.storage_path)
+        path = _get_image_storage_path(img)
+        raw = image_storage.download_bytes(path) if path else b""
         out.append(raw or b"")
     return out
+
+
+def _resolve_property_map_for_evals(evals: list[PropertyEvaluation]) -> dict[str, Any]:
+    if not evals:
+        return {}
+    try:
+        from scripts.ops.send_recommendations import batch_resolve_properties
+
+        return batch_resolve_properties(evals)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to batch resolve property records for Stage 2 land_area_m2: %s", exc)
+        return {}
 
 
 def _apply_results_to_db(
@@ -101,29 +120,50 @@ def _apply_results_to_db(
     *,
     image_storage: Any,
     model_name: str,
+    property_map: dict[str, Any] | None = None,
+    stage2_predictor_fn: Any = None,
 ) -> int:
+    eval_objs = list(PropertyEvaluation.objects.filter(id__in=list(texts_by_eval_id.keys())))
+    if not eval_objs:
+        return 0
+    eval_by_id = {ev.id: ev for ev in eval_objs}
+    resolved_props = property_map if property_map is not None else _resolve_property_map_for_evals(eval_objs)
+
     applied = 0
+    stage2_pairs: list[tuple[PropertyEvaluation, Any]] = []
     for eval_id, resp_text in texts_by_eval_id.items():
-        ev = PropertyEvaluation.objects.filter(id=eval_id).first()
+        ev = eval_by_id.get(eval_id)
         if ev is None:
             continue
         imgs = list(
-            PropertyImage.objects.filter(property_url=ev.property_url, is_downloaded=True)
-            .exclude(storage_path="")
+            PropertyImage.objects.filter(evaluation_id=ev.id)
+            .exclude(local_path="")
             .order_by("id")[:DEFAULT_MAX_IMAGES_PER_PROPERTY]
         )
         if not imgs:
             continue
+        prop_obj = resolved_props.get(ev.property_url)
+        land_area_m2 = resolve_land_area_m2_for_evaluation(ev, prop_obj)
         img_bytes = _download_images_bytes(image_storage, imgs)
         apply_stage2_combined_result(
             ev,
             imgs,
             resp_text,
             image_bytes_list=img_bytes,
-            land_area_m2=getattr(ev, "land_area_m2", None),
+            land_area_m2=land_area_m2,
             model_name=model_name,
         )
+        if prop_obj is not None:
+            stage2_pairs.append((ev, prop_obj))
         applied += 1
+
+    if stage2_pairs:
+        pred_updated = run_second_stage_prediction_for_evaluations(
+            stage2_pairs,
+            predictor_fn=stage2_predictor_fn,
+            save=True,
+        )
+        logger.info("Stage 2 ML prediction updated %d / %d properties after image analysis.", pred_updated, len(stage2_pairs))
     return applied
 
 
@@ -241,7 +281,7 @@ def run_free_tier_and_submit_step(
         bucket_name = getattr(image_storage, "bucket_name", "")
         entries = []
         for item in remaining_items:
-            uris = [build_gcs_uri(bucket_name, img.storage_path) for img in item["images"]]
+            uris = [build_gcs_uri(bucket_name, _get_image_storage_path(img)) for img in item["images"]]
             uris = [u for u in uris if u]
             if uris:
                 entries.append(build_batch_request_entry(int(item["evaluation_id"]), uris))

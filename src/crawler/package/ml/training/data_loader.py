@@ -127,8 +127,8 @@ def _accumulate_eval_cache_rows(
         last_pk = pk
         if not prop_url:
             continue
-        int_val = float(int_score) if int_score is not None else 3.0
-        lay_val = float(lay_score) if lay_score is not None else 3.0
+        int_val = float(int_score) if int_score is not None else float("nan")
+        lay_val = float(lay_score) if lay_score is not None else float("nan")
         if len(row) >= 9 + len(STAGE2_IMAGE_EVAL_DB_COLUMNS):
             img_raw = dict(zip(STAGE2_IMAGE_EVAL_DB_COLUMNS, row[9 : 9 + len(STAGE2_IMAGE_EVAL_DB_COLUMNS)]))
             eval_map[prop_url] = (int_val, lay_val, extract_stage2_image_features(image_analysis=img_raw))
@@ -152,8 +152,11 @@ def get_evaluation_and_duplicate_caches(
 
     last_pk = 0
     while True:
+        def _fetch_next(lp: int = last_pk) -> list[tuple[Any, ...]]:
+            return _fetch_eval_cache_chunk(property_types, lp)
+
         rows = _execute_with_db_retry(
-            lambda lp=last_pk: _fetch_eval_cache_chunk(property_types, lp),
+            _fetch_next,
             label=f"get_eval_cache_chunk(pk>{last_pk})",
         )
         if not rows:
@@ -292,11 +295,11 @@ def _process_model_chunk(
         results = []
         for obj, feat in zip(objs, features_chunk):
             pk_val = getattr(obj, "pk", None)
-            item_info = pk_map.get(pk_val)
+            item_info = pk_map.get(int(pk_val)) if pk_val is not None else None
             if item_info is None:
                 continue
             _, _, price_man, page_url = item_info
-            eval_entry = eval_map.get(page_url, (3.0, 3.0))
+            eval_entry = eval_map.get(page_url, (float("nan"), float("nan")))
             int_score = float(eval_entry[0])
             lay_score = float(eval_entry[1])
 
