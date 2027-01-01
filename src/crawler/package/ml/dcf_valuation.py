@@ -754,11 +754,15 @@ def _resolve_opex_and_vacancy(
 
     if ctx.norm_type == PTYPE_MANSION and estimated_annual_rent > 0:
         hoa_annual = _extract_mansion_annual_hoa_yen(property_obj)
-        if hoa_annual > 0.0:
-            hoa_ratio = hoa_annual / float(estimated_annual_rent)
-            dcf_opex_ratio = min(0.50, max(0.12, hoa_ratio + 0.05))
-            yield_opex_ratio = min(0.28, max(0.13, 0.08 + hoa_ratio * 0.62))
-            return vacancy_rate, dcf_opex_ratio, yield_opex_ratio
+        if hoa_annual <= 0.0:
+            # 管理費・修繕積立金欠損時の 0 円楽観評価を防ぎ、専有面積ベースの保守的 HOA を充当 (Issue #2791)
+            area_val = float(getattr(ctx, "senyu_area", 0.0) or getattr(ctx, "tatemono_area", 0.0) or 50.0)
+            est_monthly_hoa = max(15_000.0, area_val * 400.0)
+            hoa_annual = est_monthly_hoa * 12.0
+        hoa_ratio = hoa_annual / float(estimated_annual_rent)
+        dcf_opex_ratio = min(0.50, max(0.12, hoa_ratio + 0.05))
+        yield_opex_ratio = min(0.28, max(0.13, 0.08 + hoa_ratio * 0.62))
+        return vacancy_rate, dcf_opex_ratio, yield_opex_ratio
 
     age_opex_add = 0.0 if ctx.norm_type == PTYPE_TOCHI else min(0.035, ctx.chikunen * 0.0008)
     opex_ratio = min(0.26, max(0.12, std_opex + age_opex_add))

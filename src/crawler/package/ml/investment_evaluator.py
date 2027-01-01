@@ -94,14 +94,16 @@ def parse_chikunen(chikunengetsu_date_or_str, *, default: int | None = 20):
 def calculate_loan_term(structure_type, age):
     """
     融資期間を計算する。
-    基本は残存耐用年数（耐用年数 - 築年数）だが、
-    銀行の期間おまけ考慮のため、下限を20年、上限を35年として融資期間をシミュレート。
+    基本は残存耐用年数（耐用年数 - 築年数）だが、築古木造への過剰な 20 年固定底上げを防ぎ
+    現実的な融資期間へ保守化する (Issue #2791)。
     """
     lifespan = STRUCTURE_PARAMS.get(structure_type, STRUCTURE_PARAMS["W"])["lifespan"]
     remaining = lifespan - age
-    
-    loan_term = max(20, min(35, int(remaining)))
-    return loan_term
+    if structure_type == "W" and age >= 35:
+        return 10
+    if structure_type == "W" and age >= 25:
+        return 15
+    return max(20, min(35, int(remaining)))
 
 @lru_cache(maxsize=4096)
 def get_average_land_price(prefecture, city):
@@ -110,7 +112,7 @@ def get_average_land_price(prefecture, city):
     見つからない場合は都道府県内の平均やデフォルト値を使用。
     """
     if not prefecture or not city:
-        return 100000  # デフォルト 10万円/㎡
+        return 30000  # 保守的デフォルト 3万円/㎡（過疎地の積算水増し防止、Issue #2791）
 
     try:
         prices = LandPricePotential.objects.filter(
@@ -138,7 +140,7 @@ def get_average_land_price(prefecture, city):
         except Exception:  # noqa: BLE001
             pass
 
-    return 100000  # デフォルト 10万円/㎡
+    return 30000  # 保守的デフォルト 3万円/㎡（過疎地の積算水増し防止、Issue #2791）
 
 def _resolve_spatial_land_price_for_sekisan(property_obj, prefecture: str, city: str, muni_land_price: int) -> int:
     try:
