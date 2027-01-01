@@ -1423,17 +1423,34 @@ def _resolve_property_rent_mesh(prop: Any) -> list[dict[str, Any]]:
     return search_rent_mesh_knowledge(prefecture=pref, city=city, station=station, top_k=2)
 
 
-def _execute_gemini_report_call(
-    prompt: str, api_key: str, primary_model: str
+def _try_model_chain(
+    model_chain: list[str], candidate_key: str, prompt: str
 ) -> dict[str, Any] | None:
-    """主要モデルおよび段階的フォールバックモデルでGemini APIを順次試行する"""
+    """指定キーでモデルチェーンを順次試行する。"""
     from package.utils.gemini_rate_limiter import get_gemini_flash_limiter
 
-    model_chain = resolve_gemini_model_chain(primary_model=primary_model, fallback_models=FALLBACK_MODELS)
     for m in model_chain:
         if "flash" in m:
             get_gemini_flash_limiter().wait_for_slot()
-        report_data = _call_gemini_api(m, api_key, prompt)
+        report_data = _call_gemini_api(m, candidate_key, prompt)
+        if report_data:
+            return report_data
+    return None
+
+
+def _execute_gemini_report_call(
+    prompt: str, api_key: str, primary_model: str
+) -> dict[str, Any] | None:
+    """主要モデルおよび段階的フォールバックモデルでGemini APIを順次試行する（無料枠キー優先）。"""
+    from package.utils.gemini_client import get_gemini_api_key_candidates
+
+    key_candidates = [k for _, k in get_gemini_api_key_candidates()]
+    if api_key and api_key not in key_candidates:
+        key_candidates.append(api_key)
+
+    model_chain = resolve_gemini_model_chain(primary_model=primary_model, fallback_models=FALLBACK_MODELS)
+    for candidate_key in key_candidates:
+        report_data = _try_model_chain(model_chain, candidate_key, prompt)
         if report_data:
             return report_data
     return None
