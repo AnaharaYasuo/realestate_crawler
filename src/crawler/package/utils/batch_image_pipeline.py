@@ -254,6 +254,29 @@ def _build_free_tier_client(api_key: str) -> Any:
     return genai.Client(api_key=api_key)
 
 
+def _invoke_free_tier_single_item(
+    genai_client: Any,
+    model: str,
+    item: dict[str, Any],
+    pairs: Sequence[tuple[int, Image.Image]],
+) -> tuple[str, bool, bool]:
+    """
+    1 物件分の無料枠呼び出しを実行する。
+    Returns:
+        (response_text, called_api, quota_exhausted)
+    """
+    prompt = build_combined_stage2_prompt(len(pairs))
+    contents: list[Any] = [prompt, *(img for _, img in pairs)]
+    try:
+        response = genai_client.models.generate_content(model=model, contents=contents)
+        return str(getattr(response, "text", "") or "").strip(), True, False
+    except Exception as exc:  # noqa: BLE001
+        if is_quota_exhausted_error(exc):
+            return "", False, True
+        logger.warning("Free-tier call failed for eval_id=%s: %s", item.get("evaluation_id"), exc)
+        return "", False, False
+
+
 def run_free_tier_stage2_analysis(
     items: Sequence[dict[str, Any]],
     *,
@@ -293,21 +316,17 @@ def run_free_tier_stage2_analysis(
             continue
         if processed_calls > 0 and min_interval_sec > 0:
             sleep_fn(min_interval_sec)
-        prompt = build_combined_stage2_prompt(len(pairs))
-        contents: list[Any] = [prompt, *(img for _, img in pairs)]
-        try:
-            response = genai_client.models.generate_content(model=model, contents=contents)
+        text, called, quota_hit = _invoke_free_tier_single_item(genai_client, model, item, pairs)
+        if quota_hit:
+            logger.info("Free-tier quota exhausted after %d calls; spilling remaining to Batch API.", processed_calls)
+            remaining.extend(items[idx:])
+            stop_reason = "quota_exhausted"
+            break
+        if called:
             processed_calls += 1
-            text = str(getattr(response, "text", "") or "").strip()
             if text:
                 completed[int(item["evaluation_id"])] = text
-        except Exception as exc:  # noqa: BLE001
-            if is_quota_exhausted_error(exc):
-                logger.info("Free-tier quota exhausted after %d calls; spilling remaining to Batch API.", processed_calls)
-                remaining.extend(items[idx:])
-                stop_reason = "quota_exhausted"
-                break
-            logger.warning("Free-tier call failed for eval_id=%s: %s", item.get("evaluation_id"), exc)
+        else:
             remaining.append(item)
 
     return completed, remaining, stop_reason
