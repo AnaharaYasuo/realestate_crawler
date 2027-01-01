@@ -40,7 +40,6 @@ def clean_env_and_db(monkeypatch):
         from package.ml.viewer_service import clear_viewer_summary_cache
         from package.models.viewer import (
             ViewerActiveProperty,
-            ViewerPropertyIndex,
             ViewerPropertyNote,
             ViewerPropertyTriage,
             ViewerSearchProfile,
@@ -51,7 +50,6 @@ def clean_env_and_db(monkeypatch):
         ViewerPropertyTriage.objects.all().delete()
         ViewerSearchProfile.objects.all().delete()
         ViewerActiveProperty.objects.all().delete()
-        ViewerPropertyIndex.objects.all().delete()
     except ImportError:
         pass
     yield

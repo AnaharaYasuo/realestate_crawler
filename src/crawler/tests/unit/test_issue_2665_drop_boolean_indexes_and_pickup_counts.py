@@ -6,7 +6,6 @@ single-flight TTL キャッシュ堅牢化のユニットテスト
 from __future__ import annotations
 
 import datetime
-import importlib
 import threading
 import time
 from unittest.mock import patch
@@ -23,7 +22,7 @@ from package.ml.viewer_service import (
     query_viewer_properties_indexed,
 )
 from package.models.evaluation import PropertyEvaluation
-from package.models.viewer import ViewerActiveProperty, ViewerPropertyIndex
+from package.models.viewer import ViewerActiveProperty
 
 
 @pytest.fixture(autouse=True)
@@ -31,7 +30,6 @@ def _clean_viewer_tables(monkeypatch):
     monkeypatch.delenv("VIEWER_SUMMARY_CACHE_TTL_SECONDS", raising=False)
     clear_viewer_summary_cache()
     ViewerActiveProperty.objects.all().delete()
-    ViewerPropertyIndex.objects.all().delete()
     PropertyEvaluation.objects.all().delete()
     yield
     clear_viewer_summary_cache()
@@ -79,43 +77,6 @@ def _make_active_row(
         primary_pickup_track=primary_pickup_track,
         is_site_pickup=bool(is_slack_notified or primary_pickup_track),
     )
-
-
-def test_viewer_property_index_removes_redundant_boolean_single_indexes_without_adding_new_indexes():
-    """単一 Boolean インデックス 3 本が削除され、余計な新規インデックスが追加されていないこと。"""
-    for field_name in ("is_published", "is_anomaly", "is_slack_notified"):
-        field = ViewerPropertyIndex._meta.get_field(field_name)
-        assert field.db_index is False, f"{field_name} should not have db_index=True"
-
-    idx_names = {idx.name for idx in ViewerPropertyIndex._meta.indexes}
-    assert idx_names == {
-        "vpi_pub_anom_type_score_idx",
-        "vpi_pub_anom_pref_price_idx",
-        "vpi_pub_anom_p10disc_idx",
-        "vpi_daily_picks_idx",
-        "vpi_daily_track_idx",
-    }
-
-
-def test_migration_0081_is_idempotent_on_sqlite():
-    """Migration 0081 の forwards を複数回実行してもエラーにならず単一 Boolean インデックスが除去されること。"""
-    mig = importlib.import_module("package.migrations.0081_drop_redundant_viewer_boolean_indexes")
-    with connection.schema_editor() as schema_editor:
-        mig.apply_issue_2665_schema_reverse(None, schema_editor)
-        mig.apply_issue_2665_schema_forwards(None, schema_editor)
-        mig.apply_issue_2665_schema_forwards(None, schema_editor)
-
-    with connection.cursor() as cursor:
-        constraints = connection.introspection.get_constraints(cursor, "viewer_property_index")
-
-    single_bool_indexes = [
-        name
-        for name, info in constraints.items()
-        if info.get("index")
-        and not info.get("primary_key")
-        and info.get("columns") in (["is_published"], ["is_anomaly"], ["is_slack_notified"])
-    ]
-    assert single_bool_indexes == []
 
 
 def test_pickup_track_counts_and_full_scan_query_are_removed():

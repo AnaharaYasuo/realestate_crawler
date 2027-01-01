@@ -24,13 +24,9 @@ def test_migration_0080_forwards_is_idempotent_and_reversible():
         mig_0080.apply_issue_2653_schema_reverse(None, schema_editor)
         with connection.cursor() as cursor:
             eval_cols_after_rev = mig_0080._existing_columns(schema_editor, cursor, "property_evaluation")
-            viewer_cols_after_rev = mig_0080._existing_columns(schema_editor, cursor, "viewer_property_index")
         assert eval_cols_after_rev is not None
-        assert viewer_cols_after_rev is not None
         assert "pickup_tracks" not in eval_cols_after_rev
         assert "primary_pickup_track" not in eval_cols_after_rev
-        assert "pickup_tracks" not in viewer_cols_after_rev
-        assert "primary_pickup_track" not in viewer_cols_after_rev
 
         # 部分適用状態（1カラムだけ先に追加された途中失敗ケース）を再現して forwards が回復できること
         with connection.cursor() as cursor:
@@ -39,22 +35,15 @@ def test_migration_0080_forwards_is_idempotent_and_reversible():
 
         with connection.cursor() as cursor:
             eval_cols = mig_0080._existing_columns(schema_editor, cursor, "property_evaluation")
-            viewer_cols = mig_0080._existing_columns(schema_editor, cursor, "viewer_property_index")
-            viewer_constraints = connection.introspection.get_constraints(cursor, "viewer_property_index")
         assert eval_cols is not None and {"pickup_tracks", "primary_pickup_track"} <= eval_cols
-        assert viewer_cols is not None and {"pickup_tracks", "primary_pickup_track"} <= viewer_cols
-        assert "vpi_daily_track_idx" in viewer_constraints
 
 
 def test_migration_0080_uses_nullable_json_for_mysql_instant_ddl():
-    """MySQL 8.0 で ALGORITHM=INSTANT が効く JSON NULL 定義になっていることをモデルおよび state_operations で検証。"""
+    """MySQL 8.0 で ALGORITHM=INSTANT が効く JSON NULL 定義になっていることをモデルで検証。"""
     from package.models.evaluation import PropertyEvaluation
-    from package.models.viewer import ViewerPropertyIndex
 
     eval_field = PropertyEvaluation._meta.get_field("pickup_tracks")
-    viewer_field = ViewerPropertyIndex._meta.get_field("pickup_tracks")
     assert eval_field.null is True
-    assert viewer_field.null is True
 
 
 def test_migrate_command_gets_extended_mysql_timeout_while_runtime_stays_120s(monkeypatch):
