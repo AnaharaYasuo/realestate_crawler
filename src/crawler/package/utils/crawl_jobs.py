@@ -5,6 +5,15 @@ PORTAL_COMPANIES = {"athome", "homes"}
 UNCRAWLED_COMPANIES = {"kenbiya", "ietan", "haseko", "adcast", "toho"}
 # Local Phase 3 WAF/Playwright sites that fail on Cloud Run IPs and run locally in parallel
 LOCAL_PHASE3_WAF_SITES = ("homes", "smtrc", "keikyu", "reguide")
+# Single Source of Truth for companies that require local IP / PPPoE / residential Playwright for image fetching (Issue #2812)
+LOCAL_IMAGE_FETCH_COMPANIES: frozenset[str] = frozenset(
+    PORTAL_COMPANIES | set(LOCAL_PHASE3_WAF_SITES) | UNCRAWLED_COMPANIES
+)
+
+
+def is_local_image_fetch_company(company: str | None) -> bool:
+    """ローカル端末での画像取得が必要な会社/ポータルかを判定する (Issue #2812)。"""
+    return str(company or "").strip().lower() in LOCAL_IMAGE_FETCH_COMPANIES
 
 
 def is_cloud_environment() -> bool:

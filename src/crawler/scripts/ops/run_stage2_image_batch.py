@@ -1,0 +1,292 @@
+"""
+Stage 2 画像取得（クラウド可能サイト）＋無料枠優先解析＋Gemini Batch API (50% OFF) 統一実行 CLI (Issue #2812)。
+
+使用例:
+  # Google Cloud Run Job 日次スケジュール（全自動: 前回Batch回収 -> クラウド画像取得 -> 無料枠優先 -> 溢れ分Batch投入）
+  python src/crawler/scripts/ops/run_stage2_image_batch.py --mode pipeline --site-scope cloud
+
+  # 個別ステップ実行
+  python src/crawler/scripts/ops/run_stage2_image_batch.py --mode collect
+  python src/crawler/scripts/ops/run_stage2_image_batch.py --mode free-tier --free-tier-daily-limit 850
+  python src/crawler/scripts/ops/run_stage2_image_batch.py --mode submit --batch-limit 1000
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+from typing import Any
+
+_cur = os.path.abspath(__file__)
+while True:
+    _parent = os.path.dirname(_cur)
+    if _parent == _cur:
+        break
+    if os.path.exists(os.path.join(_parent, "setup_env.py")):
+        if _parent not in sys.path:
+            sys.path.insert(0, _parent)
+        import setup_env  # noqa: F401
+        break
+    _cur = _parent
+
+from package.models.evaluation import PropertyEvaluation, PropertyImage
+from package.utils.batch_image_pipeline import (
+    BATCH_STATE_GCS_KEY,
+    DEFAULT_BATCH_MODEL,
+    DEFAULT_FREE_TIER_DAILY_LIMIT,
+    DEFAULT_FREE_TIER_MIN_INTERVAL_SEC,
+    DEFAULT_FREE_TIER_MODEL,
+    DEFAULT_MAX_IMAGES_PER_PROPERTY,
+    DELIVERABLE_ANALYSIS_STATUS,
+    apply_stage2_combined_result,
+    build_batch_request_entry,
+    build_gcs_uri,
+    parse_batch_output_jsonl,
+    run_free_tier_stage2_analysis,
+    submit_gemini_batch_job,
+)
+from package.utils.storage import get_image_storage_manager, get_storage_manager
+from scripts.ops.fetch_stage2_property_images import (
+    DEFAULT_NORMAL_SAMPLE_LIMIT,
+    DEFAULT_STAGE1_LIMIT,
+    fetch_and_store_images_for_evaluation,
+    select_target_evaluations,
+)
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s: %(message)s")
+logger = logging.getLogger(__name__)
+
+_COMPLETED_JOB_STATES: frozenset[str] = frozenset({"JOB_STATE_SUCCEEDED", "SUCCEEDED"})
+
+
+def _load_pending_evaluations_with_images(limit: int) -> list[tuple[PropertyEvaluation, list[PropertyImage]]]:
+    """GCS 保存済み画像を持つ未完了 PropertyEvaluation 一覧を取得する。"""
+    downloaded_urls = set(
+        PropertyImage.objects.filter(is_downloaded=True)
+        .exclude(storage_path="")
+        .values_list("property_url", flat=True)
+    )
+    if not downloaded_urls:
+        return []
+    evals = list(
+        PropertyEvaluation.objects.filter(property_url__in=downloaded_urls)
+        .exclude(analysis_status=DELIVERABLE_ANALYSIS_STATUS)
+        .order_by("-is_first_stage_passed", "-discount_pct", "-id")[:limit]
+    )
+    result: list[tuple[PropertyEvaluation, list[PropertyImage]]] = []
+    for ev in evals:
+        imgs = list(
+            PropertyImage.objects.filter(property_url=ev.property_url, is_downloaded=True)
+            .exclude(storage_path="")
+            .order_by("id")[:DEFAULT_MAX_IMAGES_PER_PROPERTY]
+        )
+        if imgs:
+            result.append((ev, imgs))
+    return result
+
+
+def _download_images_bytes(image_storage: Any, images: list[PropertyImage]) -> list[bytes]:
+    out: list[bytes] = []
+    for img in images:
+        raw = image_storage.download_bytes(img.storage_path)
+        out.append(raw or b"")
+    return out
+
+
+def _apply_results_to_db(
+    texts_by_eval_id: dict[int, str],
+    *,
+    image_storage: Any,
+    model_name: str,
+) -> int:
+    applied = 0
+    for eval_id, resp_text in texts_by_eval_id.items():
+        ev = PropertyEvaluation.objects.filter(id=eval_id).first()
+        if ev is None:
+            continue
+        imgs = list(
+            PropertyImage.objects.filter(property_url=ev.property_url, is_downloaded=True)
+            .exclude(storage_path="")
+            .order_by("id")[:DEFAULT_MAX_IMAGES_PER_PROPERTY]
+        )
+        if not imgs:
+            continue
+        img_bytes = _download_images_bytes(image_storage, imgs)
+        apply_stage2_combined_result(
+            ev,
+            imgs,
+            resp_text,
+            image_bytes_list=img_bytes,
+            land_area_m2=getattr(ev, "land_area_m2", None),
+            model_name=model_name,
+        )
+        applied += 1
+    return applied
+
+
+def run_collect_step(*, artifact_storage: Any, image_storage: Any, dry_run: bool = False) -> int:
+    """前回の Gemini Batch API ジョブが完了していれば結果を回収し DB へ反映する。"""
+    raw_state = artifact_storage.download_bytes(BATCH_STATE_GCS_KEY)
+    if not raw_state:
+        logger.info("No pending Stage 2 batch state found in GCS.")
+        return 0
+    state = json.loads(raw_state.decode("utf-8"))
+    job_name = str(state.get("job_name") or "").strip()
+    if not job_name or state.get("status") == "COLLECTED":
+        logger.info("Stage 2 batch state already collected or empty (job=%s).", job_name)
+        return 0
+
+    from google import genai
+
+    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    if not api_key:
+        logger.warning("GEMINI_API_KEY not set; skipping batch collect.")
+        return 0
+
+    client = genai.Client(api_key=api_key)
+    job = client.batches.get(name=job_name)
+    job_state = str(getattr(job, "state", "") or "").upper()
+    if not any(done in job_state for done in _COMPLETED_JOB_STATES):
+        logger.info("Batch job %s is not finished yet (state=%s).", job_name, job_state)
+        return 0
+
+    dest = getattr(job, "dest", None)
+    result_file = getattr(dest, "file_name", None) if dest is not None else None
+    if not result_file:
+        logger.warning("Batch job %s succeeded but has no dest.file_name.", job_name)
+        return 0
+
+    raw_output = client.files.download(file=result_file)
+    lines = raw_output.decode("utf-8", errors="replace").splitlines() if isinstance(raw_output, bytes) else str(raw_output).splitlines()
+    parsed = parse_batch_output_jsonl(lines)
+    if dry_run:
+        logger.info("[dry-run] Would apply %d batch results from %s", len(parsed), job_name)
+        return len(parsed)
+
+    applied = _apply_results_to_db(
+        parsed,
+        image_storage=image_storage,
+        model_name=str(state.get("model") or DEFAULT_BATCH_MODEL),
+    )
+    state["status"] = "COLLECTED"
+    state["applied_count"] = applied
+    artifact_storage.upload_bytes(
+        json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8"),
+        BATCH_STATE_GCS_KEY,
+        content_type="application/json",
+    )
+    logger.info("Collected and applied %d properties from batch job %s.", applied, job_name)
+    return applied
+
+
+def run_fetch_step(args: argparse.Namespace, *, image_storage: Any) -> int:
+    targets = select_target_evaluations(
+        site_scope=args.site_scope,
+        stage1_limit=args.fetch_limit,
+        normal_sample_limit=args.normal_sample_limit,
+    )
+    saved_images = 0
+    for ev in targets:
+        saved_images += fetch_and_store_images_for_evaluation(
+            ev,
+            image_storage=image_storage,
+            dry_run=args.dry_run,
+        )
+    logger.info("Cloud/Scope image fetch finished: scope=%s, properties=%d, images=%d", args.site_scope, len(targets), saved_images)
+    return saved_images
+
+
+def run_free_tier_and_submit_step(
+    args: argparse.Namespace,
+    *,
+    artifact_storage: Any,
+    image_storage: Any,
+) -> dict[str, Any]:
+    pending_pairs = _load_pending_evaluations_with_images(args.batch_limit)
+    if not pending_pairs:
+        logger.info("No pending evaluations with downloaded images.")
+        return {"free_tier_applied": 0, "batch_submitted": 0}
+
+    free_tier_items = [
+        {
+            "evaluation_id": ev.id,
+            "eval_obj": ev,
+            "images": imgs,
+            "image_bytes_list": _download_images_bytes(image_storage, imgs) if not args.dry_run else [],
+        }
+        for ev, imgs in pending_pairs
+    ]
+
+    free_applied = 0
+    remaining_items = free_tier_items
+    if args.mode in ("pipeline", "free-tier") and not args.dry_run:
+        completed_texts, remaining_items, reason = run_free_tier_stage2_analysis(
+            free_tier_items,
+            daily_limit=args.free_tier_daily_limit,
+            min_interval_sec=args.free_tier_min_interval_sec,
+            model=DEFAULT_FREE_TIER_MODEL,
+        )
+        free_applied = _apply_results_to_db(
+            completed_texts,
+            image_storage=image_storage,
+            model_name=DEFAULT_FREE_TIER_MODEL,
+        )
+        logger.info("Free-tier step finished: applied=%d, remaining=%d, reason=%s", free_applied, len(remaining_items), reason)
+
+    batch_submitted = 0
+    if args.mode in ("pipeline", "submit") and remaining_items:
+        bucket_name = getattr(image_storage, "bucket_name", "")
+        entries = []
+        for item in remaining_items:
+            uris = [build_gcs_uri(bucket_name, img.storage_path) for img in item["images"]]
+            uris = [u for u in uris if u]
+            if uris:
+                entries.append(build_batch_request_entry(int(item["evaluation_id"]), uris))
+        if args.dry_run:
+            logger.info("[dry-run] Would submit %d requests to Gemini Batch API (50%% OFF).", len(entries))
+            batch_submitted = len(entries)
+        elif entries:
+            res = submit_gemini_batch_job(entries, storage_manager=artifact_storage, model=DEFAULT_BATCH_MODEL)
+            batch_submitted = int(res.get("count", 0))
+            logger.info("Submitted %d requests to Gemini Batch API: job=%s", batch_submitted, res.get("job_name"))
+
+    return {"free_tier_applied": free_applied, "batch_submitted": batch_submitted}
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Stage 2 画像取得・無料枠優先解析・Batch API 統一パイプライン")
+    parser.add_argument(
+        "--mode",
+        choices=("pipeline", "collect", "fetch", "free-tier", "submit"),
+        default="pipeline",
+        help="実行モード (default: pipeline = collect -> fetch -> free-tier -> submit)",
+    )
+    parser.add_argument("--site-scope", choices=("cloud", "local", "all"), default="cloud")
+    parser.add_argument("--fetch-limit", type=int, default=DEFAULT_STAGE1_LIMIT)
+    parser.add_argument("--normal-sample-limit", type=int, default=DEFAULT_NORMAL_SAMPLE_LIMIT)
+    parser.add_argument("--free-tier-daily-limit", type=int, default=DEFAULT_FREE_TIER_DAILY_LIMIT)
+    parser.add_argument("--free-tier-min-interval-sec", type=float, default=DEFAULT_FREE_TIER_MIN_INTERVAL_SEC)
+    parser.add_argument("--batch-limit", type=int, default=1000)
+    parser.add_argument("--dry-run", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    artifact_storage = get_storage_manager()
+    image_storage = get_image_storage_manager()
+
+    if args.mode in ("pipeline", "collect"):
+        run_collect_step(artifact_storage=artifact_storage, image_storage=image_storage, dry_run=args.dry_run)
+    if args.mode in ("pipeline", "fetch"):
+        run_fetch_step(args, image_storage=image_storage)
+    if args.mode in ("pipeline", "free-tier", "submit"):
+        run_free_tier_and_submit_step(args, artifact_storage=artifact_storage, image_storage=image_storage)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
