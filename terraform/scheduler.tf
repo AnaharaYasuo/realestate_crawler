@@ -140,3 +140,29 @@ resource "google_cloud_scheduler_job" "estimation_api_healthcheck" {
   ]
 }
 
+
+
+# Cloud Scheduler Job for Daily Teacher Sheet Export (06:00 JST / 21:00 UTC)
+resource "google_cloud_scheduler_job" "teacher_sheet_export_daily_trigger" {
+  name             = "realestate-teacher-sheet-export-daily-${var.environment}"
+  description      = "Exports top 200 Stage 1 passed pickups to EstateScope_Pickup_Teacher_Loop daily at 06:00 JST (21:00 UTC)"
+  schedule         = "0 21 * * *"
+  time_zone        = "Etc/UTC"
+  attempt_deadline = "300s"
+  paused           = false
+
+  http_target {
+    http_method = "POST"
+    uri         = "https://${var.region}-run.googleapis.com/v2/projects/${var.project_id}/locations/${var.region}/jobs/${google_cloud_run_v2_job.teacher_sheet_export_job.name}:run"
+
+    oauth_token {
+      service_account_email = google_service_account.scheduler_invoker.email
+      scope                 = "https://www.googleapis.com/auth/cloud-platform"
+    }
+  }
+
+  depends_on = [
+    google_project_service.enabled_services,
+    google_cloud_run_v2_job.teacher_sheet_export_job
+  ]
+}
