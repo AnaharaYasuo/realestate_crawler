@@ -1,0 +1,92 @@
+# スケジュール実行ジョブ一覧・依存関係・衝突整理
+
+本ドキュメントは、本リポジトリで稼働している**すべての定期実行ジョブ**（Google Cloud / ローカル端末 Sidecar / GitHub Actions）の実行時刻・実行環境・依存関係・および発見された依存関係／時間衝突とその是正方針をまとめた正本（SSOT）です。
+
+---
+
+## 1. 日次処理フロー・依存関係図（JST）
+
+```mermaid
+flowchart TD
+    subgraph CloudNight["Google Cloud (深夜〜早朝)"]
+        C1["01:00 JST<br/>realestate-crawler-daily-prod<br/>(Cloud Workflows → crawler_pipeline_job)"]
+        C2["05:10 JST<br/>realestate-ml-pipeline-daily-prod<br/>(train.py / Stage1・Stage2 推論 / リコメンド)"]
+        C3["06:00 JST [推奨追加]<br/>教師シート出力 (export_pickups_to_sheet.py)<br/>上位200件 → EstateScope_Pickup_Teacher_Loop"]
+        C4["07:30 JST<br/>stage2_image_batch_job<br/>(Cloudサイト画像取得 + Gemini 無料枠/Batch API解析)"]
+        C5["毎時 :00<br/>realestate-safety-net-daily-prod<br/>(ProxySQL / NAT 停止監視)"]
+        C6["5分毎<br/>realestate-api-healthcheck-prod<br/>(/health OIDC監視)"]
+    end
+
+    subgraph LocalPC["ローカル端末 (Sidecar Automation)"]
+        L1["07:00 JST<br/>daily-local-stage2-image-fetch<br/>(ローカル必須サイト画像取得 → GCS保存)"]
+        L2["09:00 JST<br/>daily-pickup-teacher-loop<br/>(教師フィードバック参照・コード改善)"]
+        L3["15:00 JST (〜17:45)<br/>daily-ttl-expired-recrawl<br/>(14日TTL経過物件再クロール)"]
+        L4["18:00 JST<br/>daily-kenbiya-crawl<br/>(健美家・athome 等ローカルクロール)"]
+        L5["08:30 JST<br/>daily-auto-heal-issue-solver<br/>(Issue/Cloud Logging 自動修復)"]
+    end
+
+    subgraph GHA["GitHub Actions (CI / 監査)"]
+        G1["07:15 / 08:20 JST<br/>sync-auto-heal-issues.yml"]
+        G2["09:00 JST (日次)<br/>snyk.yml / dependabot-automerge.yml"]
+        G3["3時間毎 :23<br/>auto-release-pr.yml"]
+        G4["月曜 09:00 JST<br/>prowler-gcp-audit.yml"]
+        G5["日曜 18:00 UTC (月曜 03:00 JST)<br/>codeql.yml"]
+    end
+
+    C1 -->|"新着・更新データ"| C2
+    C2 -->|"Stage 1 通過・Stage 2 推論済"| C3
+    C2 -->|"is_first_stage_passed"| L1
+    C2 -->|"is_first_stage_passed"| C4
+    L1 -->|"GCS 画像保存済"| C4
+    C4 -.->|"翌日反映 (DB保存済画像特徴量)"| C2
+    C3 -->|"review_queue 更新"| L2
+    C2 -->|"ログ・異常検知"| G1
+    G1 -->|"auto-heal Issue"| L5
+```
+
+---
+
+## 2. 定期実行ジョブ一覧表
+
+### 2.1 Google Cloud（Cloud Scheduler / Workflows / Cloud Run Jobs）
+
+| 実行時刻 (JST) | Cron (UTC / TZ) | ジョブ名 / 定義箇所 | 実行環境 | 主な役割 | 前提・依存先 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **01:00** | `0 16 * * *` (UTC) | `realestate-crawler-daily-prod` (`terraform/scheduler.tf`) | Cloud Workflows → Cloud Run Job | 日次クロール（クラウド可能サイト） | ProxySQL 起動 |
+| **05:10** | `10 20 * * *` (UTC) | `realestate-ml-pipeline-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`ml_pipeline_job`) | 学習 (`train.py`)・Stage 1/2 バルク推論・リコメンド配信 | 01:00 クロール完了（最大4h上限） |
+| **06:00** | `0 21 * * *` (UTC) | `realestate-teacher-sheet-export-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`teacher_sheet_export_job`) | Stage 1 通過上位200件を `review_queue` へ出力 | 05:10 `ml_pipeline_job` 完了 |
+| **07:30** | *(Scheduler 未配線)* | `stage2_image_batch_job` (`terraform/cloud_run_job.tf`) | Cloud Run Job | Cloud サイト画像取得 + Gemini 無料枠優先 & Batch API (50% OFF) 解析 | 05:10 Stage 1 確定 / 07:00 ローカル画像保存 |
+| **毎時 :00** | `0 * * * *` (UTC) | `realestate-safety-net-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job | 無稼働時の ProxySQL / NAT 自動停止 | 常時監視 |
+| **5分毎** | `*/5 * * * *` (Asia/Tokyo) | `realestate-api-healthcheck-prod` (`terraform/scheduler.tf`) | Cloud Run Service (`/health`) | `realestate-api` の OIDC 死活監視 | なし |
+
+### 2.2 ローカル端末（Antigravity Sidecar Automations）
+
+| 実行時刻 (JST) | Cron (`Asia/Tokyo`) | Sidecar 名 | 主な役割 | 前提・依存先 |
+| :--- | :--- | :--- | :--- | :--- |
+| **08:30** | `30 8 * * *` | `daily-auto-heal-issue-solver` | auto-heal Issue・Cloud Logging エラーの一括修復 & `production` マージ | `sync-auto-heal-issues.yml`（08:20 パス完了後） |
+| **07:00** | `0 7 * * *` | `daily-local-stage2-image-fetch` | ローカル必須サイト（`kenbiya`, `athome`, `homes` 等）の画像取得 → 512px JPEG 圧縮 → GCS 保存 | 05:10 Stage 1 確定 |
+| **09:00** | `0 9 * * *` | `daily-pickup-teacher-loop` | 教師スプレッドシートのフィードバック参照・改善サイクル | 教師シート出力（06:00 完了後） |
+| **15:00** (〜17:45) | `0 15 * * *` | `daily-ttl-expired-recrawl` | 14日 TTL 経過物件のローカル本番再クロール（完了後 ProxySQL 停止） | ProxySQL 空き |
+| **18:00** | `0 18 * * *` | `daily-kenbiya-crawl` | 健美家・athome 等のローカル必須サイト日次クロール | ProxySQL 空き |
+
+### 2.3 GitHub Actions（`.github/workflows/`）
+
+| 実行時刻 (JST) | Cron (UTC) | ワークフロー | 主な役割 |
+| :--- | :--- | :--- | :--- |
+| **07:15 / 08:20** | `15 22 * * *`, `20 23 * * *` | `sync-auto-heal-issues.yml` | 05:10 ML パイプライン後の異常同期（Issue 起票） |
+| **09:00** | `0 0 * * *` | `snyk.yml` | 日次脆弱性スキャン |
+| **09:00** | `0 0 * * *` | `dependabot-automerge.yml` | Dependabot PR 自動マージ |
+| **3時間毎 :23** | `23 */3 * * *` | `auto-release-pr.yml` | `master` → `production` リリース PR 自動作成 |
+| **月曜 03:00** | `0 18 * * 0` | `codeql.yml` | 週次 CodeQL セキュリティ解析 |
+| **月曜 09:00** | `0 0 * * 1` | `prowler-gcp-audit.yml` | 週次 GCP セキュリティ監査 |
+
+---
+
+## 3. 発見された依存関係・時間衝突と推奨修正
+
+| # | 問題点 | 影響 | 推奨される修正 |
+| :--- | :--- | :--- | :--- |
+| **1** | **教師シート出力（`export_pickups_to_sheet.py`）に定期スケジュールが未登録** | `09:00 JST` の `daily-pickup-teacher-loop` が古いシートを参照してしまう | **是正済**: Cloud Scheduler `realestate-teacher-sheet-export-daily-prod` を **06:00 JST**（`0 21 * * *` UTC）で追加 |
+| **2** | **`daily-ttl-expired-recrawl`（15:00〜18:30 JST）と `daily-kenbiya-crawl`（18:00 JST）が 30 分重複** | ProxySQL の停止・起動やローカル回線／PPPoE の衝突リスク | **是正済**: `daily-ttl-expired-recrawl` の終了上限（`--stop-at-jst`）を **`17:45`** に前倒し |
+| **3** | **`daily-auto-heal-issue-solver`（03:30 / 07:30 JST）のタイミングが上流と噛み合っていない** | `03:30` はクロール中・`07:30` は `sync-auto-heal-issues.yml`（08:20 パス）より前、`07:00`/`07:30` 画像バッチとも重複 | **是正済**: **`08:30 JST`**（`CRON_TZ=Asia/Tokyo 30 8 * * *`）の 1 回実行へ集約 |
+| **4** | **`stage2_image_batch_job` に `GEMINI_FREE_TIER_API_KEY` が未配線** | 無料枠優先でなく有料枠へ落ちる恐れ | **是正済**: Issue `#2817` にて Secret Manager (`realestate-gemini-free-tier-api-key-prod`) を Terraform で配線 |
