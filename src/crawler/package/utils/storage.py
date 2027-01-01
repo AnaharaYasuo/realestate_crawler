@@ -293,6 +293,35 @@ class ObjectStorageManager:
             logger.exception("Failed to download storage file '%s' to '%s'", key, local_path)
             raise
 
+    def _download_gcs_bytes(self, key: str, ignore_not_found: bool) -> bytes | None:
+        try:
+            blob = self.gcs_bucket.blob(key)
+            if ignore_not_found and not blob.exists():
+                return None
+            return self._execute_gcs_with_retry(blob.download_as_bytes, f"download_bytes({key})")
+        except Exception:
+            if ignore_not_found:
+                logger.warning("Failed to download GCS bytes for '%s'", key)
+                return None
+            raise
+
+    def _download_s3_bytes(self, key: str, ignore_not_found: bool) -> bytes | None:
+        try:
+            return self.s3_client.get_object(Bucket=self.bucket_name, Key=key)["Body"].read()
+        except Exception as exc:
+            if ignore_not_found:
+                logger.warning("Failed to download storage bytes for '%s': %s", key, exc)
+                return None
+            raise
+
+    def download_bytes(self, key: str, ignore_not_found: bool = True) -> bytes | None:
+        """ストレージ上のオブジェクトをバイト列として直接取得する (Issue #2799)。"""
+        if not key:
+            return None
+        if self.is_gcs:
+            return self._download_gcs_bytes(key, ignore_not_found)
+        return self._download_s3_bytes(key, ignore_not_found)
+
     def list_files(self, prefix: str, raise_on_error: bool = False) -> list:
         """
         指定したプレフィックスに一致するオブジェクトキー一覧を取得します。

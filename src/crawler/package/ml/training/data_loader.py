@@ -17,6 +17,10 @@ from django.db import (
 )
 from package.ml.constants import COMPANIES
 from package.ml.features import build_features_batch
+from package.ml.features.image_features import (
+    STAGE2_IMAGE_EVAL_DB_COLUMNS,
+    extract_stage2_image_features,
+)
 from package.models.evaluation import PropertyEvaluation
 from package.utils.converter import parse_price
 
@@ -82,6 +86,7 @@ def _fetch_eval_cache_chunk(
             "needs_recrawl",
             "data_quality_issue",
             "heal_status",
+            *STAGE2_IMAGE_EVAL_DB_COLUMNS,
         )[:chunk_size]
     )
 
@@ -102,29 +107,33 @@ def _is_invalid_eval_row(
 
 def _accumulate_eval_cache_rows(
     rows: list[tuple[Any, ...]],
-    eval_map: dict[str, tuple[float, float]],
+    eval_map: dict[str, tuple[Any, ...]],
     duplicate_urls: set[str],
     invalid_urls: set[str],
 ) -> int:
     last_pk = 0
-    for (
-        pk,
-        prop_url,
-        int_score,
-        lay_score,
-        dup_id,
-        needs_parser_fix,
-        needs_recrawl,
-        data_quality_issue,
-        heal_status,
-    ) in rows:
+    for row in rows:
+        (
+            pk,
+            prop_url,
+            int_score,
+            lay_score,
+            dup_id,
+            needs_parser_fix,
+            needs_recrawl,
+            data_quality_issue,
+            heal_status,
+        ) = row[:9]
         last_pk = pk
         if not prop_url:
             continue
-        eval_map[prop_url] = (
-            float(int_score) if int_score is not None else 3.0,
-            float(lay_score) if lay_score is not None else 3.0,
-        )
+        int_val = float(int_score) if int_score is not None else 3.0
+        lay_val = float(lay_score) if lay_score is not None else 3.0
+        if len(row) >= 9 + len(STAGE2_IMAGE_EVAL_DB_COLUMNS):
+            img_raw = dict(zip(STAGE2_IMAGE_EVAL_DB_COLUMNS, row[9 : 9 + len(STAGE2_IMAGE_EVAL_DB_COLUMNS)]))
+            eval_map[prop_url] = (int_val, lay_val, extract_stage2_image_features(image_analysis=img_raw))
+        else:
+            eval_map[prop_url] = (int_val, lay_val)
         if dup_id is not None:
             duplicate_urls.add(prop_url)
         if _is_invalid_eval_row(needs_parser_fix, needs_recrawl, data_quality_issue, heal_status):
@@ -287,11 +296,15 @@ def _process_model_chunk(
             if item_info is None:
                 continue
             _, _, price_man, page_url = item_info
-            int_score, lay_score = eval_map.get(page_url, (3.0, 3.0))
+            eval_entry = eval_map.get(page_url, (3.0, 3.0))
+            int_score = float(eval_entry[0])
+            lay_score = float(eval_entry[1])
 
             feat["price"] = price_man
             feat["interior_score"] = int_score
             feat["layout_score"] = lay_score
+            if len(eval_entry) >= 3 and isinstance(eval_entry[2], dict):
+                feat.update(eval_entry[2])
             feat["input_date"] = getattr(obj, "inputDate", None) or getattr(obj, "inputDateTime", None)
             results.append(feat)
         del objs

@@ -199,6 +199,39 @@ evaluation_id	teacher_verdict	teacher_score	teacher_fair_price_man	failure_layer
    - `kenbiyaParser.py` の一棟アパート・区分マンション双方で `specs["総戸数"]` / `specs["戸数"]` 単独表記（例: `"12戸"`）からも `soukosu` を正確に抽出。
    - `tokyuParser.py` の `TokyuInvestmentApartmentParser` で戸当たり面積破綻（区分専有面積＋棟総戸数の混入）を `SkipPropertyException` で遮断。
 
+---
+
+## 10. Round 4-B Phase 1: PropertyImage 10カテゴリ AI 詳細ラベリング基盤仕様 (Issue #2799)
+
+Stage 1 通過（日次上限 200 件/日）で保存される `PropertyImage`（GCS `realestate-images-sumifu-prod` 紐付け済み）を対象に、後段のマルチモーダル属性抽出・OpenCV 画地解析へ正確な画像を振り分けるための低コスト AI ラベリング基盤を整備する：
+
+1. **正本スキーマ拡張 (`package/models/evaluation.py`, `migrations/0088_propertyimage_ai_label_fields.py`)**:
+   - `PropertyImage` に `ai_label`（10カテゴリ・index 付）、`ai_label_confidence`、`ai_labeled_at`、`ai_label_model` を追加。
+   - 10 カテゴリ: `plot_plan`, `floor_plan`, `exterior_building`, `front_road_and_access`, `retaining_wall_or_slope`, `common_area`, `interior_living`, `interior_water`, `view_or_balcony`, `noise_or_surroundings`。
+   - 既存 4 分類 `category` は後方互換のため保持する。
+2. **前面道路・擁壁写真の誤除外解消 (`package/utils/image_handler.py`)**:
+   - `REJECT_KEYWORDS` から `'道路'` を外し、`EXTERIOR_KEYWORDS` に `'前面道路'`, `'接道'`, `'擁壁'`, `'駐車場'`, `'現地'` を追加して保存・解析対象に含める。
+3. **1物件1AIリクエスト低コスト分類器 (`package/utils/image_labeler.py`)**:
+   - `gemini-2.5-flash-lite`（長辺 512px リサイズ）を用い、1 物件の全画像を 1 回の JSON 配列分類リクエストでまとめてラベリングする。判定不能・不正ラベル時はダミー値を入れず空文字/`None` のままとする。
+4. **既存保存画像のバックフィル＆内訳レポート (`scripts/ops/label_property_images.py`)**:
+   - `ai_labeled_at IS NULL` の `PropertyImage` を GCS（`local_path`）優先で読み込み、`evaluation_id` 単位で 1 コール分類して書き戻し、全体・種別別・旧カテゴリ比較の内訳レポートを出力する。
+
+---
+
+## 11. Round 4-B Phase 2: 既解析画像 14 項目の DB 永続化＆Stage 2 ML 特徴量配線仕様 (Issue #2801)
+
+`image_handler.py` の Gemini 画像解析で既に算出されていた 14 項目（`maintenance_score`, `frontage_length_est`, `road_width_est`, `passage_width`, `retaining_wall_risk`, `ground_elevation_diff_m`, `demolition_difficulty`, `utility_pole_risk`, `foundation_crack_risk`, `water_leak_risk`, `stair_steepness`, `indoor_washing_machine_space`, `exposed_pipes_risk`, `renovation_budget_tier`）を、DB 保存から Stage 2 学習・推論まで一気通貫で配線する：
+
+1. **DB 永続化＆推論受け渡し (`package/api/api.py`)**:
+   - `_run_stage2_and_notify` 内で `item._image_analysis = analysis_res` を設定してから `predict_second_stage` を呼び出し、保存時は `eval_record.apply_image_analysis(analysis_res)` を呼び出して 14 項目すべてを `PropertyEvaluation` へ永続化する。
+2. **Stage 2 専用特徴量エンコーダ (`package/ml/features/image_features.py`, `builder.py`, `feature_sets.py`)**:
+   - 14 項目を数値特徴量へ変換（未取得時はダミー値を使わず `0.0`）。
+   - Stage 1 学習母集団への選択バイアスを防ぐため、`FEATURE_SETS[ptype]["first"]` には一切混入させず、**`FEATURE_SETS[ptype]["second"]`（Stage 2 専用）** に種別最適に配線する（区分マンション 5 項目・戸建/アパート 14 項目・土地 7 項目）。
+3. **ストリーミング学習ローダー統合 (`package/ml/training/data_loader.py`)**:
+   - `PropertyEvaluation` から 14 項目をチャンク取得し、`extract_stage2_image_features` で数値化して Stage 2 学習データへ供給する（既存 2-tuple / 9-column テスト互換維持）。
+
+
+
 
 
 
