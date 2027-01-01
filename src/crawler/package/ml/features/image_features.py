@@ -215,6 +215,11 @@ def _extract_extended_stage2_features(ext: dict[str, Any]) -> dict[str, float]:
     elev_raw = ext.get("elevation_access_type")
     elev_type = str(elev_raw).strip().lower() if elev_raw is not None else ""
     elev_known = bool(elev_type and elev_type != "unknown")
+    is_stairs_only = _NAN
+    is_below_road = _NAN
+    if elev_known:
+        is_stairs_only = 1.0 if elev_type == "stairs_only" else 0.0
+        is_below_road = 1.0 if elev_type == "below_road" else 0.0
     nuisances = ext.get("adjacent_nuisance_visible")
     contradictions = ext.get("visual_text_contradiction_flags")
     return {
@@ -222,8 +227,8 @@ def _extract_extended_stage2_features(ext: dict[str, Any]) -> dict[str, float]:
         "img_parking_car_count": _to_pos_float(ext.get("parking_car_count_realistic")),
         "img_usable_flat_land_ratio": _to_pos_float(ext.get("usable_flat_land_ratio")),
         "img_is_terraced_visual": _to_bool_flag(ext.get("is_terraced_or_shared_wall_visual")),
-        "img_is_stairs_only_access": (1.0 if elev_type == "stairs_only" else 0.0) if elev_known else _NAN,
-        "img_is_below_road": (1.0 if elev_type == "below_road" else 0.0) if elev_known else _NAN,
+        "img_is_stairs_only_access": is_stairs_only,
+        "img_is_below_road": is_below_road,
         "img_adjacent_nuisance_count": float(len(nuisances)) if isinstance(nuisances, list) else _NAN,
         "img_common_area_grade": _to_pos_float(ext.get("common_area_management_grade")),
         "img_has_3point_unit_bath": _to_bool_flag(ext.get("has_3point_unit_bath")),
