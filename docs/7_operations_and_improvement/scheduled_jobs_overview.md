@@ -117,3 +117,17 @@ flowchart TD
   1. **通常クロール時**: `api.py` (`_cache_property_image_urls`) → `extract_clean_image_candidates(..., parser=parser)` → `PropertyImageSource` 保存
   2. **Stage 2 後追い取得時**: `fetch_stage2_property_images.py` (`resolve_image_candidates_for_evaluation`) → キャッシュ未登録時のみ詳細 HTML を取得 → 同一の `parser.parse_image_urls()` で抽出 → `PropertyImageSource` 保存 → 画像取得・512px JPEG 圧縮・GCS 保存
 - **GCS バケット import 補正（Issue #2833）**: `terraform/storage.tf` に既存バケット `artifacts` / `property_images_dedicated` の `import` ブロックを追加し、`Deploy Production` の 409 conflict を解消。
+
+---
+
+## 6. Stage 2 画像取得・解析バッチの対象絞り込み仕様（Issue #2841）
+
+- **対象抽出条件（SQL 側で必須適用）**:
+  - `is_published = True`（公開終了物件を除外し、404 取得や解析枠の浪費を防止）
+  - `duplicate_of__isnull = True`（名寄せ重複レコードの二重取得・二重解析を防止）
+  - `analysis_status = 'pending'`（`failed` / `skipped_by_budget` の無制限再試行を防止）
+  - `site_scope` に応じた `company__in` / `exclude(company__in=...)` を SQL 側へ適用（`LIMIT` 後の取りこぼしを防止）
+  - `PropertyImage` の取得済み除外はメモリ上 ID セットの `NOT IN` ではなく `NOT EXISTS`（`Exists` / `OuterRef`）を使用
+- **全カラム `filesort` 回避**:
+  - `fetch_stage2_property_images.py` の `select_target_evaluations()` は、`values_list("id", flat=True)` で対象 ID のみを先行確定させてからレコード本体を `id__in` で取得する二段階取得を行う。
+  - `run_stage2_image_batch.py` の `_load_pending_evaluations_with_images()` でも `is_published=True` / `duplicate_of__isnull=True` / `analysis_status='pending'` を適用する。
