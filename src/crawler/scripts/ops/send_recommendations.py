@@ -2603,12 +2603,30 @@ def _build_candidate_track_include_q(cfg: RecommendationFilterSettings):
     return combined
 
 
+def _fetch_unrated_site_pickup_eval_ids(limit: int = 1500) -> list[int]:
+    """ViewerActiveProperty の is_site_pickup=True かつ未鑑定の evaluation_id を優先取得する (Issue #2781)。"""
+    try:
+        from package.models.viewer import ViewerActiveProperty
+
+        return list(
+            ViewerActiveProperty.objects.filter(is_anomaly=False, is_site_pickup=True)
+            .filter(models.Q(investment_rating="") | models.Q(investment_rating__isnull=True))
+            .order_by("-p10_discount_pct", "-expected_net_yield_pct")
+            .values_list("evaluation_id", flat=True)[:limit]
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to prefetch unrated site_pickup evaluation_ids: %s", exc)
+        return []
+
+
 def _fetch_recommendation_candidates(
     limit: int = 8000,
     filter_config: RecommendationFilterSettings | None = None,
+    *,
+    include_slack_notified: bool = False,
 ):
     """
-    全種別の候補をバランスよく取得する (Issue #1087, #1343, #1887, #2316, #2495, #2653)
+    全種別の候補をバランスよく取得する (Issue #1087, #1343, #1887, #2316, #2495, #2653, #2781)
     住居系（マンション、戸建て、土地）と投資系（区分、一棟、戸建て）のそれぞれについて
     有効な戦略トラックの事前条件・非重複・DB事前ハードフィルタ通過済みの最新公開物件をロードし、
     不適格レコードによる取得枠の圧迫を防ぐ。
@@ -2619,15 +2637,17 @@ def _fetch_recommendation_candidates(
     track_include_q = _build_candidate_track_include_q(cfg)
 
     def _build_base_qs():
-        return PropertyEvaluation.objects.filter(
+        qs = PropertyEvaluation.objects.filter(
             track_include_q,
-            is_slack_notified=False,
             is_published=True,
             needs_recrawl=False,
             needs_parser_fix=False,
             duplicate_of__isnull=True,
             analyzed_at__gte=lookback_cutoff,
         ).exclude(exclude_q)
+        if not include_slack_notified:
+            qs = qs.filter(is_slack_notified=False)
+        return qs
 
     all_types = [
         'mansion', 'kodate', 'tochi',
@@ -2637,6 +2657,23 @@ def _fetch_recommendation_candidates(
     per_type_limit = max(500, limit // len(all_types))
     combined_candidates = []
     seen_ids = set()
+
+    # サイトピックアップ済み・未鑑定の優良候補を最優先でロードし、新着ノイズによる枠圧迫を防ぐ (Issue #2781)
+    priority_ids = _fetch_unrated_site_pickup_eval_ids(limit=1500)
+    if priority_ids:
+        priority_qs = PropertyEvaluation.objects.filter(
+            id__in=priority_ids,
+            is_published=True,
+            needs_recrawl=False,
+            needs_parser_fix=False,
+            duplicate_of__isnull=True,
+        ).exclude(exclude_q)
+        if not include_slack_notified:
+            priority_qs = priority_qs.filter(is_slack_notified=False)
+        for rec in _execute_candidate_query_with_retry(lambda: list(priority_qs), label="site_pickup_priority"):
+            if rec.id not in seen_ids:
+                seen_ids.add(rec.id)
+                combined_candidates.append(rec)
 
     for ptype in all_types:
         rows = _execute_candidate_query_with_retry(
@@ -2895,7 +2932,10 @@ def send_recommendations(
             raise RuntimeError(
                 "Failed to load StationPotential cache; aborting recommendation screening."
             )
-    candidates = _fetch_recommendation_candidates(filter_config=active_cfg)
+    candidates = _fetch_recommendation_candidates(
+        filter_config=active_cfg,
+        include_slack_notified=ai_report_only,
+    )
     metrics.total_count = len(candidates)
     matched_candidates = []
 
@@ -2928,26 +2968,27 @@ def send_recommendations(
         st_str = format_timestamp_jst(metrics.start_time)
         et_str = format_timestamp_jst(metrics.end_time)
         logger.info("No hot recommendation candidates found. (Scanned: %d, Elapsed: %s)", len(candidates), metrics.duration_str)
-        _notify_status(
-            f"ℹ️ 【お宝物件通知】 現在配信基準を満たす新規お宝物件はありませんでした (0件)。\n"
-            f"• *実行時間*: {st_str} 〜 {et_str} (所要: {metrics.duration_str})\n"
-            f"• *スクリーニング*: 対象候補 {len(candidates):,} 件を走査 | 基準合致 0 件"
-        )
-        now_utc = datetime.datetime.now(datetime.UTC)
-        _record_recommendation_heartbeat(
-            {
-                "completed_at_utc": now_utc.isoformat(),
-                "completed_date_jst": now_utc.astimezone(JST).date().isoformat(),
-                "status": "ok",
-                "scanned_count": len(candidates),
-                "matched_count": 0,
-                "selected_count": 0,
-                "sent_count": 0,
-                "failed_count": 0,
-                "channel_counts": {},
-                "track_counts": {},
-            }
-        )
+        if not ai_report_only:
+            _notify_status(
+                f"ℹ️ 【お宝物件通知】 現在配信基準を満たす新規お宝物件はありませんでした (0件)。\n"
+                f"• *実行時間*: {st_str} 〜 {et_str} (所要: {metrics.duration_str})\n"
+                f"• *スクリーニング*: 対象候補 {len(candidates):,} 件を走査 | 基準合致 0 件"
+            )
+            now_utc = datetime.datetime.now(datetime.UTC)
+            _record_recommendation_heartbeat(
+                {
+                    "completed_at_utc": now_utc.isoformat(),
+                    "completed_date_jst": now_utc.astimezone(JST).date().isoformat(),
+                    "status": "ok",
+                    "scanned_count": len(candidates),
+                    "matched_count": 0,
+                    "selected_count": 0,
+                    "sent_count": 0,
+                    "failed_count": 0,
+                    "channel_counts": {},
+                    "track_counts": {},
+                }
+            )
         banner = metrics.build_log_banner(
             title="Slack Recommendation Batch",
             custom_sections=[
