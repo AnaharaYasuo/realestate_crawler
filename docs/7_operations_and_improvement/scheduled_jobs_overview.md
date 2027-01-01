@@ -90,3 +90,15 @@ flowchart TD
 | **2** | **`daily-ttl-expired-recrawl`（15:00〜18:30 JST）と `daily-kenbiya-crawl`（18:00 JST）が 30 分重複** | ProxySQL の停止・起動やローカル回線／PPPoE の衝突リスク | **是正済**: `daily-ttl-expired-recrawl` の終了上限（`--stop-at-jst`）を **`17:45`** に前倒し |
 | **3** | **`daily-auto-heal-issue-solver`（03:30 / 07:30 JST）のタイミングが上流と噛み合っていない** | `03:30` はクロール中・`07:30` は `sync-auto-heal-issues.yml`（08:20 パス）より前、`07:00`/`07:30` 画像バッチとも重複 | **是正済**: **`08:30 JST`**（`CRON_TZ=Asia/Tokyo 30 8 * * *`）の 1 回実行へ集約 |
 | **4** | **`stage2_image_batch_job` に `GEMINI_FREE_TIER_API_KEY` が未配線** | 無料枠優先でなく有料枠へ落ちる恐れ | **是正済**: Issue `#2817` にて Secret Manager (`realestate-gemini-free-tier-api-key-prod`) を Terraform で配線 |
+
+
+---
+
+## 4. Gemini API キー優先利用・指数バックオフ・自動フォールバック（Issue #2820）
+
+- 共通ヘルパー: `src/crawler/package/utils/gemini_client.py`
+- 挙動:
+  1. `GEMINI_FREE_TIER_API_KEY` が設定されている場合は優先的に利用
+  2. HTTP `429` / `RESOURCE_EXHAUSTED` / `quota exceeded` 発生時は、即座に有料キーへ切替せず**指数バックオフ（`1s → 2s → 4s`…）**で同一キーをリトライ（既定 3 回）
+  3. リトライ上限を超過した場合のみ `GEMINI_API_KEY` へ自動フォールバック
+  4. レート制限以外のエラーは即座に送出
