@@ -166,3 +166,29 @@ resource "google_cloud_scheduler_job" "teacher_sheet_export_daily_trigger" {
     google_cloud_run_v2_job.teacher_sheet_export_job
   ]
 }
+
+
+# Cloud Scheduler Job for Daily Stage 2 Image Batch (07:30 JST / 22:30 UTC)
+resource "google_cloud_scheduler_job" "stage2_image_batch_daily_trigger" {
+  name             = "realestate-stage2-image-batch-daily-${var.environment}"
+  description      = "Triggers Stage 2 cloud image fetch + Gemini Free-Tier/Batch API analysis daily at 07:30 JST (22:30 UTC)"
+  schedule         = "30 22 * * *"
+  time_zone        = "Etc/UTC"
+  attempt_deadline = "300s"
+  paused           = false
+
+  http_target {
+    http_method = "POST"
+    uri         = "https://${var.region}-run.googleapis.com/v2/projects/${var.project_id}/locations/${var.region}/jobs/${google_cloud_run_v2_job.stage2_image_batch_job.name}:run"
+
+    oauth_token {
+      service_account_email = google_service_account.scheduler_invoker.email
+      scope                 = "https://www.googleapis.com/auth/cloud-platform"
+    }
+  }
+
+  depends_on = [
+    google_project_service.enabled_services,
+    google_cloud_run_v2_job.stage2_image_batch_job
+  ]
+}
