@@ -242,6 +242,21 @@ Stage 1 通過（日次上限 200 件/日）で保存される `PropertyImage`�
 2. **物件画像専用バケット**: `realestate-property-images-${project_id}-${environment}`（本番: `realestate-property-images-sumifu-prod`、環境変数 `IMAGE_STORAGE_BUCKET`）
    - 格納対象: Stage 2 で保存される物件画像専用（`package/utils/storage.py` の `get_image_storage_manager()` 経由で `api.py` および `scripts/ops/label_property_images.py` が参照）。
 
+---
+
+## 13. 全サイト共通・クロール時の画像 URL 配列軽量キャッシュ仕様 (Issue #2809)
+
+全サイト（健美家・WAF/ポータル系・大手仲介系すべて）のクローリング詳細ページパース時に、画像バイナリをダウンロードせず（追加 HTTP リクエスト 0・ストレージコスト 0）に、クレンジング済み画像 URL 配列だけを軽量保存する：
+
+1. **モデル (`package/models/evaluation.py`, `migrations/0089_add_property_image_source.py`)**:
+   - `PropertyImageSource`（`db_table = 'property_image_source'`）を追加。`property_url`（unique）、`company`、`property_type`、`image_urls`（JSON 配列・最大 20 件）、`image_count`、`updated_at` を保持。
+2. **共通キャッシュ抽出 (`package/utils/image_source_cache.py`)**:
+   - `extract_clean_image_candidates(soup, page_url, max_images=20)` で重複除去＋`clean_images()` を適用し、最大 20 件の `{url, label, category}` リストを生成。
+   - `save_property_image_source(...)` で `PropertyImageSource.objects.update_or_create` を実行。
+3. **全サイト共通フック (`package/api/api.py`)**:
+   - `_handle_saved_property` で `_save_with_db_recovery(item)` の直後（`item._soup` 破棄前）に `_cache_property_image_urls(item)` を実行。キャッシュ保存失敗時はデバッグログのみで握り、本体クロールには一切影響させない。
+
+
 
 
 

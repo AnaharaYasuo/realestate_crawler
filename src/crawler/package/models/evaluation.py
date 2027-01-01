@@ -1,5 +1,7 @@
 from django.db import models
 
+_VERBOSE_PROPERTY_URL = "物件URL"
+
 
 class MunicipalPotential(models.Model):
     """
@@ -77,7 +79,7 @@ class PropertyEvaluation(models.Model):
     company = models.CharField(max_length=50, db_index=True, verbose_name="不動産会社コード")
     property_type = models.CharField(max_length=50, db_index=True, verbose_name="物件種別")
     property_id = models.IntegerField(db_index=True, verbose_name="元テーブルレコードID")
-    property_url = models.CharField(max_length=500, unique=True, db_index=True, verbose_name="物件URL")
+    property_url = models.CharField(max_length=500, unique=True, db_index=True, verbose_name=_VERBOSE_PROPERTY_URL)
 
     # 一次スクリーニング（画像なし機械学習予測 ＆ P10下限予測・不確実性指標）
     first_stage_predicted_price = models.DecimalField(
@@ -470,6 +472,29 @@ class PropertyImage(models.Model):
         return f"{self.category} - {self.image_url}"
 
 
+class PropertyImageSource(models.Model):
+    """
+    全サイト共通・クロール時の画像 URL 配列軽量キャッシュ (Issue #2809)。
+    詳細 HTML パース時にダウンロードせず URL 配列のみ保存し、
+    後段の画像取得（即時リコメンドレーン / Batch 学習レーン）で HTML 再取得を不要化する。
+    """
+
+    property_url = models.CharField(max_length=500, unique=True, verbose_name=_VERBOSE_PROPERTY_URL)
+    company = models.CharField(max_length=50, blank=True, default="", db_index=True, verbose_name="会社コード")
+    property_type = models.CharField(max_length=50, blank=True, default="", db_index=True, verbose_name="物件種別")
+    image_urls = models.JSONField(default=list, blank=True, verbose_name="クレンジング済み画像URL一覧")
+    image_count = models.IntegerField(default=0, verbose_name="画像枚数")
+    updated_at = models.DateTimeField(auto_now=True, db_index=True, verbose_name="更新日時")
+
+    class Meta:
+        db_table = "property_image_source"
+        verbose_name = "物件画像URLキャッシュ"
+        verbose_name_plural = "物件画像URLキャッシュ"
+
+    def __str__(self):
+        return f"{self.company}/{self.property_type} ({self.image_count} imgs) - {self.property_url}"
+
+
 class LandPricePotential(models.Model):
     """
     市区町村別の平均公示地価マスタ（地価・相場トレンドデータ）
@@ -591,7 +616,7 @@ class PropertyPriceHistory(models.Model):
     物件価格改定履歴モデル
     価格の値下げ・値上げ推移を時系列で保存する
     """
-    property_url = models.CharField(max_length=500, db_index=True, verbose_name="物件URL")
+    property_url = models.CharField(max_length=500, db_index=True, verbose_name=_VERBOSE_PROPERTY_URL)
     company = models.CharField(max_length=50, blank=True, default="", db_index=True, verbose_name="不動産会社コード")
     property_type = models.CharField(max_length=50, blank=True, default="", db_index=True, verbose_name="物件種別")
     old_price = models.BigIntegerField(verbose_name="改定前価格（数値）")
