@@ -1226,6 +1226,68 @@ class KenbiyaParserBase(ParserBase):
     _session_accept_language: str | None = None
 
     @classmethod
+    def _select_impersonate_for_ua(cls, user_agent: str | None) -> str:
+        """実 Chrome UA のメジャーバージョンに最も近い curl_cffi impersonate プロファイルを選択する。"""
+        if not user_agent:
+            return cls._IMPERSONATE_PROFILES[-1]
+        match = re.search(r"Chrome/(\d+)", user_agent)
+        if not match:
+            return cls._IMPERSONATE_PROFILES[-1]
+        target_major = int(match.group(1))
+        parsed: list[tuple[int, str]] = []
+        for profile in cls._IMPERSONATE_PROFILES:
+            pm = re.match(r"chrome(\d+)", profile)
+            if pm:
+                parsed.append((int(pm.group(1)), profile))
+        if not parsed:
+            return cls._IMPERSONATE_PROFILES[-1]
+        exact = [p for ver, p in parsed if ver == target_major]
+        if exact:
+            return exact[0]
+        lower_or_eq = [(ver, p) for ver, p in parsed if ver <= target_major]
+        if lower_or_eq:
+            return max(lower_or_eq, key=lambda x: x[0])[1]
+        return min(parsed, key=lambda x: x[0])[1]
+
+    @staticmethod
+    def _log_503_diagnostics(
+        url: str,
+        impersonate: str,
+        req_headers: dict[str, str],
+        resp: Any,
+    ) -> None:
+        """HTTP 503 受信時のヘッダ・本文先頭・TLSプロファイル/UA を診断ログに記録する。"""
+        try:
+            raw_headers = getattr(resp, "headers", None) or {}
+            lower_headers = {str(k).lower(): str(v) for k, v in dict(raw_headers).items()}
+            pick_keys = (
+                "server",
+                "retry-after",
+                "content-type",
+                "cf-ray",
+                "x-amz-cf-id",
+                "x-amz-cf-pop",
+                "via",
+                "x-cache",
+            )
+            picked = {k: lower_headers[k] for k in pick_keys if k in lower_headers}
+            content = getattr(resp, "content", b"") or b""
+            snippet = (
+                content[:400]
+                .decode("utf-8", errors="replace")
+                .replace("\r", " ")
+                .replace("\n", " ")
+                .strip()
+            )
+            logging.warning(
+                f"[Kenbiya503Diag] url={url} impersonate={impersonate} "
+                f"ua={req_headers.get('User-Agent', '')!r} "
+                f"headers={picked} body_head={snippet!r}"
+            )
+        except Exception as exc:
+            logging.warning(f"[Kenbiya503Diag] failed to log diagnostics for {url}: {exc}")
+
+    @classmethod
     def _derive_natural_referer(cls, url: str) -> str:
         """詳細ページURLから自然な親一覧ページURLをRefererとして生成する (#2474)。"""
         if "/re_" in url:
@@ -1370,15 +1432,18 @@ class KenbiyaParserBase(ParserBase):
             await self._warmup_detail_waf_cookies(proxy_url=active_route.proxy_url)
         else:
             await self._warmup_waf_cookies()
-        if KenbiyaParserBase._session_impersonate is None:
-            KenbiyaParserBase._session_impersonate = os.getenv(
-                "KENBIYA_IMPERSONATE"
-            ) or random.choice(self._IMPERSONATE_PROFILES)
+        active_ua = (
+            self._detail_waf_user_agent
+            if is_detail_route and self._detail_waf_user_agent
+            else (self._waf_user_agent if not is_detail_route else None)
+        )
+        env_impersonate = os.getenv("KENBIYA_IMPERSONATE")
+        impersonate = env_impersonate or self._select_impersonate_for_ua(active_ua)
+        KenbiyaParserBase._session_impersonate = impersonate
         if KenbiyaParserBase._session_accept_language is None:
             KenbiyaParserBase._session_accept_language = random.choice(
                 self._ACCEPT_LANGUAGES
             )
-        impersonate = os.getenv("KENBIYA_IMPERSONATE") or KenbiyaParserBase._session_impersonate
         req_headers = dict(headers)
         req_headers.setdefault("Accept-Language", KenbiyaParserBase._session_accept_language)
         req_headers.setdefault("Accept-Encoding", random.choice(self._ACCEPT_ENCODINGS))
@@ -1388,10 +1453,8 @@ class KenbiyaParserBase(ParserBase):
         req_headers.setdefault("Sec-Fetch-Mode", "navigate")
         req_headers.setdefault("Sec-Fetch-Dest", "document")
         req_headers.setdefault("Sec-Fetch-User", "?1")
-        if is_detail_route and self._detail_waf_user_agent:
-            req_headers["User-Agent"] = self._detail_waf_user_agent
-        elif not is_detail_route and self._waf_user_agent:
-            req_headers["User-Agent"] = self._waf_user_agent
+        if active_ua:
+            req_headers["User-Agent"] = active_ua
         cffi_session = (
             await self._get_or_create_detail_cffi_session(
                 impersonate, proxy_url=active_route.proxy_url
@@ -1407,6 +1470,8 @@ class KenbiyaParserBase(ParserBase):
         if effective_proxy:
             req_kwargs["proxy"] = effective_proxy
         resp = await cffi_session.get(url, **req_kwargs)
+        if resp.status_code == 503:
+            self._log_503_diagnostics(url, impersonate, req_headers, resp)
         return resp.status_code, resp.content
 
     async def _handle_stale_tokyo_fallback(
