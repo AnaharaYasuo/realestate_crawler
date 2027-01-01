@@ -55,7 +55,7 @@ flowchart TD
 | **01:00** | `0 16 * * *` (UTC) | `realestate-crawler-daily-prod` (`terraform/scheduler.tf`) | Cloud Workflows → Cloud Run Job | 日次クロール（クラウド可能サイト） | ProxySQL 起動 |
 | **05:10** | `10 20 * * *` (UTC) | `realestate-ml-pipeline-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`ml_pipeline_job`) | 学習 (`train.py`)・Stage 1/2 バルク推論・リコメンド配信 | 01:00 クロール完了（最大4h上限） |
 | **06:00** | `0 21 * * *` (UTC) | `realestate-teacher-sheet-export-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`teacher_sheet_export_job`) | Stage 1 通過上位200件を `review_queue` へ出力 | 05:10 `ml_pipeline_job` 完了 |
-| **07:30** | *(Scheduler 未配線)* | `stage2_image_batch_job` (`terraform/cloud_run_job.tf`) | Cloud Run Job | Cloud サイト画像取得 + Gemini 無料枠優先 & Batch API (50% OFF) 解析 | 05:10 Stage 1 確定 / 07:00 ローカル画像保存 |
+| **07:30** | `30 22 * * *` (UTC) | `realestate-stage2-image-batch-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`stage2_image_batch_job`) | Cloud サイト画像取得 + Gemini 無料枠優先 & Batch API (50% OFF) 解析 | 05:10 Stage 1 確定 / 07:00 ローカル画像保存 |
 | **毎時 :00** | `0 * * * *` (UTC) | `realestate-safety-net-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job | 無稼働時の ProxySQL / NAT 自動停止 | 常時監視 |
 | **5分毎** | `*/5 * * * *` (Asia/Tokyo) | `realestate-api-healthcheck-prod` (`terraform/scheduler.tf`) | Cloud Run Service (`/health`) | `realestate-api` の OIDC 死活監視 | なし |
 

@@ -51,3 +51,34 @@ def test_hook_guard_blocks_missing_acceptance_criteria_on_pr_create(monkeypatch)
     assert res is not None
     assert res["decision"] == "deny"
     assert "Acceptance Criteria" in res["reason"]
+
+
+def test_hook_guard_rejects_v2_suffix_as_issue_number():
+    mod = _load_hook_guard()
+    res_branch = mod._check_issue_pr_and_push_guard(
+        "git checkout -b fix/reguide-playwright-charset-v2"
+    )
+    assert res_branch is not None
+    assert res_branch["decision"] == "deny"
+
+    res_push = mod._check_issue_pr_and_push_guard(
+        "git push origin fix/reguide-playwright-charset-v2"
+    )
+    assert res_push is not None
+    assert res_push["decision"] == "deny"
+
+
+def test_hook_guard_blocks_push_when_issue_not_open(monkeypatch):
+    mod = _load_hook_guard()
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+
+    def fake_check_output(cmd, **kwargs):
+        if cmd[:3] == ["gh", "issue", "view"]:
+            return "CLOSED\n"
+        return ""
+
+    with patch.object(mod.subprocess, "check_output", side_effect=fake_check_output):
+        res = mod._check_issue_pr_and_push_guard("git push origin fix/2825-test-branch")
+    assert res is not None
+    assert res["decision"] == "deny"
+    assert "OPEN GitHub Issue" in res["reason"]

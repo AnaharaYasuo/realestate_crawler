@@ -40,13 +40,22 @@ def _extract_created_branch_name(cmd: str) -> str | None:
     return None
 
 
+def _extract_branch_issue_number(branch: str) -> str | None:
+    """Extract a standalone numeric GitHub Issue token from branch name.
+
+    Rejects trailing version suffixes like 'v2' in 'fix/foo-v2'.
+    """
+    m = re.search(r"(?:^|[-/_#])(\d+)(?:[-/_]|$)", branch)
+    return m.group(1) if m else None
+
+
 def _check_branch_creation_guard(cmd: str) -> dict | None:
     branch = _extract_created_branch_name(cmd)
-    if branch and branch not in ("master", "production", "main", "HEAD") and not re.search(r"\d+", branch):
+    if branch and branch not in ("master", "production", "main", "HEAD") and not _extract_branch_issue_number(branch):
         return {
             "decision": "deny",
             "reason": (
-                f"Principle 4 violation: Creating or renaming branch '{branch}' without a GitHub Issue number "
+                f"Principle 4 violation: Creating or renaming branch '{branch}' without a standalone GitHub Issue number "
                 "in the branch name is forbidden (e.g. feat/<issue_num>-<slug>)."
             ),
         }
@@ -287,11 +296,34 @@ def _check_issue_pr_and_push_guard(cmd: str) -> dict | None:
     )
     if push_match:
         branch = push_match.group(1)
-        if branch not in ("master", "production", "HEAD") and not re.search(r"\d+", branch):
-            return {
-                "decision": "deny",
-                "reason": f"Principle 4 violation: Pushing branch '{branch}' without a GitHub Issue number in the branch name is forbidden.",
-            }
+        if branch not in ("master", "production", "HEAD"):
+            issue_num = _extract_branch_issue_number(branch)
+            if not issue_num:
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        f"Principle 4 violation: Pushing branch '{branch}' without a standalone GitHub Issue number "
+                        "in the branch name is forbidden (e.g. fix/<issue_num>-<slug>)."
+                    ),
+                }
+            if not os.environ.get("PYTEST_CURRENT_TEST"):
+                try:
+                    state = subprocess.check_output(
+                        ["gh", "issue", "view", issue_num, "--json", "state", "--jq", ".state"],
+                        text=True,
+                        stderr=subprocess.DEVNULL,
+                        timeout=10,
+                    ).strip().upper()
+                except (subprocess.SubprocessError, OSError):
+                    state = ""
+                if state != "OPEN":
+                    return {
+                        "decision": "deny",
+                        "reason": (
+                            f"Principle 4 violation: Pushing branch '{branch}' requires an OPEN GitHub Issue "
+                            f"#{issue_num} (detected state: {state or 'NOT FOUND / ERROR'})."
+                        ),
+                    }
         complexity_verdict = _check_push_cognitive_complexity(cmd)
         if complexity_verdict:
             return complexity_verdict
