@@ -132,27 +132,46 @@ def _get_wan_pppoe_ip(interface: str | None = None) -> str | None:
 
 
 def _check_proxysql_select1(host: str = "127.0.0.1", port: int = 6033, timeout: int = 5) -> bool:
-    """ProxySQL (127.0.0.1:6033) に対して SELECT 1 で疎通確認を行う"""
-    try:
-        import pymysql
+    """ProxySQL (127.0.0.1:6033) に対して SELECT 1 で疎通確認を行う。
 
-        conn = pymysql.connect(
-            host=host,
-            port=port,
-            user=os.getenv("DB_USER", ""),
-            password=os.getenv("DB_PASSWORD", ""),
-            database=os.getenv("DB_NAME", ""),
-            connect_timeout=timeout,
-            read_timeout=timeout,
-        )
+    Issue #2794: mysqlclient (MySQLdb) を最優先で使用し、pymysql はフォールバックとして扱う。
+    """
+    db_user = os.getenv("DB_USER", "")
+    db_password = os.getenv("DB_PASSWORD", "")
+    db_name = os.getenv("DB_NAME", "")
+    try:
+        try:
+            import MySQLdb
+
+            conn = MySQLdb.connect(
+                host=host,
+                port=port,
+                user=db_user,
+                passwd=db_password,
+                db=db_name,
+                connect_timeout=timeout,
+                read_timeout=timeout,
+            )
+        except ImportError:
+            import pymysql
+
+            conn = pymysql.connect(
+                host=host,
+                port=port,
+                user=db_user,
+                password=db_password,
+                database=db_name,
+                connect_timeout=timeout,
+                read_timeout=timeout,
+            )
         try:
             with conn.cursor() as cur:
                 cur.execute("SELECT 1")
-                cur.fetchone()
-            return True
+                row = cur.fetchone()
+            return bool(row and row[0] == 1)
         finally:
             conn.close()
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
 
 
