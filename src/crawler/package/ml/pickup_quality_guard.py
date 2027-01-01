@@ -61,14 +61,16 @@ def is_non_detail_listing_url(url: str | None) -> bool:
 
 
 def is_completely_missing_specs(row: Any) -> bool:
-    """物件名・所在地・最寄駅・土地/建物面積の主要スペックがすべて欠損している行を検知する。"""
+    """物件名・都道府県/市区町村・所在地・最寄駅・土地/建物面積の主要スペックがすべて欠損している行を検知する。"""
     name = str(_get(row, "property_name", "") or "").strip()
+    pref = str(_get(row, "prefecture", "") or "").strip()
+    city = str(_get(row, "city", "") or "").strip()
     address = str(_get(row, "address", "") or "").strip()
     station = str(_get(row, "station_name", "") or "").strip()
     land_m2 = _to_float(_get(row, "land_area_m2", None))
     bldg_m2 = _to_float(_get(row, "building_area_m2", None))
     has_area = (land_m2 is not None and land_m2 > 0) or (bldg_m2 is not None and bldg_m2 > 0)
-    return not name and not address and not station and not has_area
+    return not name and not pref and not city and not address and not station and not has_area
 
 
 def has_anomalous_dscr_or_area(row: Any) -> str | None:

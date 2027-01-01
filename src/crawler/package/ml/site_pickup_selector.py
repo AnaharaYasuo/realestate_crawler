@@ -50,6 +50,7 @@ _SITE_PICKUP_ONLY_FIELDS: tuple[str, ...] = (
     "property_name",
     "page_url",
     "prefecture",
+    "city",
     "address",
     "station_name",
     "walk_min",
