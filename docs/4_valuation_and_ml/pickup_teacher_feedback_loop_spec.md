@@ -256,6 +256,22 @@ Stage 1 通過（日次上限 200 件/日）で保存される `PropertyImage`�
 3. **全サイト共通フック (`package/api/api.py`)**:
    - `_handle_saved_property` で `_save_with_db_recovery(item)` の直後（`item._soup` 破棄前）に `_cache_property_image_urls(item)` を実行。キャッシュ保存失敗時はデバッグログのみで握り、本体クロールには一切影響させない。
 
+---
+
+## 14. 画像特徴量の質向上＆未取得 14 視覚属性仕様 (Issue #2813)
+
+画像特徴量の棚卸しで判明した質の課題と未取得項目を根本是正する：
+
+1. **OpenCV 実土地面積スケール補正 (`package/utils/opencv_image_analyzer.py`)**:
+   - 従来の 120㎡ 固定スケール換算を廃止し、`land_area_m2`（実 `tochiMenseki`）引数を受け取って実面積スケールへ換算する。画像不在時の `interior_score` / `layout_score` / `maintenance_score` の楽観デフォルト `3.5` を廃止し `None` とする。
+2. **プロンプト・デフォルト・代表画像選抜の厳格化 (`package/utils/image_handler.py`)**:
+   - 未判定・解析失敗時の楽観デフォルト（`3.5` / `medium` / `tier_medium`）を廃止し、`None` / `unknown` を返す。
+   - 図面寸法数値の最優先読取・符号付き高低差・1〜5 点ルーブリック・「写っていない箇所は必ず `null`」制約をプロンプトへ明記。
+   - `ai_label` がある場合は `noise_or_surroundings` を除外し、`plot_plan` / `floor_plan` / `front_road_and_access` / `retaining_wall_or_slope` / `exterior_building` / `interior_water` からバランス良く代表画像を選抜する（`select_balanced_images_for_analysis`）。
+3. **未取得 14 視覚属性の抽出・DB 永続化・Stage 2 配線 (`evaluation.py`, `migrations/0090`, `image_features.py`, `feature_sets.py`)**:
+   - `flagpole_alley_length_m`, `parking_car_count_realistic`, `has_setback_or_private_road_note`, `usable_flat_land_ratio`, `is_terraced_or_shared_wall_visual`, `elevation_access_type`, `adjacent_nuisance_visible`, `common_area_management_grade`, `has_3point_unit_bath`, `has_windowless_bedroom`, `has_legacy_plumbing_fixture`, `view_blockage_severity`, `has_clutter_or_mold_or_tilt`, `visual_text_contradiction_flags` を `PropertyEvaluation.visual_extended_attributes`（JSONField）へ保存し、Stage 2 専用特徴量へ配線する。
+
+
 
 
 

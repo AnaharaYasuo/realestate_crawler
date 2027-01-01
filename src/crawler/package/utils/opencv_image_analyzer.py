@@ -62,8 +62,11 @@ def _select_best_lot_contour(contours: Any, w: int, h: int, img_area: float) -> 
     return best_cnt, best_area
 
 
-def _extract_primary_lot_vertices(rgb: np.ndarray) -> list[tuple[float, float]] | None:
-    """区画図RGB配列から主要画地ポリゴンの頂点座標列（メートル換算正規化）を抽出する。"""
+def _extract_primary_lot_vertices(
+    rgb: np.ndarray,
+    land_area_m2: float | None = None,
+) -> list[tuple[float, float]] | None:
+    """区画図RGB配列から主要画地ポリゴンの頂点座標列（実土地面積スケール正規化）を抽出する (Issue #2813)。"""
     if cv2 is None:
         return None
     h, w = rgb.shape[:2]
@@ -91,8 +94,9 @@ def _extract_primary_lot_vertices(rgb: np.ndarray) -> list[tuple[float, float]] 
     if len(approx) < 3:
         return None
 
-    # 標準宅地スケール (約120㎡相当) へ等方スケーリングして analyze_plot_shape のメートル閾値と整合させる
-    scale_m = (120.0 / max(1.0, best_area)) ** 0.5
+    # 実土地面積 (land_area_m2) が与えられた場合は実面積スケールで換算し、未指定時のみ120㎡基準 (Issue #2813)
+    target_area_m2 = float(land_area_m2) if (land_area_m2 is not None and float(land_area_m2) > 0.0) else 120.0
+    scale_m = (target_area_m2 / max(1.0, best_area)) ** 0.5
     pts = approx.reshape(-1, 2)
     return [(float(px) * scale_m, float(py) * scale_m) for px, py in pts]
 
@@ -105,9 +109,12 @@ def _classify_shape_label(is_flagpole: bool, shadow_ratio: float) -> str:
     return "regular"
 
 
-def _analyze_plot_plan_image(img: Image.Image) -> dict[str, Any]:
+def _analyze_plot_plan_image(
+    img: Image.Image,
+    land_area_m2: float | None = None,
+) -> dict[str, Any]:
     rgb = _pil_to_rgb_array(img)
-    vertices = _extract_primary_lot_vertices(rgb)
+    vertices = _extract_primary_lot_vertices(rgb, land_area_m2=land_area_m2)
     if not vertices:
         return {}
     metrics = analyze_plot_shape(vertices)
@@ -176,12 +183,14 @@ def _score_layout_diagram(img: Image.Image) -> float:
 
 def analyze_pil_images_with_opencv(
     categorized_images: Sequence[tuple[str, Image.Image]],
+    *,
+    land_area_m2: float | None = None,
 ) -> dict[str, Any]:
-    """カテゴリ付き PIL 画像群を OpenCV で高速解析し、幾何・フォトメトリクス指標辞書を返す。"""
+    """カテゴリ付き PIL 画像群を OpenCV で高速解析し、幾何・フォトメトリクス指標辞書を返す（欠損時ダミー3.5なし）。"""
     out: dict[str, Any] = {
-        "interior_score": 3.5,
-        "layout_score": 3.5,
-        "maintenance_score": 3.5,
+        "interior_score": None,
+        "layout_score": None,
+        "maintenance_score": None,
         "plot_shape_type": "unknown",
         "plot_shape_description": "",
         "shadow_area_ratio": None,
@@ -199,7 +208,7 @@ def analyze_pil_images_with_opencv(
     for category, pil_img in categorized_images:
         cat = (category or "interior").lower()
         if cat == "plot_plan" and out["shadow_area_ratio"] is None:
-            out.update(_analyze_plot_plan_image(pil_img))
+            out.update(_analyze_plot_plan_image(pil_img, land_area_m2=land_area_m2))
         elif cat == "layout":
             lay_scores.append(_score_layout_diagram(pil_img))
         elif cat == "exterior":
