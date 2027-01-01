@@ -2059,17 +2059,15 @@ class ParseMiddlePageAsyncBase(ApiAsyncProcBase):
                     )
                     await asyncio.sleep(delay)
                     continue
-                logger.error(
-                    "[MiddlePageStream] Non-recoverable DB error during chunk flush for %s: %s",
+                logger.exception(
+                    "[MiddlePageStream] Non-recoverable DB error during chunk flush for %s",
                     current_url,
-                    db_exc,
                 )
                 raise
-            except Exception as exc:
-                logger.error(
-                    "[MiddlePageStream] Downstream error during chunk flush for %s: %s",
+            except Exception:
+                logger.exception(
+                    "[MiddlePageStream] Downstream error during chunk flush for %s",
                     current_url,
-                    exc,
                 )
                 raise
         return []
