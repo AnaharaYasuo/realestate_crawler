@@ -886,6 +886,74 @@ class ParserBase(metaclass=ABCMeta):
     ) -> models.Model:
         return item
 
+    def _extract_scoped_image_urls(
+        self,
+        response: BeautifulSoup,
+        page_url: str = "",
+        *,
+        container_selectors: tuple[str, ...] = (),
+        url_include_substrings: tuple[str, ...] = (),
+    ) -> list[dict[str, str]]:
+        """Extract and clean image URLs strictly from matched container_selectors.
+
+        Uses response.select() (all matches) rather than select_one(). When
+        container_selectors is non-empty, NEVER falls back to scanning the full
+        page (which would leak banners and recommended properties' thumbnails).
+        """
+        from package.utils.image_handler import clean_images, extract_images_from_soup
+
+        if response is None:
+            return []
+        base_url = page_url or getattr(self, "BASE_URL", "") or ""
+        raw_images: list[dict[str, str]] = []
+        if container_selectors:
+            seen_nodes: set[int] = set()
+            for selector in container_selectors:
+                for node in response.select(selector):
+                    nid = id(node)
+                    if nid in seen_nodes:
+                        continue
+                    seen_nodes.add(nid)
+                    raw_images.extend(extract_images_from_soup(node, base_url))
+        else:
+            raw_images = extract_images_from_soup(response, base_url)
+
+        if url_include_substrings:
+            raw_images = [
+                img for img in raw_images
+                if any(sub in str(img.get("url") or "") for sub in url_include_substrings)
+            ]
+        return clean_images(raw_images)
+
+    @abstractmethod
+    def _parseImageUrls(
+        self, response: BeautifulSoup, page_url: str = ""
+    ) -> list[dict[str, str]]:
+        """物件詳細 HTML から画像 URL 候補配列を抽出する（全サイト必須契約）。"""
+        return self._extract_scoped_image_urls(response, page_url)
+
+    def parse_image_urls(
+        self, response: BeautifulSoup, page_url: str = ""
+    ) -> list[dict[str, str]]:
+        """_parseImageUrls() を呼び出し、URL の正規化・重複除去済み配列を返す。"""
+        raw = self._parseImageUrls(response, page_url) or []
+        seen: set[str] = set()
+        normalized: list[dict[str, str]] = []
+        for entry in raw:
+            if isinstance(entry, str):
+                url, label, category = entry.strip(), "", "interior"
+            elif isinstance(entry, dict):
+                url = str(entry.get("url") or "").strip()
+                label = str(entry.get("label") or "")[:200]
+                category = str(entry.get("category") or "interior")[:50]
+            else:
+                continue
+            if not url or not url.startswith(("http://", "https://")) or url in seen:
+                continue
+            seen.add(url)
+            normalized.append({"url": url, "label": label, "category": category})
+        return normalized
+
     def get_chidai_str(self, response: BeautifulSoup) -> str:
         """地代（文字列）の抽出"""
         specs = self._get_specs(response)

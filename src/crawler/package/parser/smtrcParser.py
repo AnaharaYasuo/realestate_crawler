@@ -366,6 +366,15 @@ class SmtrcParser(ParserBase):
                 return await self._smtrc_fallback_fetch(url, raise_server_busy=True)
             raise
 
+    def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]:
+        """物件詳細 HTML のギャラリー画像 URL 配列を抽出する。"""
+        return self._extract_scoped_image_urls(
+            response,
+            page_url,
+            container_selectors=('ul#articleGallery', 'p#btn_plan'),
+            url_include_substrings=('/sys_images/property/',),
+        )
+
 class SmtrcMansionParser(SmtrcParser, MansionParserBase):
     def _parseFloor(self, response, specs=None):
         return super()._parseFloor(response, specs)

@@ -218,6 +218,15 @@ class TohoBaseParser(ParserBase):
         val = specs.get("間口", "") or specs.get("接道状況", "")
         return converter.parse_menseki(val) if val else None
 
+    def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]:
+        """物件詳細 HTML のギャラリー画像 URL 配列を抽出する。"""
+        return self._extract_scoped_image_urls(
+            response,
+            page_url,
+            container_selectors=('.estatesDtlItem__img',),
+            url_include_substrings=('/upload/picture/',),
+        )
+
 
 SPEC_KEY_STRUCTURE_FLOORS = "構造・階建て"
 

@@ -3335,7 +3335,15 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
                 save_property_image_source,
             )
 
-            candidates = extract_clean_image_candidates(soup, page_url)
+            parser = getattr(self, "parser", None)
+            if parser is None:
+                try:
+                    from package.utils.url_router import UrlRouter
+
+                    parser = UrlRouter.create_parser(page_url)
+                except Exception:  # noqa: BLE001
+                    parser = None
+            candidates = extract_clean_image_candidates(soup, page_url, parser=parser)
             if not candidates:
                 return
             company = self._detect_company_name(item)

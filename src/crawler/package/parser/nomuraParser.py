@@ -887,6 +887,15 @@ class NomuraMansionParser(NomuraParser, MansionParserBase):
             h1 = response.select_one("h1") if response else None
             return h1.get_text(" ", strip=True) if h1 else ""
 
+    def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]:
+        """物件詳細 HTML のギャラリー画像 URL 配列を抽出する。"""
+        return self._extract_scoped_image_urls(
+            response,
+            page_url,
+            container_selectors=('div.item_thumbnail_image', 'span.item_slider_thumbnail_image', '.p-detail-gallery'),
+            url_include_substrings=('image.nomu.com', '/images/0'),
+        )
+
 
 
 class NomuraKodateParser(NomuraParser, KodateParserBase):

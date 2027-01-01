@@ -106,3 +106,12 @@ class InvestmentParser(InvestmentParserBase):
         except Exception:
             logging.warning(f"Failed to parse yield: {text}")
             return None
+
+    def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]:
+        """物件詳細 HTML のギャラリー画像 URL 配列を抽出する。"""
+        return self._extract_scoped_image_urls(
+            response,
+            page_url,
+            container_selectors=(),
+            url_include_substrings=(),
+        )

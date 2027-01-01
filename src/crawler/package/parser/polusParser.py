@@ -277,6 +277,15 @@ class PolusBaseParser(ParserBase):
         item.traffic = self._parseTransport1(response, specs)
         self._populateTraffic(item, item.traffic)
 
+    def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]:
+        """物件詳細 HTML のギャラリー画像 URL 配列を抽出する。"""
+        return self._extract_scoped_image_urls(
+            response,
+            page_url,
+            container_selectors=('.modBlockDetail01__mv-item', '.modListGallery01__image'),
+            url_include_substrings=('/ckimg/',),
+        )
+
 
 _SPEC_LAND_SIZE = "土地の広さ"
 
