@@ -150,3 +150,18 @@ evaluation_id	teacher_verdict	teacher_score	teacher_fair_price_man	failure_layer
 - **自律改善スキル**:
   - `.agents/skills/pickup-teacher-loop/SKILL.md` を定義し、定期実行オートメーション（`Daily Pickup Teacher Loop`）から未処理教師フィードバックの取得・集計・根本修正・回帰検証・`production` マージ・シート書き戻しを一気通貫で実行する。
 
+---
+
+## 7. Round 1+2 品質ガード・築20年誤補完廃止仕様 (Issue #2788)
+
+810 件のブラウザ Gemini 教師フィードバック分析結果に基づき、以下の根本対策を実装する：
+
+1. **築年数欠損の「築20年」デフォルト誤補完廃止**:
+   - `investment_evaluator.parse_chikunen(..., default=None)` を追加し、`viewer_field_helpers._extract_age_years` で土地（`tochi`）および築年欠損行を `20` へ補完せず `None` として保持する。
+2. **ピックアップ共通品質ガード (`package/ml/pickup_quality_guard.py`)**:
+   - 非詳細ページ URL（`nomu.com/pro/special/` 等）の遮断
+   - 全スペック欠損行（物件名・所在地・最寄駅・面積がすべて欠損）の遮断
+   - 異常値（`dscr > 5.0`、一棟物件の `land_area_m2 == building_area_m2` 完全一致）の遮断
+   - 立地・旧耐震・最低実質利回りガード（徒歩 14 分超・乗降 1 万人未満※高CF優良物件は5,000人以上許容・築 45 年超旧耐震・区分マンション実質利回り 5.0% 未満・投資物件実質利回り 6.5% 未満を遮断）
+
+
