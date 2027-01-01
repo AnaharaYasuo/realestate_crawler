@@ -1434,11 +1434,10 @@ class KenbiyaParserBase(ParserBase):
             await self._warmup_detail_waf_cookies(proxy_url=active_route.proxy_url)
         else:
             await self._warmup_waf_cookies()
-        active_ua = (
-            self._detail_waf_user_agent
-            if is_detail_route and self._detail_waf_user_agent
-            else (self._waf_user_agent if not is_detail_route else None)
-        )
+        if is_detail_route:
+            active_ua = self._detail_waf_user_agent or None
+        else:
+            active_ua = self._waf_user_agent or None
         env_impersonate = os.getenv("KENBIYA_IMPERSONATE")
         impersonate = env_impersonate or self._select_impersonate_for_ua(active_ua)
         KenbiyaParserBase._session_impersonate = impersonate
