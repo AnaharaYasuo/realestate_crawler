@@ -12,7 +12,7 @@ site_pickup_selector / send_recommendations 共通で遮断する純粋関数群
 from __future__ import annotations
 
 import math
-import re
+import urllib.parse
 from typing import Any
 
 MAX_REALISTIC_DSCR = 5.0
@@ -21,9 +21,8 @@ MIN_MANSION_PICKUP_NET_YIELD_PCT = 5.0
 MIN_INVEST_PICKUP_NET_YIELD_PCT = 6.5
 MIN_HIGH_CF_STATION_VOLUME = 5000
 
-_NON_DETAIL_URL_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"https?://(?:www\.)?nomu\.com/pro/(?:special|mansion|store|kubun|building|kodate)/?(?:\?.*)?$", re.IGNORECASE),
-    re.compile(r"https?://(?:www\.)?nomu\.com/pro/special/[^/]+/?(?:\?.*)?$", re.IGNORECASE),
+_NOMU_NON_DETAIL_PATHS: frozenset[str] = frozenset(
+    {"/pro/special", "/pro/mansion", "/pro/store", "/pro/kubun", "/pro/building", "/pro/kodate"}
 )
 
 _INVEST_APARTMENT_TYPES: frozenset[str] = frozenset(
@@ -53,8 +52,12 @@ def is_non_detail_listing_url(url: str | None) -> bool:
     """一覧・特集・カテゴリページ等の非物件詳細 URL かを判定する。"""
     if not url or not isinstance(url, str):
         return False
-    cleaned = url.strip()
-    return any(pat.match(cleaned) for pat in _NON_DETAIL_URL_PATTERNS)
+    parsed = urllib.parse.urlparse(url.strip())
+    host = parsed.netloc.lower()
+    if host not in ("nomu.com", "www.nomu.com"):
+        return False
+    path = parsed.path.rstrip("/").lower()
+    return path in _NOMU_NON_DETAIL_PATHS or path.startswith("/pro/special/")
 
 
 def is_completely_missing_specs(row: Any) -> bool:
