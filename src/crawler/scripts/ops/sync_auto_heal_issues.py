@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 AUTO_HEAL_LABEL = "auto-heal"
 NEEDS_HUMAN_LABEL = "auto-heal:needs-human"
-DEFAULT_GCS_BUCKET = "realestate-images-sumifu-prod"
+DEFAULT_GCS_BUCKET = "realestate-artifacts-sumifu-prod"
 DEFAULT_GCS_KEY = "auto_heal/latest_instruction.json"
 RECOMMENDATION_HEARTBEAT_GCS_KEY = "monitoring/recommendation_last_success.json"
 PREDICTION_ANOMALIES_GCS_KEY = "auto_heal/prediction_anomalies.json"

@@ -118,7 +118,12 @@ resource "google_cloud_run_v2_service" "slack_agent_service" {
 
       env {
         name  = "STORAGE_BUCKET"
-        value = google_storage_bucket.property_images.name
+        value = google_storage_bucket.artifacts.name
+      }
+
+      env {
+        name  = "IMAGE_STORAGE_BUCKET"
+        value = google_storage_bucket.property_images_dedicated.name
       }
 
       env {

@@ -21,7 +21,7 @@ from package.rag_ingest.rent_mesh_extractor import MeshHtmlToMarkdownExtractor
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_GCS_BUCKET = "realestate-images-sumifu-prod"
+DEFAULT_GCS_BUCKET = "realestate-artifacts-sumifu-prod"
 
 
 class GcsArchiveStorage:

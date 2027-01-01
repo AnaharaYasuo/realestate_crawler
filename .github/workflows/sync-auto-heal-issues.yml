@@ -47,7 +47,7 @@ jobs:
       - name: Sync GCS Auto-Heal Instructions to GitHub Issues
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GCS_BUCKET_NAME: realestate-images-sumifu-prod
+          GCS_BUCKET_NAME: realestate-artifacts-sumifu-prod
         run: |
           ARGS="--pull-from-gcs"
           if [ "${{ inputs.dry_run }}" = "true" ]; then

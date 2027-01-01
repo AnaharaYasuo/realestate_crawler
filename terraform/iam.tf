@@ -11,9 +11,21 @@ resource "google_project_iam_member" "cloudsql_client" {
   member  = "serviceAccount:${google_service_account.crawler_runner.email}"
 }
 
-# Grant Storage Object Admin on Image Bucket
+# Grant Storage Object Admin on Legacy, Artifacts, and Property Image Buckets (Issue #2804)
 resource "google_storage_bucket_iam_member" "storage_admin" {
   bucket = google_storage_bucket.property_images.name
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${google_service_account.crawler_runner.email}"
+}
+
+resource "google_storage_bucket_iam_member" "artifacts_storage_admin" {
+  bucket = google_storage_bucket.artifacts.name
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${google_service_account.crawler_runner.email}"
+}
+
+resource "google_storage_bucket_iam_member" "property_images_dedicated_storage_admin" {
+  bucket = google_storage_bucket.property_images_dedicated.name
   role   = "roles/storage.objectAdmin"
   member = "serviceAccount:${google_service_account.crawler_runner.email}"
 }

@@ -40,7 +40,7 @@ def write_local(chunks: Iterable[KnowledgeChunk], source_id: str, root: str) -> 
 def write_gcs(chunks: Iterable[KnowledgeChunk], source_id: str, bucket_name: str | None = None) -> list[str]:
     from google.cloud import storage
 
-    bucket = storage.Client().bucket(bucket_name or os.getenv("GCS_BUCKET_NAME", "realestate-images-sumifu-prod"))
+    bucket = storage.Client().bucket(bucket_name or os.getenv("GCS_BUCKET_NAME", "realestate-artifacts-sumifu-prod"))
     written = []
     for dest, items in group_by_destination(chunks).items():
         name = f"rag/{dest}/{source_id}.jsonl"
