@@ -199,6 +199,24 @@ evaluation_id	teacher_verdict	teacher_score	teacher_fair_price_man	failure_layer
    - `kenbiyaParser.py` の一棟アパート・区分マンション双方で `specs["総戸数"]` / `specs["戸数"]` 単独表記（例: `"12戸"`）からも `soukosu` を正確に抽出。
    - `tokyuParser.py` の `TokyuInvestmentApartmentParser` で戸当たり面積破綻（区分専有面積＋棟総戸数の混入）を `SkipPropertyException` で遮断。
 
+---
+
+## 10. Round 4-B Phase 1: PropertyImage 10カテゴリ AI 詳細ラベリング基盤仕様 (Issue #2799)
+
+Stage 1 通過（日次上限 200 件/日）で保存される `PropertyImage`（GCS `realestate-images-sumifu-prod` 紐付け済み）を対象に、後段のマルチモーダル属性抽出・OpenCV 画地解析へ正確な画像を振り分けるための低コスト AI ラベリング基盤を整備する：
+
+1. **正本スキーマ拡張 (`package/models/evaluation.py`, `migrations/0088_propertyimage_ai_label_fields.py`)**:
+   - `PropertyImage` に `ai_label`（10カテゴリ・index 付）、`ai_label_confidence`、`ai_labeled_at`、`ai_label_model` を追加。
+   - 10 カテゴリ: `plot_plan`, `floor_plan`, `exterior_building`, `front_road_and_access`, `retaining_wall_or_slope`, `common_area`, `interior_living`, `interior_water`, `view_or_balcony`, `noise_or_surroundings`。
+   - 既存 4 分類 `category` は後方互換のため保持する。
+2. **前面道路・擁壁写真の誤除外解消 (`package/utils/image_handler.py`)**:
+   - `REJECT_KEYWORDS` から `'道路'` を外し、`EXTERIOR_KEYWORDS` に `'前面道路'`, `'接道'`, `'擁壁'`, `'駐車場'`, `'現地'` を追加して保存・解析対象に含める。
+3. **1物件1AIリクエスト低コスト分類器 (`package/utils/image_labeler.py`)**:
+   - `gemini-2.5-flash-lite`（長辺 512px リサイズ）を用い、1 物件の全画像を 1 回の JSON 配列分類リクエストでまとめてラベリングする。判定不能・不正ラベル時はダミー値を入れず空文字/`None` のままとする。
+4. **既存保存画像のバックフィル＆内訳レポート (`scripts/ops/label_property_images.py`)**:
+   - `ai_labeled_at IS NULL` の `PropertyImage` を GCS（`local_path`）優先で読み込み、`evaluation_id` 単位で 1 コール分類して書き戻し、全体・種別別・旧カテゴリ比較の内訳レポートを出力する。
+
+
 
 
 
