@@ -33,7 +33,7 @@ from package.utils.image_labeler import (  # noqa: E402
     label_property_images_with_flash_lite,
     summarize_image_label_breakdown,
 )
-from package.utils.storage import get_storage_manager  # noqa: E402
+from package.utils.storage import get_image_storage_manager  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +125,7 @@ def run_labeling(args: argparse.Namespace) -> dict:
                 break
             grouped[img.evaluation_id].append(img)
 
-        storage_mgr = get_storage_manager()
+        storage_mgr = get_image_storage_manager()
         total_labeled = 0
         total_failed = 0
         for eval_id, imgs in grouped.items():

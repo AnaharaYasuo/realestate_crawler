@@ -230,6 +230,19 @@ Stage 1 通過（日次上限 200 件/日）で保存される `PropertyImage`�
 3. **ストリーミング学習ローダー統合 (`package/ml/training/data_loader.py`)**:
    - `PropertyEvaluation` から 14 項目をチャンク取得し、`extract_stage2_image_features` で数値化して Stage 2 学習データへ供給する（既存 2-tuple / 9-column テスト互換維持）。
 
+---
+
+## 12. GCS バケット責務分離仕様 (Issue #2804)
+
+実態（あり様）に合わせて GCS バケットを以下の 2 バケット体制へ分離する：
+
+1. **アーティファクト・データ用バケット**: `realestate-artifacts-${project_id}-${environment}`（本番: `realestate-artifacts-sumifu-prod`、環境変数 `STORAGE_BUCKET` / `GCS_BUCKET_NAME`）
+   - 格納対象: `ml_models/`, `ml_reference_data/`, `rag/`, `danchou_raw_html/`, `auto_heal/`, `runs/`, `db-backups/`, `legacy_dump/`, `monitoring/`。
+   - 旧 `realestate-images-sumifu-prod` の全 51,000 オブジェクトをサーバーサイドコピーで移行済み（旧バケットは安全のため保持）。
+2. **物件画像専用バケット**: `realestate-property-images-${project_id}-${environment}`（本番: `realestate-property-images-sumifu-prod`、環境変数 `IMAGE_STORAGE_BUCKET`）
+   - 格納対象: Stage 2 で保存される物件画像専用（`package/utils/storage.py` の `get_image_storage_manager()` 経由で `api.py` および `scripts/ops/label_property_images.py` が参照）。
+
+
 
 
 

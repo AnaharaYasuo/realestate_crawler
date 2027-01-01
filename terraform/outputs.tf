@@ -9,9 +9,14 @@ output "cloud_sql_connection_name" {
   value       = google_sql_database_instance.mysql_instance.connection_name
 }
 
+output "gcs_artifacts_bucket" {
+  description = "Cloud Storage Bucket for ML Models, RAG, Monitoring, Backups & Artifacts (Issue #2804)"
+  value       = google_storage_bucket.artifacts.name
+}
+
 output "gcs_image_bucket" {
-  description = "Cloud Storage Bucket for Property Images"
-  value       = google_storage_bucket.property_images.name
+  description = "Dedicated Cloud Storage Bucket for Property Images (Issue #2804)"
+  value       = google_storage_bucket.property_images_dedicated.name
 }
 
 output "artifact_registry_repo" {

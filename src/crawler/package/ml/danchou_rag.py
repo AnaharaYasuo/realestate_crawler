@@ -139,7 +139,7 @@ def load_danchou_knowledge_base() -> list[dict[str, Any]]:
             break
 
     if not loaded_items:
-        gcs_bucket = os.getenv("GCS_BUCKET_NAME", "realestate-images-sumifu-prod")
+        gcs_bucket = os.getenv("GCS_BUCKET_NAME", "realestate-artifacts-sumifu-prod")
         if gcs_bucket:
             target_local = candidate_paths[0]
             gcs_items = _load_from_gcs(gcs_bucket, target_local)

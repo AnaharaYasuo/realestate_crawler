@@ -45,7 +45,7 @@ def _load_laws_from_local() -> list[dict[str, Any]]:
 
 
 def _load_laws_from_gcs() -> list[dict[str, Any]]:
-    gcs_bucket = os.getenv("GCS_BUCKET_NAME", "realestate-images-sumifu-prod")
+    gcs_bucket = os.getenv("GCS_BUCKET_NAME", "realestate-artifacts-sumifu-prod")
     if not gcs_bucket:
         return []
     items: list[dict[str, Any]] = []
