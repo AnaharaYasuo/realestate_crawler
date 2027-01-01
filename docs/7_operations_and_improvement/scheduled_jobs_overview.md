@@ -131,3 +131,15 @@ flowchart TD
 - **全カラム `filesort` 回避**:
   - `fetch_stage2_property_images.py` の `select_target_evaluations()` は、`values_list("id", flat=True)` で対象 ID のみを先行確定させてからレコード本体を `id__in` で取得する二段階取得を行う。
   - `run_stage2_image_batch.py` の `_load_pending_evaluations_with_images()` でも `is_published=True` / `duplicate_of__isnull=True` / `analysis_status='pending'` を適用する。
+
+---
+
+## 7. Stage 2 候補キュー外部化（GCS JSON）と会社別分割バックフィル（Issue #2846）
+
+- **保存先**: `monitoring/stage2_candidate_queue.json`（既存 `STORAGE_BUCKET` = `realestate-artifacts-sumifu-prod`）
+- **管理モジュール**: `src/crawler/package/utils/stage2_candidate_queue.py`
+  - `local` / `cloud` スコープ別に `stage1_ids` / `normal_sample_ids` を保持し、重複除外と上限カットを行う。
+- **CLI オプション (`fetch_stage2_property_images.py`)**:
+  - `--build-queue`: 既存インデックスの `index_merge (company, duplicate_of_id, is_published)` を活かす**会社別分割クエリ**で候補 ID を抽出し、GCS JSON キューを作成・保存（初回バックフィル用。実測: ローカル 10 社合計 18.41 秒、タイムアウトなし）。
+  - `--use-queue`: GCS JSON 候補キューから対象 ID を読み込み、DB は `id__in` のみで取得（キュー未存在時は会社別分割クエリへ自動フォールバック）。
+  - `--queue-gcs-key`: キューの GCS キーを指定（既定: `monitoring/stage2_candidate_queue.json`）。
