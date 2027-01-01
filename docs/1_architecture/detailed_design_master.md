@@ -1132,6 +1132,8 @@ stateDiagram-v2
 ### 健美家 curl_cffi TLS/UA 整合性・自然な Referer / Sec-Fetch ヘッダ付与 (#2474)
 - WAF Cookie と User-Agent を実 Chrome から取得しているため、`KenbiyaParserBase._IMPERSONATE_PROFILES` を Chrome 系プロファイルのみに統一し、Safari/Firefox TLS フィンガープリントとの矛盾による 503 ブロックを防止する。
 - 詳細ページ取得時の `Referer` を親一覧パス（例: `/pp3/s/tokyo/setagaya-ku/`）から自然導出し、標準の `Sec-Fetch-Site/Mode/Dest/User` ナビゲーションヘッダを付与する。
+- `_select_impersonate_for_ua()` により実 Chrome UA のメジャーバージョンに一致（なければ直近以下）するプロファイルを選択する（`#2822`、`KENBIYA_IMPERSONATE` 指定時はそちらを優先）。
+- HTTP 503 受信時は `_log_503_diagnostics()` により `impersonate` / `User-Agent` / 主要レスポンスヘッダ / 本文先頭 400 文字を `[Kenbiya503Diag]` として警告ログに記録する（`#2822`）。
 
 ### 全外部公開 API の Swagger (OpenAPI 3.0) 恒久同期 ＆ ハーネス Gate 7 仕様 (Issue #2493)
 - **背景**: フロントエンド（EstateScope 等）と API 分離構成で開発するにあたり、リクエスト／レスポンス仕様のズレを構造的に防ぐため、`docs/api/openapi.yaml`（`/docs` Swagger UI および `/api/openapi.yaml` で配信）を全外部公開 API の唯一の正本（SSOT）として恒久管理する。

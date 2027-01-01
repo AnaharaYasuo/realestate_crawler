@@ -237,7 +237,7 @@ def _check_issue_pr_and_push_guard(cmd: str) -> dict | None:
         if not is_release_pr and not os.environ.get("PYTEST_CURRENT_TEST"):
             try:
                 open_prs = subprocess.check_output(
-                    ["gh", "pr", "list", "--author", "@me", "--state", "open", "--base", "master", "--json", "number", "--jq", "length"],
+                    ["gh", "pr", "list", "--author", "@me", "--state", "open", "--base", "master", "--json", "number,isDraft", "--jq", "[.[] | select(.isDraft | not)] | length"],
                     text=True,
                     stderr=subprocess.DEVNULL,
                 ).strip()
