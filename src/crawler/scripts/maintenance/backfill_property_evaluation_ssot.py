@@ -1,12 +1,10 @@
 """
-Issue #2671 (Phase 1): PropertyEvaluation 永続 SSOT 列の安全バックフィルスクリプト
+Issue #2671 / #2783: PropertyEvaluation 永続 SSOT タイムスタンプ・値下げ統計補完スクリプト
 
-1. 旧 viewer_property_index を【読み取り専用】でチャンク参照し、26 個の表示・派生属性を
-   property_evaluation へ一括コピーする（viewer_property_index には一切書き込まない）。
-2. property_price_history から latest_price_changed_at / price_drop_count / latest_price_drop_man を補完する。
-3. first_seen_at が未設定 (NULL) の property_evaluation に対し、days_on_market 逆算 /
+1. property_price_history から latest_price_changed_at / price_drop_count / latest_price_drop_man を補完する。
+2. first_seen_at が未設定 (NULL) の property_evaluation に対し、days_on_market 逆算 /
    最古 property_price_history.recorded_at / analyzed_at / 現在時刻の優先順で安全補完する。
-4. 30 分間隔 PeriodicProgressReporter 準拠 (Issue #2530)。
+3. 30 分間隔 PeriodicProgressReporter 準拠 (Issue #2530)。
 """
 
 from __future__ import annotations
@@ -30,9 +28,8 @@ configure()
 from django.db.models import Max, Min
 from django.utils import timezone
 from package.ml.constants import EVAL_DB_WRITE_BATCH_SIZE
-from package.ml.evaluation_ssot import SSOT_DISPLAY_COPY_FIELDS, normalize_utc_datetime
+from package.ml.evaluation_ssot import normalize_utc_datetime
 from package.models.evaluation import PropertyEvaluation, PropertyPriceHistory
-from package.models.viewer import ViewerPropertyIndex
 
 logger = logging.getLogger(__name__)
 
@@ -42,67 +39,6 @@ def _to_drop_man(price_diff: float | None) -> int | None:
         return None
     diff_f = float(price_diff)
     return round(diff_f / 10_000.0) if abs(diff_f) >= 10_000 else round(diff_f)
-
-
-def copy_viewer_index_to_property_evaluation(
-    *,
-    batch_size: int = EVAL_DB_WRITE_BATCH_SIZE,
-    start_id: int = 0,
-    limit: int | None = None,
-    progress_state: dict[str, int] | None = None,
-) -> int:
-    """
-    旧 viewer_property_index を読み取り専用でチャンク走査し、
-    property_evaluation の新 SSOT 表示属性 26 列へ安全にコピーする。
-    """
-    last_id = max(0, int(start_id))
-    total_copied = 0
-
-    while True:
-        remaining = None if limit is None else max(0, int(limit) - total_copied)
-        if remaining == 0:
-            break
-        chunk_limit = batch_size if remaining is None else min(batch_size, remaining)
-
-        vpi_rows = list(
-            ViewerPropertyIndex.objects.filter(evaluation_id__gt=last_id)
-            .order_by("evaluation_id")[:chunk_limit]
-        )
-        if not vpi_rows:
-            break
-
-        eval_ids = [row.evaluation_id for row in vpi_rows]
-        eval_map = {
-            ev.id: ev
-            for ev in PropertyEvaluation.objects.filter(id__in=eval_ids).only(
-                "id", *SSOT_DISPLAY_COPY_FIELDS
-            )
-        }
-
-        to_update: list[PropertyEvaluation] = []
-        for vpi in vpi_rows:
-            ev = eval_map.get(vpi.evaluation_id)
-            if ev is None:
-                continue
-            for field_name in SSOT_DISPLAY_COPY_FIELDS:
-                setattr(ev, field_name, getattr(vpi, field_name))
-            to_update.append(ev)
-
-        if to_update:
-            PropertyEvaluation.objects.bulk_update(
-                to_update,
-                fields=list(SSOT_DISPLAY_COPY_FIELDS),
-                batch_size=min(EVAL_DB_WRITE_BATCH_SIZE, batch_size),
-            )
-            total_copied += len(to_update)
-
-        last_id = vpi_rows[-1].evaluation_id
-        if progress_state is not None:
-            progress_state["copied"] = total_copied
-            progress_state["last_copy_id"] = last_id
-
-    logger.info("Copied %d rows from viewer_property_index (read-only) to property_evaluation", total_copied)
-    return total_copied
 
 
 def _fetch_price_history_bounds(urls: list[str]) -> dict[str, tuple[datetime.datetime | None, datetime.datetime | None]]:
@@ -260,7 +196,7 @@ def main() -> int:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
     parser = argparse.ArgumentParser(
-        description="Safely backfill PropertyEvaluation SSOT columns from read-only viewer_property_index and price history."
+        description="Safely backfill PropertyEvaluation SSOT timestamps and price drop stats from price history."
     )
     parser.add_argument(
         "--batch-size",
@@ -270,24 +206,16 @@ def main() -> int:
     )
     parser.add_argument("--start-id", type=int, default=0, help="Resume strictly after this ID")
     parser.add_argument("--limit", type=int, default=None, help="Maximum rows per phase (optional)")
-    parser.add_argument("--skip-copy", action="store_true", help="Skip copying from viewer_property_index")
     parser.add_argument("--skip-timestamps", action="store_true", help="Skip timestamp backfill")
     args = parser.parse_args()
 
     from package.utils.periodic_progress_reporter import PeriodicProgressReporter
 
-    progress_state: dict[str, int] = {"copied": 0, "ts_processed": 0}
+    progress_state: dict[str, int] = {"ts_processed": 0}
     with PeriodicProgressReporter(
         job_name="backfill_property_evaluation_ssot",
         status_provider=lambda: dict(progress_state),
     ):
-        if not args.skip_copy:
-            copy_viewer_index_to_property_evaluation(
-                batch_size=max(1, args.batch_size),
-                start_id=max(0, args.start_id),
-                limit=args.limit,
-                progress_state=progress_state,
-            )
         if not args.skip_timestamps:
             backfill_evaluation_timestamps(
                 batch_size=max(1, args.batch_size),
@@ -295,7 +223,7 @@ def main() -> int:
                 limit=args.limit,
                 progress_state=progress_state,
             )
-    logger.info("Phase 1 SSOT backfill finished: %s", progress_state)
+    logger.info("SSOT timestamp backfill finished: %s", progress_state)
     return 0
 
 

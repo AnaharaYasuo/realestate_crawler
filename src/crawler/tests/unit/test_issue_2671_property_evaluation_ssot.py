@@ -22,20 +22,16 @@ from package.ml.evaluation_ssot import (
     touch_evaluations_price_changed,
 )
 from package.models.evaluation import PropertyEvaluation, PropertyPriceHistory
-from package.models.viewer import ViewerPropertyIndex
 from scripts.maintenance.backfill_property_evaluation_ssot import (
     backfill_evaluation_timestamps,
-    copy_viewer_index_to_property_evaluation,
 )
 
 
 @pytest.fixture(autouse=True)
 def _clean_tables():
-    ViewerPropertyIndex.objects.all().delete()
     PropertyPriceHistory.objects.all().delete()
     PropertyEvaluation.objects.all().delete()
     yield
-    ViewerPropertyIndex.objects.all().delete()
     PropertyPriceHistory.objects.all().delete()
     PropertyEvaluation.objects.all().delete()
 
@@ -196,49 +192,20 @@ def test_touch_evaluations_price_changed_updates_latest_price_changed_at():
     assert ev.latest_price_drop_man == -300
 
 
-def test_backfill_copies_viewer_index_readonly_and_fills_timestamps():
-    """バックフィルが旧 viewer_property_index を無変更のまま property_evaluation へコピー＆タイムスタンプ補完すること。"""
+def test_backfill_evaluation_timestamps_fills_first_seen_and_price_history():
+    """タイムスタンプ補完が property_price_history と analyzed_at から安全に補完されること。"""
     analyzed_dt = datetime.datetime(2026, 12, 25, 10, 0, tzinfo=datetime.UTC)
     ev1 = PropertyEvaluation.objects.create(
         company="kenbiya",
         property_type="invest_apartment",
         property_id=401,
         property_url="https://example.com/ssot/401",
+        property_name="バックフィル物件A",
+        price_man=6200,
+        days_on_market=10,
         is_published=True,
         analyzed_at=analyzed_dt,
     )
-    vpi1 = ViewerPropertyIndex.objects.create(
-        evaluation=ev1,
-        company="kenbiya",
-        property_type="invest_apartment",
-        property_id=401,
-        property_name="バックフィル物件A",
-        page_url=ev1.property_url,
-        price_man=6200,
-        prefecture="埼玉県",
-        city="さいたま市大宮区",
-        address="埼玉県さいたま市大宮区桜木町1",
-        station_name="大宮",
-        railway_line="JR京浜東北線",
-        walk_min=7,
-        structure="RC",
-        age_years=18,
-        units=12,
-        land_area_m2=200.0,
-        building_area_m2=350.0,
-        gross_yield_pct=8.9,
-        annual_rent_man=551.8,
-        days_on_market=10,
-        price_drop_count=1,
-        latest_price_drop_man=-300,
-        p10_discount_pct=18.5,
-        land_sekisan_ratio_pct=75.0,
-        is_published=True,
-        is_leasehold=True,
-        is_anomaly=False,
-        has_major_risk=False,
-    )
-    vpi_synced_before = vpi1.synced_at
 
     # 価格履歴を追加
     hist_dt = datetime.datetime(2026, 12, 22, 6, 0, tzinfo=datetime.UTC)
@@ -252,7 +219,7 @@ def test_backfill_copies_viewer_index_readonly_and_fills_timestamps():
     )
     PropertyPriceHistory.objects.filter(pk=hist.pk).update(recorded_at=hist_dt)
 
-    # viewer_property_index に存在しない非公開レコードも analyzed_at で first_seen_at 補完されること
+    # 非公開レコードも analyzed_at で first_seen_at 補完されること
     ev2 = PropertyEvaluation.objects.create(
         company="sumifu",
         property_type="mansion",
@@ -262,31 +229,18 @@ def test_backfill_copies_viewer_index_readonly_and_fills_timestamps():
         analyzed_at=analyzed_dt,
     )
 
-    copied = copy_viewer_index_to_property_evaluation(batch_size=100)
-    assert copied == 1
-
     ts_stats = backfill_evaluation_timestamps(batch_size=100, now_utc=timezone.now())
     assert ts_stats["price_changed_updated"] >= 1
     assert ts_stats["first_seen_updated"] >= 2
 
     ev1.refresh_from_db()
-    assert ev1.property_name == "バックフィル物件A"
-    assert ev1.price_man == 6200
-    assert ev1.prefecture == "埼玉県"
-    assert ev1.station_name == "大宮"
-    assert ev1.structure == "RC"
-    assert ev1.is_leasehold is True
     assert ev1.latest_price_changed_at == hist_dt
+    assert ev1.price_drop_count == 1
+    assert ev1.latest_price_drop_man == -300
     assert ev1.first_seen_at is not None
 
     ev2.refresh_from_db()
     assert ev2.first_seen_at == analyzed_dt
-
-    # 旧 viewer_property_index は読み取り専用で一切変更されていないこと
-    vpi1.refresh_from_db()
-    assert ViewerPropertyIndex.objects.count() == 1
-    assert vpi1.synced_at == vpi_synced_before
-    assert vpi1.property_name == "バックフィル物件A"
 
 
 def test_populate_evaluation_ssot_fields_avoids_deferred_queries_and_handles_stubs():

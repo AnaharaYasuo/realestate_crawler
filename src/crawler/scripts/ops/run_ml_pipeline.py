@@ -496,35 +496,6 @@ def _build_potentials_sync_cmd(scripts_dir: str) -> list[str]:
     return cmd
 
 
-def _build_viewer_index_sync_cmd(
-    scripts_dir: str,
-    *,
-    now_jst: datetime.datetime | None = None,
-    force_full: bool = False,
-) -> tuple[list[str], str]:
-    """ViewerPropertyIndex 同期コマンドを返す（月〜土: 3段日次差分同期、日曜 JST: 週次フルリコンサイル, Issue #2615）。"""
-    ref_jst = now_jst or datetime.datetime.now(JST)
-    script_path = os.path.join(scripts_dir, "maintenance", "backfill_viewer_property_index.py")
-    if force_full or ref_jst.weekday() == 6:
-        return (
-            [sys.executable, script_path, "--mode", "full", "--batch-size", "100"],
-            "Weekly Full Reconcile",
-        )
-    return (
-        [
-            sys.executable,
-            script_path,
-            "--mode",
-            "delta",
-            "--lookback-hours",
-            "36",
-            "--batch-size",
-            "100",
-        ],
-        "Daily 3-Tier Delta Sync",
-    )
-
-
 def _run_self_healing_recrawl_and_validation(
     maintenance_dir: str,
     debug_tools_dir: str,
