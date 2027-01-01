@@ -233,3 +233,7 @@ class HasekoMansionParser(MansionParserBase):
         item.kanrihi = self._parseManagementFee(response, specs)
         item.syuzenTsumitate = self._parseReserveFund(response, specs)
         return item
+
+    def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]:
+        """物件詳細 HTML から画像 URL 候補配列を抽出する。"""
+        return self._extract_default_image_urls(response, page_url)

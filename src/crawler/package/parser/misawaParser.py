@@ -549,6 +549,10 @@ class MisawaParser(ParserBase):
         target_specs = specs if specs is not None else self._get_specs(response)
         return target_specs.get(self.selectors.get('next_update_date_key', '次回更新予定日'), '')
 
+    def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]:
+        """物件詳細 HTML から画像 URL 候補配列を抽出する。"""
+        return self._extract_default_image_urls(response, page_url)
+
 
 # ========== Mansion Parser ==========
 class MisawaMansionParser(MisawaParser, MansionParserBase):

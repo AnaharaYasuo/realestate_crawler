@@ -180,6 +180,10 @@ class AdCastBaseParser(ParserBase):
         val = specs.get("間口", "") or specs.get("接道状況", "")
         return converter.parse_menseki(val) if val else None
 
+    def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]:
+        """物件詳細 HTML から画像 URL 候補配列を抽出する。"""
+        return self._extract_default_image_urls(response, page_url)
+
 
 class AdCastKodateParser(AdCastBaseParser, KodateParserBase):
     def createEntity(self):

@@ -651,6 +651,10 @@ class MitsuiParser(ParserBase):
     def _parseYousekiDetails(self, value):
         return self._parseKenpeiDetails(value)
 
+    def _parseImageUrls(self, response: BeautifulSoup, page_url: str = "") -> list[dict[str, str]]:
+        """物件詳細 HTML から画像 URL 候補配列を抽出する。"""
+        return self._extract_default_image_urls(response, page_url)
+
 
 
 class MitsuiMansionParser(MitsuiParser, MansionParserBase):

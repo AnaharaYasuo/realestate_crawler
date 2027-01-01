@@ -886,6 +886,64 @@ class ParserBase(metaclass=ABCMeta):
     ) -> models.Model:
         return item
 
+    def _extract_default_image_urls(
+        self,
+        response: BeautifulSoup,
+        page_url: str = "",
+        *,
+        container_selectors: tuple[str, ...] = (),
+        url_include_substrings: tuple[str, ...] = (),
+    ) -> list[dict[str, str]]:
+        """Extract and clean image URL candidates from soup with optional container/URL filtering."""
+        from package.utils.image_handler import clean_images, extract_images_from_soup
+
+        base_url = page_url or getattr(self, "BASE_URL", "") or ""
+        scope = response
+        if response is not None and container_selectors:
+            for selector in container_selectors:
+                matched = response.select_one(selector)
+                if matched is not None:
+                    scope = matched
+                    break
+        raw_images = extract_images_from_soup(scope, base_url)
+        if url_include_substrings:
+            filtered = [
+                img for img in raw_images
+                if any(sub in str(img.get("url") or "") for sub in url_include_substrings)
+            ]
+            if filtered:
+                raw_images = filtered
+        return clean_images(raw_images)
+
+    @abstractmethod
+    def _parseImageUrls(
+        self, response: BeautifulSoup, page_url: str = ""
+    ) -> list[dict[str, str]]:
+        """物件詳細 HTML から画像 URL 候補配列を抽出する（全サイト必須契約）。"""
+        return self._extract_default_image_urls(response, page_url)
+
+    def parse_image_urls(
+        self, response: BeautifulSoup, page_url: str = ""
+    ) -> list[dict[str, str]]:
+        """_parseImageUrls() を呼び出し、URL の正規化・重複除去済み配列を返す。"""
+        raw = self._parseImageUrls(response, page_url) or []
+        seen: set[str] = set()
+        normalized: list[dict[str, str]] = []
+        for entry in raw:
+            if isinstance(entry, str):
+                url, label, category = entry.strip(), "", "interior"
+            elif isinstance(entry, dict):
+                url = str(entry.get("url") or "").strip()
+                label = str(entry.get("label") or "")[:200]
+                category = str(entry.get("category") or "interior")[:50]
+            else:
+                continue
+            if not url or not url.startswith(("http://", "https://")) or url in seen:
+                continue
+            seen.add(url)
+            normalized.append({"url": url, "label": label, "category": category})
+        return normalized
+
     def get_chidai_str(self, response: BeautifulSoup) -> str:
         """地代（文字列）の抽出"""
         specs = self._get_specs(response)
