@@ -31,3 +31,4 @@
 * GitHub Issue #2604: `poetry update --lock` による Python 依存パッケージ最新化（`annotated-types 0.9.0`, `boto3 1.45.9`, `botocore 1.45.9`, `httpcore2 2.18.4`, `httpx2 2.18.4`, `numpy 2.6.0` [Python >=3.14]）・`requirements.txt` 同期、および `npm update --package-lock-only`（`get-intrinsic 1.3.2` 等）同期
 * GitHub Issue #2638: `poetry update --lock` による Python 依存パッケージ最新化（`anyio 4.17.0`, `boto3 1.45.10`, `botocore 1.45.10`, `curl-cffi 0.18.0`）・`requirements.txt` 同期（npm 依存関係はすべて最新を確認）
 * GitHub Issue #2705: `poetry update --lock` による Python 依存パッケージ最新化（`boto3 1.45.11`, `botocore 1.45.11`）・`requirements.txt` 同期（npm 依存関係はすべて最新を確認）
+* GitHub Issue #2776: `poetry update --lock` による Python 依存パッケージ最新化（`attrs 26.2.0`）・`requirements.txt` 同期（npm 依存関係はすべて最新を確認）
