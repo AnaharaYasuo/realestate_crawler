@@ -282,6 +282,37 @@ class AthomeParser(ParserBase):
         except Exception as goto_err:
             logger.warning("Playwright goto warning for %s: %s", url, goto_err)
 
+    async def _athome_read_content_with_retry(self, page, url: str, max_attempts: int = 3) -> str:
+        last_err: Exception | None = None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                return await page.content()
+            except Exception as content_err:
+                last_err = content_err
+                err_msg = str(content_err).lower()
+                is_navigating = (
+                    "navigating" in err_msg
+                    or "execution context was destroyed" in err_msg
+                    or "changing the content" in err_msg
+                )
+                if not is_navigating or attempt >= max_attempts:
+                    raise
+                logger.warning(
+                    "Athome page.content() interrupted during navigation for %s (attempt %d/%d): %s",
+                    url,
+                    attempt,
+                    max_attempts,
+                    content_err,
+                )
+                try:
+                    await page.wait_for_load_state("domcontentloaded", timeout=3000)
+                except Exception as load_err:
+                    logger.debug("Athome domcontentloaded retry wait skipped: %s", load_err)
+                await page.wait_for_timeout(500 * attempt)
+        if last_err is not None:
+            raise last_err
+        return ""
+
     async def _athome_reload_if_challenge(self, page, url: str, content_str: str) -> str:
         if not any(m in content_str for m in _ATHOME_CHALLENGE_MARKERS):
             return content_str
@@ -293,7 +324,7 @@ class AthomeParser(ParserBase):
             except Exception as idle_err:
                 logger.debug("Athome reload networkidle skipped: %s", idle_err)
             await page.wait_for_timeout(800)
-            return await page.content()
+            return await self._athome_read_content_with_retry(page, url)
         except Exception as reload_err:
             logger.warning("Playwright reload warning for %s: %s", url, reload_err)
             return content_str
@@ -612,7 +643,7 @@ class AthomeParser(ParserBase):
             await page.route("**/*", _abort_heavy_assets)
             try:
                 await self._athome_settle_page(page, url)
-                content_str = await page.content()
+                content_str = await self._athome_read_content_with_retry(page, url)
                 return await self._athome_reload_if_challenge(page, url, content_str)
             finally:
                 await page.close()
