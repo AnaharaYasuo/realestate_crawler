@@ -92,3 +92,16 @@
 - `src/crawler/package/utils/resource_limiter.py` の `detect_available_memory_mb()` に Windows 向け空きメモリ検知（`_read_windows_mem_mb()`、`GlobalMemoryStatusEx` 利用）を追加し、Windows ホスト環境でも `Undetermined` にならず実メモリ量を判定できるようにする。
 - `apply_memory_safe_worker_env(env, avail_mb)` を新設し、空きメモリが 8192 MB 以下のローカル実行時に未指定の `LOCAL_DETAIL_CONCURRENCY` および `LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY` へ健美家運用と同様の省メモリ上限値（`2`）を自動適用する。
 - `src/crawler/scripts/ops/run_all_crawlers.py` の子プロセス起動時に上記ヘルパーを適用し、`homes` 等の大規模非健美家クローラー並列実行時の OOM を防止する。
+
+## AdaptiveConcurrencyController の全環境・全サイト共通適用と実測キャップ統合（Issue #2901）
+- `src/crawler/package/api/api.py`:
+  - `_getPararellLimit()` の `IS_CLOUD` 限定ガードを撤廃し、Cloud / リモート VM / ローカルホストの全環境・全サイトの詳細ページで `AdaptiveConcurrencyController.get_effective_concurrency(company=company)` を共通適用する（`CLOUD_DETAIL_CONCURRENCY` / `LOCAL_DETAIL_CONCURRENCY` / `DETAIL_CONCURRENCY` の明示環境変数は引き続き最優先）。
+  - `_get_local_worker_concurrency()` の未指定時デフォルト上限を `3` → `8` へ引き上げ、動的並列度制御と整合させる（明示環境変数は最優先）。
+- `src/crawler/package/api/adaptive_concurrency.py`:
+  - `SITE_CONCURRENCY_CAPS` に 2027-01-02 実測ベンチマーク結果（全件 `200 OK` / エラー 0 件）に基づく上位サイト上限を一元集約：`mitsui: 8`, `nomura: 8`, `sumifu: 8`, `century21: 8`, `mec: 6`, `daikyo: 6`, `tokyu: 4`, `fukuya: 4`, `totate: 4`（既存 WAF 保護上限 `smtrc: 2`, `kenbiya: 1` および脆弱1並列サイト `ietan: 1` を集約）。
+
+## TTL再クロール・異常再クロールへの AdaptiveConcurrencyController 共通適用（Issue #2906）
+- `src/crawler/scripts/ops/run_ttl_expired_recrawl.py`:
+  - `resolve_company_domain_concurrency()` を `AdaptiveConcurrencyController.SITE_CONCURRENCY_CAPS` および DB 過負荷スロットリング（`is_throttled()` → `THROTTLED_CONCURRENCY = 2`）参照へ共通化する。未登録サイトのみ既存の strong/weak/playwright フォールバックを維持する。
+- `src/crawler/scripts/maintenance/recrawl_anomalies.py`:
+  - `--concurrency` 未指定時のデフォルト並列度算出に `AdaptiveConcurrencyController.get_effective_concurrency(company=args.company)` を共通適用する。

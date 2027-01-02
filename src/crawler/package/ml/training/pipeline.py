@@ -2,12 +2,14 @@
 機械学習パイプライン実行オーケストレータモジュール (Issue #715, #1151)
 """
 
+import contextlib
 import ctypes
 import gc
 import logging
 import os
 import sys
 import time
+from collections.abc import Iterator
 from typing import Any
 
 import pandas as pd
@@ -27,6 +29,7 @@ from package.ml.training.daily_feedback import (
     apply_error_feedback_weights,
     build_teacher_hard_negative_error_map,
     compute_daily_error_summary,
+    compute_feature_schema_hash,
     compute_residual_bias_table,
     compute_teacher_price_bias_table,
     detect_error_drift,
@@ -47,6 +50,20 @@ from package.ml.training.market_master import (
 from package.ml.training.sample_weights import calculate_time_decay_weights
 from package.utils.batch_metrics import BatchMetrics, format_batch_duration
 from package.utils.newrelic_helper import _read_cpu_metrics, _read_host_memory_fallback
+
+
+@contextlib.contextmanager
+def _suppress_ondemand_open_geo() -> Iterator[None]:
+    """学習バッチ特徴量抽出中のオンデマンド外部 GSI HTTP 呼び出しを遮断し学習/推論整合性を保つ (Issue #2911)。"""
+    prev = os.environ.get("ALLOW_ONDEMAND_OPEN_GEO")
+    os.environ["ALLOW_ONDEMAND_OPEN_GEO"] = "0"
+    try:
+        yield
+    finally:
+        if prev is None:
+            os.environ.pop("ALLOW_ONDEMAND_OPEN_GEO", None)
+        else:
+            os.environ["ALLOW_ONDEMAND_OPEN_GEO"] = prev
 
 
 def _trim_process_memory() -> None:
@@ -162,12 +179,16 @@ def _promote_or_reject_stage(
     all_p10_conformal: dict[str, Any] | None,
     champion_metrics: dict[str, Any] | None,
     updated_champion_metrics: dict[str, Any] | None,
+    feature_cols: list[str] | None = None,
 ) -> bool:
     """Champion/Challenger ゲート判定を行い、昇格時のみメタデータを更新する。"""
-    challenger = {
+    challenger: dict[str, Any] = {
         "oof_mape": getattr(ensemble, "oof_mape", None),
         "oof_mdape": getattr(ensemble, "oof_mdape", None),
     }
+    if feature_cols:
+        challenger["feature_schema_hash"] = compute_feature_schema_hash(feature_cols)
+        challenger["feature_count"] = len(feature_cols)
     gate = evaluate_champion_challenger(ptype, stage_key, challenger, champion_metrics)
     if not gate["promote"]:
         logger.warning("[%s][%s] Champion/Challenger gate rejected update: %s", ptype, stage_key, gate["reason"])
@@ -298,6 +319,7 @@ def train_property_type(
         all_p10_conformal,
         champion_metrics,
         updated_champion_metrics,
+        feature_cols=first_cols,
     )
     if first_promoted:
         save_stage_models(first_ensemble, model_dir, ptype, "first")
@@ -325,6 +347,7 @@ def train_property_type(
         all_p10_conformal,
         champion_metrics,
         updated_champion_metrics,
+        feature_cols=second_cols,
     )
     if second_promoted:
         save_stage_models(second_ensemble, model_dir, ptype, "second")
@@ -437,44 +460,46 @@ def run_training(
             duplicate_urls.clear()
         _trim_process_memory()
 
-    for idx, ptype in enumerate(types_to_train):
-        error_feedback_map = _collect_daily_feedback_for_ptype(
-            ptype,
-            existing_error_history,
-            all_residual_bias,
-            all_teacher_bias=all_teacher_bias,
-        )
+    with _suppress_ondemand_open_geo():
+        for idx, ptype in enumerate(types_to_train):
+            error_feedback_map = _collect_daily_feedback_for_ptype(
+                ptype,
+                existing_error_history,
+                all_residual_bias,
+                all_teacher_bias=all_teacher_bias,
+            )
 
-        stream = stream_training_feature_chunks(
-            ptype,
-            models_by_type,
-            eval_map,
-            duplicate_urls,
-            mkt_master,
-            max_items=max_items,
-        )
-        is_last_type = idx == len(types_to_train) - 1
-        summary = train_property_type(
-            ptype,
-            stream,
-            FEATURE_SETS,
-            model_dir,
-            all_ensemble_weights,
-            all_smearing_factors,
-            allow_dummy_fallback=allow_dummy_fallback,
-            all_location_encoders=all_location_encoders,
-            all_p10_conformal=all_p10_conformal,
-            on_stream_consumed=_release_eval_caches if is_last_type else None,
-            error_feedback_map=error_feedback_map,
-            champion_metrics=existing_champion_metrics,
-            updated_champion_metrics=updated_champion_metrics,
-        )
-        if summary.get("used_dummy"):
-            any_dummy_used = True
-        ptype_summaries.append(summary)
-        metrics.record_processed(summary.get("valid_count", 0))
-        del stream
-        gc.collect()
+            logger.info("[%s] Streaming and extracting training features (max_items=%d)...", ptype, max_items)
+            stream = stream_training_feature_chunks(
+                ptype,
+                models_by_type,
+                eval_map,
+                duplicate_urls,
+                mkt_master,
+                max_items=max_items,
+            )
+            is_last_type = idx == len(types_to_train) - 1
+            summary = train_property_type(
+                ptype,
+                stream,
+                FEATURE_SETS,
+                model_dir,
+                all_ensemble_weights,
+                all_smearing_factors,
+                allow_dummy_fallback=allow_dummy_fallback,
+                all_location_encoders=all_location_encoders,
+                all_p10_conformal=all_p10_conformal,
+                on_stream_consumed=_release_eval_caches if is_last_type else None,
+                error_feedback_map=error_feedback_map,
+                champion_metrics=existing_champion_metrics,
+                updated_champion_metrics=updated_champion_metrics,
+            )
+            if summary.get("used_dummy"):
+                any_dummy_used = True
+            ptype_summaries.append(summary)
+            metrics.record_processed(summary.get("valid_count", 0))
+            del stream
+            gc.collect()
 
     sync_existing_metadata_from_storage(model_dir)
     save_metadata(

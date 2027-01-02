@@ -364,3 +364,78 @@ Issue `#2864`（PR `#2865`）による有界クエリ化・`fallback_stage1_rows
    - `_resolve_pickup_source()` は `is_slack_notified=False` かつ `is_site_pickup=False`（`primary_pickup_track` 空）の行に `"stage1"` を付与する。
 3. **SQL レイヤーでの既存出力済み ID 除外 (`scripts/ops/export_pickups_to_sheet.py`)**:
    - `_fetch_pickup_candidates(limit_scan=2000, existing_eval_ids=...)` は `primary_qs` と `extra_qs` の双方で `exclude(evaluation_id__in=existing_eval_ids)` を `[:limit_scan]` スライス前に適用し、`review_queue` が 2,000 行を超えても未出力上位物件を枯渇させない。
+
+---
+
+## 19. 画像解析 ML フロー・価格算定処理の全 7 課題一括解消仕様 (Issue #2904)
+
+監査で検出された P0〜P2 の全 7 課題を根本解消し、本番再学習・E2E 検証まで一貫対応する：
+
+1. **本番 `second_stage` モデル 4 種別の新画像特徴量再学習**:
+   - `mansion` / `kodate` / `apartment` / `tochi` の全 4 種別を `STAGE2_IMAGE_*` 特徴量付きで `realestate-ml-pipeline-prod` により再学習し、GCS `ml_models/` の旧モデル（画像特徴量 `0/28`）を刷新する。
+2. **`ensure_models_available()` 差分補完 & `ModelRegistry` 全 getter 自動同期 (`package/ml/inference/model_registry.py`)**:
+   - ローカルに旧 `.joblib` が残存していても不足ファイルを GCS から差分ダウンロードできるよう `required_files` / `_SYNCED_MODEL_DIRS` を導入する。
+   - `smearing` / `weights` / `location_encoder` / `p10_conformal_offset` / `residual_bias_factor` / `teacher_bias_factor` を含む全 getter および `preload()` で `_ensure_files()` を呼び出し、1 引数 monkeypatch 互換を維持する。
+3. **教師フィードバック自動 DB 取込 & エリア別教師バイアス補正 (`terraform/cloud_run_job.tf`, `scripts/ops/run_ml_pipeline.py`, `package/ml/training/daily_feedback.py`)**:
+   - `ml_pipeline_job` に `TEACHER_FEEDBACK_SHEET_ID` Secret を配線し、Step 3 再学習の直前に Step 1.9/5 として `import_teacher_feedback.py --save-db --include-imported` を耐障害実行する（`--skip-teacher-import` で抑止可）。
+   - `load_teacher_feedback_records()` で `PropertyEvaluation` から `prefecture` / `city` をバッチ解決して `area_key` を付与し、`compute_teacher_price_bias_table()` でエリア別 Empirical-Bayes 補正テーブル `"areas"` を生成する。
+4. **Stage 2 実 `second_stage_p10.joblib` 推論 & `ViewerActiveProperty` 即時同期 (`predictor.py`, `predict.py`, `stage2_inference.py`, `viewer_active_sync.py`, `run_stage2_image_batch.py`)**:
+   - `bulk_predict_with_p10()` に `interior_scores` / `layout_scores` 引数を追加し、`bulk_predict_second_stage_with_p10()` を公開する。
+   - `run_second_stage_prediction_for_evaluations()` は実 Stage 2 P10 予測値を用いて `p10_discount_pct` および `prediction_uncertainty_ratio` を更新する（旧 1 配列戻り値モック互換を維持）。
+   - `sync_evaluations_to_viewer_active()` を追加し、`run_stage2_image_batch.py` の DB 反映直後にアクティブ物件を即時同期する。
+5. **画像特徴量 `0` 値の保持 (`package/ml/features/image_features.py`)**:
+   - `_to_nonneg_float()` を追加し、`img_flagpole_alley_length_m` / `img_parking_car_count` / `img_usable_flat_land_ratio` の `0`（駐車場 0 台・平坦地比率 0% 等）を `NaN` に潰さず保持する。
+6. **「築20年」楽観補完廃止 & 極端外れ値隔離 (`parsers.py`, `investment_evaluator.py`, `anomaly_detector.py`, `record_builder.py`, `fetch_stage2_property_images.py`, `run_stage2_image_batch.py`)**:
+   - `calculate_chikunen_feature()` は `tochi` で `(0.0, 1.0)` を返し、パース不能文字列でも保守値（木造/戸建 `38.0`・他 `30.0`, `is_chikunen_unknown=1.0`）を返す。
+   - `investment_evaluator.py` の積算・融資計算は `_resolve_conservative_age()` を使用する（`parse_chikunen(..., default=20)` シグネチャ互換は維持）。
+   - `anomaly_detector.py` に `MAX_VALID_LAND_AREA_M2 = 100_000.0` / `MAX_VALID_BUILDING_AREA_M2 = 50_000.0`（`area_outlier`）および `pred_man >= MAX_VALID_PRICE_MAN`（`prediction_divergence_outlier`）を追加し、`record_builder.py` で `is_anomaly=True` 時は `is_first_stage_passed=False` とし、Stage 2 取得・解析クエリに `is_anomaly=False` を徹底する。
+7. **`api.py` インライン `tochi` 疑似スコア汚染防止 (`package/api/api.py`)**:
+   - `_resolve_stage2_analysis_inputs()` の `tochi` 応答に `_deterministic_skip_image_ai: True` を付与し、`_apply_inline_stage2_analysis_result()` で疑似 `3.0` スコアの DB 保存および `analysis_status="completed"` 上書きを抑止する（Batch 側での実土地画像解析対象を維持）。
+
+---
+
+## 20. Stage 2 有効 P10 下限予測価格 SSOT 同期・差分自動修復仕様 (Issue #2917)
+
+`PropertyEvaluation` は一次スクリーニング記録として `first_stage_p10_price` を保持しつつ、`stage2_inference.py` で `second_stage_predicted_price` / `prediction_uncertainty_ratio` / `p10_discount_pct` を更新する。下流参照が Stage 1 の `first_stage_p10_price` を無条件に読むことによる不整合（例: `predicted_price_man` は Stage 2 なのに `p10_price_man` や `p10_discount_pct` が Stage 1 のまま残存する問題）を、DDL マイグレーション不要の SSOT 解決関数と差分検知フィンガープリント拡張で根本解消する。
+
+1. **有効 P10 算出 SSOT ヘルパー (`package/ml/viewer_field_helpers.py`)**:
+   - `compute_effective_p10_price_man(first_stage_p10, second_stage_pred, uncertainty_ratio, first_stage_pred=None)` および `resolve_effective_p10_price_man(eval_rec)` を定義する：
+     - **Stage 1 のみ**（`second_stage_predicted_price` が未設定または `<= 0`）: `first_stage_p10_price` をそのまま返す。
+     - **Stage 2 完了**（`second_stage_predicted_price > 0`）:
+       1. `prediction_uncertainty_ratio` が有効範囲（`0.0 <= unc <= 0.9999`）の場合: `clamped_unc = min(0.95, max(0.0, unc))` を用い、`raw = pred2 * (1.0 - clamped_unc)` を算出する（`raw >= 1.0` なら `float(round(raw))`、未満なら `round(raw, 1)`）。
+       2. `prediction_uncertainty_ratio` が未設定/無効で、`first_stage_predicted_price > 0` かつ `0 < first_stage_p10_price <= first_stage_predicted_price` の場合: Stage 1 の不確実性比率 `(pred1 - p10_s1) / pred1` を `pred2` に適用する。
+       3. それ以外で `first_stage_p10_price > 0` の場合: `min(p10_s1, pred2)` に上限クランプし、P10 が `second_stage_predicted_price` を上回らないことを保証する。
+   - `_build_index_defaults()` は `resolve_effective_p10_price_man(eval_rec)` を使用し、`evaluation_ssot.py:populate_evaluation_ssot_fields()` 実行時も Stage 2 の `p10_discount_pct` を保持する。
+
+2. **`ViewerActiveProperty` 同期 & フィンガープリント差分自動修復 (`package/ml/viewer_active_sync.py`)**:
+   - `build_active_property_defaults()` は `p10_man = resolve_effective_p10_price_man(ev)` を格納し、Stage 2 完了行では `p10_discount_pct` も有効 P10 基準で整合算出する（`_resolve_active_p10_discount_pct()`）。
+   - `_ActiveRowFingerprint` に `predicted_price_rounded` / `p10_price_rounded` / `p10_discount_rounded` を追加し、`_load_existing_active_fingerprints()` / `_scan_active_and_dirty_ids()` / `_has_valuation_drift()` を通じて `analyzed_at` 未更新の Stage 2 変化や既存不整合行を日次同期で自動検知・修復する。
+   - `routes/viewer_api_routes.py:_serialize_evaluation()` は生の Stage 1 / Stage 2 個別フィールド契約を維持するため変更しない（本番 EstateScope は `ViewerActiveProperty` 経由のため自動修正される）。
+
+3. **推奨通知・優先度スコア (`scripts/ops/send_recommendations.py`)**:
+   - `_compute_p10_priority_bonus()` および `_build_recommendation_msg()` は `resolve_effective_p10_price_man(eval_rec)` を参照し、Stage 2 予測価格と同一基準の P10 下限価格で判定・通知する。
+
+4. **Stage 2 推論時 P10 上限クランプ (`package/ml/evaluation/stage2_inference.py`)**:
+   - `_apply_stage2_p10_fields()` で `p10_val > pred2` の推論結果を受け取った場合は Stage 1 不確実性へフォールバックせず `bounded_p10 = min(p10_val, pred2)` にクランプし、`prediction_uncertainty_ratio = 0.0` と整合 `p10_discount_pct` を保存する。
+
+---
+
+## 21. 価格改定時の P10 割安率・一次合否自動再計算および `second_stage_predicted_price=0` 汚染防止仕様 (Issue #2920)
+
+本番 DB 調査により、`viewer_active_property` の全 `p10_discount_pct` 不整合 **1,487 / 1,487 件（100%）**・`property_evaluation` の **1,523 / 1,523 件（100%）** が「価格改定後・未再評価（`latest_price_changed_at > analyzed_at`）」で発生し、さらに `property_evaluation` に `second_stage_predicted_price = 0` のレガシー・推論失敗プレースホルダーが **20,067 件** 残存していることが確認された。以下で根本対処する：
+
+1. **価格改定時の自動再計算 (`package/ml/evaluation_ssot.py`)**:
+   - `_recompute_p10_and_stage1_pass_on_price_change(ev, new_man)` を追加し、`_apply_price_revision_to_eval()` 内で `ev.price_man = new_man` 更新直後に呼び出す。
+   - **P10 割安率 (`p10_discount_pct`)**: `resolve_effective_p10_price_man(ev)` で有効 P10 価格（Stage 2 完了時は Stage 2 基準、未完了時は `first_stage_p10_price`）を取得し、`_compute_p10_discount_pct(new_man, eff_p10)` を再計算・設定する。
+   - **一次合格フラグ (`is_first_stage_passed`)**: `is_anomaly=True` の場合は常に `False` を維持し、それ以外は `_check_first_stage_passed()` と同一基準（`first_stage_p10_price > 0` なら `first_stage_p10_price >= new_man`、なければ `first_stage_predicted_price >= new_man`）で再判定する（値上げによる陳腐化合格と値下げによる取りこぼしを双方防止）。
+   - `touch_evaluations_price_changed()` の `bulk_update` 対象に `p10_discount_pct` と `is_first_stage_passed` を追加する。
+
+2. **`ViewerActiveProperty` 同期時の常時再算出 (`package/ml/viewer_active_sync.py`)**:
+   - `_resolve_active_p10_discount_pct(price_man, stored_p10_disc, p10_man)` は、Stage 2 / Stage 1 を問わず `price_man > 0` かつ `p10_man > 0` で `_compute_p10_discount_pct(price_man, p10_man)` が算出できる場合は常に算出値を優先し、算出不能（`None`）の場合のみ `stored_p10_disc` にフォールバックする。
+   - `_ActiveRowFingerprint` の差分検知（`_has_valuation_drift()`）により、既存の陳腐化 `p10_discount_pct` 行も自動修復される。
+
+3. **`second_stage_predicted_price <= 0` 汚染防止 (`package/api/api.py`, `routes/evaluation_routes.py`, `scripts/debug_tools/evaluate_all_properties.py`)**:
+   - `package/api/api.py`: `_positive_stage2_price_or_none()` および `_has_valid_stage2_prediction()` を導入し、インライン Stage 2 推論で `price_stage2 <= 0` の場合は `None` を保存する。また既存評価のスキップ判定（L3285）は `is not None` ではなく `> 0` 判定とし、過去の `0` 汚染行が永久スキップされないようにする。
+   - `routes/evaluation_routes.py`: `_lookup_cached_evaluation()` で `second_stage_predicted_price <= 0` を未算出とみなし `first_pred` にフォールバックする。
+   - `scripts/debug_tools/evaluate_all_properties.py`: 非正 `pred2`（`<= 0`）を `None` として保存する。
+

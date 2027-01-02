@@ -174,6 +174,49 @@ def _compute_p10_discount_pct(price_man: int, p10_man: float | None) -> float | 
     return round(((p10_man - price_man) / p10_man) * 100.0, 2)
 
 
+def _apply_uncertainty_to_p10(pred: float, unc: float) -> float:
+    clamped_unc = min(0.95, max(0.0, unc))
+    raw = pred * (1.0 - clamped_unc)
+    return float(round(raw)) if raw >= 1.0 else round(raw, 1)
+
+
+def compute_effective_p10_price_man(
+    first_stage_p10: Any,
+    second_stage_pred: Any,
+    uncertainty_ratio: Any,
+    first_stage_pred: Any = None,
+) -> float | None:
+    """Stage 2 完了時は second_stage_predicted_price 基準の有効 P10 下限価格 (万円) を算出する。"""
+    p10_s1 = _to_float(first_stage_p10)
+    pred2 = _to_float(second_stage_pred)
+    if pred2 is None or pred2 <= 0.0:
+        return p10_s1
+
+    unc = _to_float(uncertainty_ratio)
+    if unc is not None and 0.0 <= unc <= 0.9999:
+        return _apply_uncertainty_to_p10(pred2, unc)
+
+    pred1 = _to_float(first_stage_pred)
+    if pred1 is not None and pred1 > 0.0 and p10_s1 is not None and 0.0 < p10_s1 <= pred1:
+        return _apply_uncertainty_to_p10(pred2, (pred1 - p10_s1) / pred1)
+
+    if p10_s1 is not None and p10_s1 > 0.0:
+        return min(p10_s1, pred2)
+    return None
+
+
+def resolve_effective_p10_price_man(eval_rec: Any) -> float | None:
+    """PropertyEvaluation 相当オブジェクトから有効 P10 下限価格 (万円) を解決する。"""
+    if eval_rec is None:
+        return None
+    return compute_effective_p10_price_man(
+        getattr(eval_rec, "first_stage_p10_price", None),
+        getattr(eval_rec, "second_stage_predicted_price", None),
+        getattr(eval_rec, "prediction_uncertainty_ratio", None),
+        getattr(eval_rec, "first_stage_predicted_price", None),
+    )
+
+
 def _compute_annual_rent_man(prop: Any, eval_rec: PropertyEvaluation) -> float | None:
     raw = _to_float(getattr(prop, "annualRent", None))
     if raw is None or raw <= 0.0:
@@ -234,7 +277,7 @@ def _build_index_defaults(
     pred_man = _to_float(
         eval_rec.second_stage_predicted_price or eval_rec.first_stage_predicted_price
     )
-    p10_man = _to_float(eval_rec.first_stage_p10_price)
+    p10_man = resolve_effective_p10_price_man(eval_rec)
     dcf_man = _to_float(eval_rec.dcf_theoretical_price)
     sekisan_man = _to_float(eval_rec.estimated_sekisan_price)
 

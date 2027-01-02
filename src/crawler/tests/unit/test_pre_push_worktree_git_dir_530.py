@@ -50,7 +50,15 @@ def test_in_repo_worktree_invokes_docker_with_container_git_dir(tmp_path):
     stub_dir.mkdir()
     args_log = tmp_path / "docker_args.log"
     docker_stub = stub_dir / "docker"
-    docker_stub.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@" > "$DOCKER_ARGS_LOG"\n', encoding="utf-8")
+    docker_stub.write_text(
+        '#!/bin/sh\n'
+        'case "$*" in\n'
+        '  *" ps --status running --services"*) echo app; exit 0 ;;\n'
+        '  *" exec -T app test -d "*) exit 0 ;;\n'
+        'esac\n'
+        'printf \'%s\\n\' "$@" > "$DOCKER_ARGS_LOG"\n',
+        encoding="utf-8",
+    )
     docker_stub.chmod(0o755)
 
     script = tmp_path / "run.sh"

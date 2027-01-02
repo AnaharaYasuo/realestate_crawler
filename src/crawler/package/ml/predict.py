@@ -129,6 +129,23 @@ def bulk_predict_second_stage(
     )
 
 
+def bulk_predict_second_stage_with_p10(
+    properties_list: list[Any],
+    interior_scores: list[float] | None = None,
+    layout_scores: list[float] | None = None,
+) -> tuple[list[int], list[int]]:
+    """複数物件に対する二次理論価格および P10 下限予測価格の一括推論"""
+    return bulk_predict_with_p10(
+        properties_list,
+        stage="second",
+        interior_scores=interior_scores,
+        layout_scores=layout_scores,
+        models_provider=_get_models_and_master,
+        weights_provider=_load_ensemble_weights,
+        smearing_provider=_load_smearing_factors,
+    )
+
+
 def predict_first_stage_local(property_obj: Any) -> int:
     """一次理論価格予測 (ローカル直接推論)"""
     preds = bulk_predict([property_obj], stage="first")
@@ -172,6 +189,7 @@ __all__ = [
     "bulk_predict_first_stage",
     "bulk_predict_first_stage_with_p10",
     "bulk_predict_second_stage",
+    "bulk_predict_second_stage_with_p10",
     "ensure_models_available",
     "get_api_base_url",
     "log_prediction_error",

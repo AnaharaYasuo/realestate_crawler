@@ -72,8 +72,8 @@ DEFAULT_HUNG_THRESHOLD_SEC: float = 15000.0
 DEFAULT_TRAFFIC_WINDOW_SEC: float = 600.0
 # トラフィック判定閾値 (1MB = 1,048,576 バイト: ヘルスチェックの数十KBはアイドル判定)
 DEFAULT_TRAFFIC_THRESHOLD_BYTES: int = 1_048_576
-# 最大連続稼働時間 (20時間: 日次フルクロール --stop-time=21:30 JST 窓をカバーしつつゾンビ課金保護上限を維持, #2216)
-DEFAULT_MAX_UPTIME_SEC: float = 72_000.0
+# 最大連続稼働時間 (48時間: 複数日跨ぎの大規模クロール/バッチ窓をカバーしつつゾンビ課金保護上限を維持, #2216, #2899)
+DEFAULT_MAX_UPTIME_SEC: float = 172_800.0
 
 # ジョブ別の実効タイムアウト + 猶予 (crawler: 14400+600, ml: 10800+600, migrate: 600+300)
 JOB_HUNG_THRESHOLD_MAP: dict[str, float] = {
@@ -1614,7 +1614,7 @@ def main() -> int:
         "--max-uptime-sec",
         type=float,
         default=float(os.environ.get("PROXYSQL_MAX_UPTIME_SEC", DEFAULT_MAX_UPTIME_SEC)),
-        help="Hard max continuous uptime in seconds before forced stop when no Cloud Run jobs are active (default: 72000s / 20h, env: PROXYSQL_MAX_UPTIME_SEC)",
+        help="Hard max continuous uptime in seconds before forced stop when no Cloud Run jobs are active (default: 172800s / 48h, env: PROXYSQL_MAX_UPTIME_SEC)",
     )
     parser.add_argument(
         "--instance-name",

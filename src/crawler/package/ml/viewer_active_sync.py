@@ -34,7 +34,9 @@ from package.ml.viewer_field_helpers import (
     _resolve_slack_notified_at,
     _to_float,
     _to_str,
+    compute_effective_p10_price_man,
     normalize_viewer_property_type,
+    resolve_effective_p10_price_man,
 )
 from package.models.evaluation import PropertyEvaluation
 from package.models.viewer import ViewerActiveProperty
@@ -149,6 +151,17 @@ def _extract_ai_report_defaults(ev: PropertyEvaluation) -> dict[str, str]:
     }
 
 
+def _resolve_active_p10_discount_pct(
+    price_man: int,
+    stored_p10_disc: Any,
+    p10_man: float | None,
+) -> float | None:
+    computed = _compute_p10_discount_pct(price_man, p10_man)
+    if computed is not None:
+        return computed
+    return _to_float(stored_p10_disc)
+
+
 def build_active_property_defaults(
     ev: PropertyEvaluation,
     prop: Any | None = None,
@@ -159,11 +172,11 @@ def build_active_property_defaults(
     """PropertyEvaluation (SSOT) から ViewerActiveProperty 用全カラム辞書を構築する。"""
     price_man = int(ev.price_man or 0)
     pred_man = _to_float(ev.second_stage_predicted_price or ev.first_stage_predicted_price)
-    p10_man = _to_float(ev.first_stage_p10_price)
-    p10_disc = (
-        ev.p10_discount_pct
-        if ev.p10_discount_pct is not None
-        else _compute_p10_discount_pct(price_man, p10_man)
+    p10_man = resolve_effective_p10_price_man(ev)
+    p10_disc = _resolve_active_p10_discount_pct(
+        price_man,
+        ev.p10_discount_pct,
+        p10_man,
     )
     dcf_price_man, dcf_breakdown_json, dcf_computed = _compute_paired_dcf(
         ev,
@@ -347,6 +360,9 @@ class _ActiveRowFingerprint(NamedTuple):
     score_rounded: float | None
     has_dcf_breakdown: bool
     has_ai_summary: bool
+    predicted_price_rounded: int | None = None
+    p10_price_rounded: int | None = None
+    p10_discount_rounded: float | None = None
 
 
 @contextlib.contextmanager
@@ -416,6 +432,9 @@ def _load_existing_active_fingerprints(
         "total_investment_score",
         "_has_dcf",
         "_has_ai",
+        "predicted_price_man",
+        "p10_price_man",
+        "p10_discount_pct",
     )
     fps: dict[int, _ActiveRowFingerprint] = {}
     for (
@@ -428,6 +447,9 @@ def _load_existing_active_fingerprints(
         score,
         has_dcf,
         has_ai,
+        pred_price_man,
+        p10_price_man,
+        p10_discount_pct,
     ) in rows:
         fps[int(eval_id)] = _ActiveRowFingerprint(
             synced_at=normalize_utc_datetime(synced_at),
@@ -438,6 +460,9 @@ def _load_existing_active_fingerprints(
             score_rounded=_round_optional_score(score),
             has_dcf_breakdown=bool(has_dcf),
             has_ai_summary=bool(has_ai),
+            predicted_price_rounded=_round_optional_int(pred_price_man),
+            p10_price_rounded=_round_optional_int(p10_price_man),
+            p10_discount_rounded=_round_optional_score(p10_discount_pct),
         )
     return fps
 
@@ -457,6 +482,29 @@ def _latest_eval_timestamp(
         if ts is not None
     ]
     return max(timestamps) if timestamps else None
+
+
+def _has_valuation_drift(
+    price_man: int,
+    first_pred: Any,
+    second_pred: Any,
+    first_p10: Any,
+    unc_ratio: Any,
+    stored_p10_disc: Any,
+    fp: _ActiveRowFingerprint,
+) -> bool:
+    eff_pred = _round_optional_int(second_pred or first_pred)
+    eff_p10 = compute_effective_p10_price_man(first_p10, second_pred, unc_ratio, first_pred)
+    eff_disc = _resolve_active_p10_discount_pct(
+        price_man,
+        stored_p10_disc,
+        eff_p10,
+    )
+    return (
+        eff_pred != fp.predicted_price_rounded
+        or _round_optional_int(eff_p10) != fp.p10_price_rounded
+        or _round_optional_score(eff_disc) != fp.p10_discount_rounded
+    )
 
 
 def _needs_active_row_sync(
@@ -479,15 +527,31 @@ def _needs_active_row_sync(
         is_anomaly,
         total_investment_score,
         has_ai_summary,
+        first_stage_predicted_price,
+        second_stage_predicted_price,
+        first_stage_p10_price,
+        prediction_uncertainty_ratio,
+        p10_discount_pct,
     ) = row
     if with_dcf_breakdown and not fp.has_dcf_breakdown:
         return True
+    price_int = int(price_man or 0)
     if (
-        int(price_man or 0) != fp.price_man
+        price_int != fp.price_man
         or bool(is_slack_notified) != fp.is_slack_notified
         or bool(is_anomaly) != fp.is_anomaly
         or _round_optional_score(total_investment_score) != fp.score_rounded
         or bool(has_ai_summary) != fp.has_ai_summary
+    ):
+        return True
+    if _has_valuation_drift(
+        price_int,
+        first_stage_predicted_price,
+        second_stage_predicted_price,
+        first_stage_p10_price,
+        prediction_uncertainty_ratio,
+        p10_discount_pct,
+        fp,
     ):
         return True
     ev_dcf = _round_optional_int(dcf_theoretical_price)
@@ -549,6 +613,11 @@ def _scan_active_and_dirty_ids(
                 "is_anomaly",
                 "total_investment_score",
                 "_has_ai",
+                "first_stage_predicted_price",
+                "second_stage_predicted_price",
+                "first_stage_p10_price",
+                "prediction_uncertainty_ratio",
+                "p10_discount_pct",
             )
         )
         for row in rows:
@@ -730,3 +799,30 @@ def sync_viewer_active_properties(
     }
     logger.info("ViewerActiveProperty sync completed (window=%dd): %s", window_days, stats)
     return stats
+
+
+def sync_evaluations_to_viewer_active(
+    eval_ids: Iterable[int],
+    *,
+    window_days: int = ACTIVE_WINDOW_DAYS,
+    batch_size: int = EVAL_DB_WRITE_BATCH_SIZE,
+    now_utc: datetime.datetime | None = None,
+) -> int:
+    """指定された評価 ID 群のうちアクティブ条件を満たす行のみ viewer_active_property へ即時 Upsert する。"""
+    unique_ids = list(dict.fromkeys(int(eid) for eid in eval_ids if int(eid) > 0))
+    if not unique_ids:
+        return 0
+    now = normalize_utc_datetime(now_utc) or timezone.now().astimezone(datetime.UTC)
+    cutoff = now - datetime.timedelta(days=max(1, int(window_days)))
+    candidates = list(PropertyEvaluation.objects.filter(id__in=unique_ids).order_by("id"))
+    active_rows = [ev for ev in candidates if is_evaluation_active(ev, cutoff)]
+    if not active_rows:
+        return 0
+    with _suppress_ondemand_open_geo():
+        upserted, _ = _bulk_upsert_active_chunk(
+            active_rows,
+            with_dcf_breakdown=False,
+            batch_size=max(1, int(batch_size)),
+            now=now,
+        )
+    return upserted

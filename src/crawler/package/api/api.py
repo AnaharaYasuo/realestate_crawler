@@ -74,6 +74,21 @@ _dispatched_detail_lock = threading.Lock()
 _RETRYABLE_DISPATCH_STATUSES = frozenset({408, 429})
 
 
+def _positive_stage2_price_or_none(val: Any) -> Any:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return val if float(val) > 0.0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _has_valid_stage2_prediction(ev: Any) -> bool:
+    if ev is None:
+        return False
+    return _positive_stage2_price_or_none(getattr(ev, "second_stage_predicted_price", None)) is not None
+
+
 def _get_default_dispatch_queue_size() -> int:
     try:
         val = int(os.getenv("CRAWLER_DISPATCH_QUEUE_SIZE", "5000"))
@@ -97,15 +112,15 @@ def _get_local_worker_concurrency() -> int:
     from package.utils.crawl_jobs import is_cloud_environment
 
     if is_cloud_environment():
-        env_val = os.getenv("CLOUD_CRAWLER_LOCAL_WORKER_CONCURRENCY") or os.getenv("CRAWLER_LOCAL_WORKER_CONCURRENCY", "3")
+        env_val = os.getenv("CLOUD_CRAWLER_LOCAL_WORKER_CONCURRENCY") or os.getenv("CRAWLER_LOCAL_WORKER_CONCURRENCY", "8")
     else:
-        env_val = os.getenv("LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY") or os.getenv("CRAWLER_LOCAL_WORKER_CONCURRENCY", "3")
+        env_val = os.getenv("LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY") or os.getenv("CRAWLER_LOCAL_WORKER_CONCURRENCY", "8")
 
     try:
-        val = int(env_val or "3")
-        return val if val > 0 else 3
+        val = int(env_val or "8")
+        return val if val > 0 else 8
     except (ValueError, TypeError):
-        return 3
+        return 8
 
 
 def _get_local_worker_semaphore() -> threading.Semaphore:
@@ -1798,24 +1813,11 @@ class ApiAsyncProcBase(metaclass=ABCMeta):
         if not isinstance(self, ParseDetailPageAsyncBase):
             return pararell_limit
 
-        if os.getenv('IS_CLOUD', ''):
-            custom_cloud_limit = os.getenv('CLOUD_DETAIL_CONCURRENCY')
-            if custom_cloud_limit and custom_cloud_limit.isdigit():
-                limit = int(custom_cloud_limit)
-                if company:
-                    cap = AdaptiveConcurrencyController.SITE_CONCURRENCY_CAPS.get(company)
-                    if cap is not None:
-                        limit = min(limit, cap)
-                return limit
-            return AdaptiveConcurrencyController.get_effective_concurrency(company=company)
-
-        # Apply WAF caps locally as well if applicable
-        if company:
-            cap = AdaptiveConcurrencyController.SITE_CONCURRENCY_CAPS.get(company)
-            if cap is not None:
-                pararell_limit = min(pararell_limit, cap)
-
-        return pararell_limit
+        # 詳細ページは全環境（Cloud / リモート VM / ローカルホスト）・全サイト共通で
+        # AdaptiveConcurrencyController を適用する (Issue #2901)。
+        # 環境変数オーバーライド (CLOUD_DETAIL_CONCURRENCY / LOCAL_DETAIL_CONCURRENCY / DETAIL_CONCURRENCY)
+        # およびサイト別上限 (SITE_CONCURRENCY_CAPS) は Controller 内で一元解決される。
+        return AdaptiveConcurrencyController.get_effective_concurrency(company=company)
 
     @abstractmethod
     def _generateParser(self)->ParserBase:
@@ -3176,6 +3178,7 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
                 "plot_shape_description": eval_record.plot_shape_description or "",
                 "maintenance_score": eval_record.maintenance_score,
                 "maintenance_comment": eval_record.maintenance_comment or "",
+                "_deterministic_skip_image_ai": True,
             }
 
         if not cleaned_images:
@@ -3192,6 +3195,19 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
         eval_record.analysis_status = "processing"
         await sync_to_async(eval_record.save)()
         return await sync_to_async(analyze_property_images_with_gemini)(cleaned_images)
+
+    @staticmethod
+    def _apply_inline_stage2_analysis_result(eval_record, analysis_res: dict, timezone_mod) -> None:
+        if analysis_res.get("_deterministic_skip_image_ai"):
+            if getattr(eval_record, "analysis_status", None) != "completed":
+                eval_record.analysis_status = "pending"
+            eval_record.analyzed_at = timezone_mod.now()
+            return
+        eval_record.apply_image_analysis(analysis_res)
+        eval_record.interior_score = analysis_res["interior_score"]
+        eval_record.layout_score = analysis_res["layout_score"]
+        eval_record.analysis_status = "completed"
+        eval_record.analyzed_at = timezone_mod.now()
 
     async def _run_stage2_and_notify(
         self, item, eval_record, company, property_type, asking_price, timezone,
@@ -3217,13 +3233,9 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
         ratio = (price_stage2 / asking_price) if asking_price > 0 else 0.0
         investment_score = min(100.0, max(0.0, ratio * 50.0))
 
-        eval_record.second_stage_predicted_price = price_stage2
+        eval_record.second_stage_predicted_price = _positive_stage2_price_or_none(price_stage2)
         eval_record.investment_score = investment_score
-        eval_record.apply_image_analysis(analysis_res)
-        eval_record.interior_score = interior_score
-        eval_record.layout_score = layout_score
-        eval_record.analysis_status = "completed"
-        eval_record.analyzed_at = timezone.now()
+        self._apply_inline_stage2_analysis_result(eval_record, analysis_res, timezone)
 
         dcf_stage2 = await sync_to_async(self._compute_inline_dcf_defaults)(
             item, property_type, float(interior_score or 3.0), float(layout_score or 3.0)
@@ -3285,7 +3297,7 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
             asking_price = (float(item.price) / 10000.0) if item.price else 0.0
 
             if existing_eval and existing_eval.first_stage_predicted_price is not None:
-                if existing_eval.second_stage_predicted_price is not None or not existing_eval.is_first_stage_passed:
+                if _has_valid_stage2_prediction(existing_eval) or not existing_eval.is_first_stage_passed:
                     logging.info(f"ML: Skipping already fully evaluated property: {item.pageUrl}")
                     return item
                 price_stage1 = float(existing_eval.first_stage_predicted_price)

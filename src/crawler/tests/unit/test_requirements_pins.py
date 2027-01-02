@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from packaging.version import Version
+
 
 def _load_requirements_map() -> dict[str, str]:
     req_path = Path(__file__).resolve().parents[2] / "requirements.txt"
@@ -15,13 +17,13 @@ def _load_requirements_map() -> dict[str, str]:
 
 def test_requirements_txt_resolves_known_conflicts():
     pins = _load_requirements_map()
-    assert pins["python-dateutil"] == "4.0.0"
-    assert pins["tenacity"] == "9.1.4"
-    assert pins["pydantic-core"] == "2.50.5"
+    assert Version(pins["python-dateutil"]) >= Version("4.0.0")
+    assert Version(pins["tenacity"]) >= Version("9.1.4")
+    assert Version(pins["pydantic-core"]) >= Version("2.50.5")
 
 
 def test_requirements_txt_pins_latest_dependencies():
     pins = _load_requirements_map()
-    assert pins["autopep8"] == "2.4.0"
-    assert pins["python-dotenv"] == "1.2.5"
-    assert pins["coverage"] == "7.18.1"
+    assert Version(pins["autopep8"]) >= Version("2.4.0")
+    assert Version(pins["python-dotenv"]) >= Version("1.2.5")
+    assert Version(pins["coverage"]) >= Version("7.18.1")

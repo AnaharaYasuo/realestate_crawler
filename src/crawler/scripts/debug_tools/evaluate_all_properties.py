@@ -193,7 +193,9 @@ def _estimate_single_property(item, ptype: str, company_code: str, api_base_url:
         res_data = response.json()
         eval_record.first_stage_predicted_price = res_data["first_stage_predicted_price"]
         pred2 = res_data["second_stage_predicted_price"]
-        eval_record.second_stage_predicted_price = pred2
+        eval_record.second_stage_predicted_price = (
+            pred2 if (pred2 is not None and float(pred2) > 0) else None
+        )
 
         is_eval = False
         if ptype == "apartment":
