@@ -96,8 +96,19 @@ def test_test_yml_matrix_prioritizes_heavy_and_high_failure_jobs():
     repo_root = Path(__file__).resolve().parents[4]
     text = (repo_root / ".github/workflows/test.yml").read_text(encoding="utf-8")
     groups = re.findall(r"-\s+group:\s+([a-z0-9-]+)", text)
-    assert len(groups) >= 10, f"Expected at least 10 matrix groups, got {groups}"
-    priority_front = ["unit", "unit-2", "unit-3", "integration", "ml-pipeline", "live-pw-athome", "live-pw-mizuho-sekisui"]
+    assert len(groups) >= 13, f"Expected at least 13 matrix groups, got {groups}"
+    priority_front = [
+        "unit",
+        "unit-2",
+        "unit-3",
+        "unit-4",
+        "unit-5",
+        "unit-6",
+        "integration",
+        "ml-pipeline",
+        "live-pw-athome",
+        "live-pw-mizuho-sekisui",
+    ]
     assert groups[: len(priority_front)] == priority_front, (
         f"Expected high-failure/longest jobs first {priority_front}, got {groups}"
     )

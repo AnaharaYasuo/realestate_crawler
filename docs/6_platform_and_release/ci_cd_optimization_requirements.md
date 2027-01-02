@@ -45,3 +45,9 @@
 
 ## 単一 PR 強制ガード (#1759)
 - `.agents/scripts/hook_guard.py` にて、`--base master` の `gh pr create` 実行時に既存のオープン PR が存在する場合はブロックし、既存ブランチへの積み上げを強制する。
+
+## ユニットテスト直接実行・6シャード細分化および master キャッシュウォームアップ (#2885)
+- `.github/workflows/cache-warmup.yml` を追加し、`push: branches: [master]`（`Dockerfile`, `src/crawler/pyproject.toml`, `src/crawler/poetry.lock`, 自身）および `workflow_dispatch` でデフォルトブランチ (`refs/heads/master`) 上に `scope=app` の Docker Buildx GHA キャッシュを保存する。
+- `.github/workflows/test.yml` の `cache-to` 書き込みは `matrix.write_cache && github.event_name == 'push'` 時のみに制限し、PR ごとの重複キャッシュによる 10GB 上限圧迫を抑止する。
+- `Unit Tests (1/6〜6/6)` を `direct_runner: true` でランナー上直接実行（`actions/setup-python@v7`, Python 3.14, `cache: 'pip'`, `filelock`, `/bin/sh -> /bin/bash`, `STORAGE_BACKEND=minio`）し、Docker ビルド待ち時間を削減して 6 シャード並列で均一実行する。
+
