@@ -233,3 +233,16 @@ flowchart TD
   - `src/crawler/pyproject.toml` を `requires-python = ">=3.12,<4.0"`・`scikit-learn (>=1.10.0)` へ更新し、`poetry.lock` / `requirements.txt` を同期する（Python 3.12〜3.14 間で RF モデルの ABI 整合を確保）。
 
 
+
+---
+
+## 12. 日次スケジュール4種のスキル化 ＆ `athomeParser` 遷移中エラーリトライ（Issue #2924）
+
+- **日次スケジュールタスク4種のスキル外出し（`.agents/skills/*/SKILL.md`）**:
+  - スケジュールトリガーへの長文直書きを解消し、各トリガーからはスキル名を指定して呼び出す簡潔な運用へ統一できるよう以下4スキルを追加した：
+    - `daily-dependency-update`（毎日 `08:00 JST`）：`realestate_crawler` / `realestate_viewer` の依存ライブラリ最新化。
+    - `daily-snyk-remediation`（毎日 `09:30 JST`）：日次 Snyk スキャン確認・ignore 禁止・根本修正〜`production` マージ・再スキャン確認。
+    - `daily-cloud-crawlers`（毎日 `10:00 JST`）：クラウド対応全社の本番日次クローラー実行・フェイルクローズ安全停止検証。
+    - `daily-ttl-recrawl`（毎日 `15:00 JST`）：14日TTL超過物件の全件日次再クロール＋**Step 4: 分析＋実対処（軽量プローブ・低並列再実行・コード/設定修正・PR→`production` マージ・解消確認）**＋フェイルクローズ安全停止検証。
+- **`athomeParser.py` の `page.content()` 遷移中エラー耐性強化**:
+  - `_athome_read_content_with_retry()` を追加し、`page.goto` タイムアウト直後などに発生する `Page.content: Unable to retrieve content because the page is navigating and changing the content.` に対して `domcontentloaded` 待機付きで最大 3 回リトライするよう改善した。
