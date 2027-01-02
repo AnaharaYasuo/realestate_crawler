@@ -455,3 +455,14 @@ def test_auto_release_pr_schedules_reconcile_only_job():
     assert 0 < job["timeout-minutes"] <= 15
     run_steps = " ".join(step.get("run", "") for step in job["steps"])
     assert "dispatch_deploy_after_auto_merge.py --reconcile-only" in run_steps
+
+
+def test_auto_release_pr_verifies_master_source_before_creating_pr():
+    workflow = _load("auto-release-pr.yml")
+    verify_job = workflow["jobs"]["verify-master-source"]
+    assert verify_job["name"] == "Verify Source Branch is master"
+    assert "github.event_name == 'push'" in verify_job["if"]
+    assert "refs/heads/master" in verify_job["if"]
+    assert "AnaharaYasuo/realestate_crawler" in verify_job["if"]
+    assert workflow["jobs"]["create-or-update-release-pr"]["needs"] == "verify-master-source"
+

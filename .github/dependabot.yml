@@ -50,3 +50,7 @@ updates:
       docker-dependencies:
         patterns:
           - "*"
+    ignore:
+      # catboost 1.2.10 has no cp315 prebuilt wheel and fails CMake/Ninja source build on python:3.15-slim-trixie (#2628, #2899)
+      - dependency-name: "python"
+        versions: [">= 3.15"]
