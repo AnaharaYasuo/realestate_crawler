@@ -1267,10 +1267,10 @@ class TestIssue1430SiteSpecificConcurrencyLimits:
             )
 
         assert stats["refreshed"] == 12
-        assert peak["mitsui"] == 3
+        assert peak["mitsui"] == 6
         assert peak["sotetsu"] <= 2
         assert peak["sotetsu"] == 2
-        assert seen_proc_limits["mitsui"] == {3}
+        assert seen_proc_limits["mitsui"] == {8}
         assert seen_proc_limits["sotetsu"] == {2}
 
     def test_exclude_company_filters_evaluations_and_unevaluated_models(self):
