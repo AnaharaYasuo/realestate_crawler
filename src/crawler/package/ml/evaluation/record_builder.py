@@ -229,6 +229,8 @@ def build_or_update_eval_record(
     from package.ml.evaluation_ssot import populate_evaluation_ssot_fields
 
     populate_evaluation_ssot_fields(rec, item)
+    if getattr(rec, "is_anomaly", False):
+        rec.is_first_stage_passed = False
 
     if not is_new:
         rec._duplicate_of_changed = bool(_extract_current_dup_id(rec) != prev_dup_id)

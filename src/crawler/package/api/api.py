@@ -3163,6 +3163,7 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
                 "plot_shape_description": eval_record.plot_shape_description or "",
                 "maintenance_score": eval_record.maintenance_score,
                 "maintenance_comment": eval_record.maintenance_comment or "",
+                "_deterministic_skip_image_ai": True,
             }
 
         if not cleaned_images:
@@ -3179,6 +3180,19 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
         eval_record.analysis_status = "processing"
         await sync_to_async(eval_record.save)()
         return await sync_to_async(analyze_property_images_with_gemini)(cleaned_images)
+
+    @staticmethod
+    def _apply_inline_stage2_analysis_result(eval_record, analysis_res: dict, timezone_mod) -> None:
+        if analysis_res.get("_deterministic_skip_image_ai"):
+            if getattr(eval_record, "analysis_status", None) != "completed":
+                eval_record.analysis_status = "pending"
+            eval_record.analyzed_at = timezone_mod.now()
+            return
+        eval_record.apply_image_analysis(analysis_res)
+        eval_record.interior_score = analysis_res["interior_score"]
+        eval_record.layout_score = analysis_res["layout_score"]
+        eval_record.analysis_status = "completed"
+        eval_record.analyzed_at = timezone_mod.now()
 
     async def _run_stage2_and_notify(
         self, item, eval_record, company, property_type, asking_price, timezone,
@@ -3206,11 +3220,7 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
 
         eval_record.second_stage_predicted_price = price_stage2
         eval_record.investment_score = investment_score
-        eval_record.apply_image_analysis(analysis_res)
-        eval_record.interior_score = interior_score
-        eval_record.layout_score = layout_score
-        eval_record.analysis_status = "completed"
-        eval_record.analyzed_at = timezone.now()
+        self._apply_inline_stage2_analysis_result(eval_record, analysis_res, timezone)
 
         dcf_stage2 = await sync_to_async(self._compute_inline_dcf_defaults)(
             item, property_type, float(interior_score or 3.0), float(layout_score or 3.0)

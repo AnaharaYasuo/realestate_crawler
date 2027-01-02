@@ -364,3 +364,31 @@ Issue `#2864`（PR `#2865`）による有界クエリ化・`fallback_stage1_rows
    - `_resolve_pickup_source()` は `is_slack_notified=False` かつ `is_site_pickup=False`（`primary_pickup_track` 空）の行に `"stage1"` を付与する。
 3. **SQL レイヤーでの既存出力済み ID 除外 (`scripts/ops/export_pickups_to_sheet.py`)**:
    - `_fetch_pickup_candidates(limit_scan=2000, existing_eval_ids=...)` は `primary_qs` と `extra_qs` の双方で `exclude(evaluation_id__in=existing_eval_ids)` を `[:limit_scan]` スライス前に適用し、`review_queue` が 2,000 行を超えても未出力上位物件を枯渇させない。
+
+---
+
+## 19. 画像解析 ML フロー・価格算定処理の全 7 課題一括解消仕様 (Issue #2904)
+
+監査で検出された P0〜P2 の全 7 課題を根本解消し、本番再学習・E2E 検証まで一貫対応する：
+
+1. **本番 `second_stage` モデル 4 種別の新画像特徴量再学習**:
+   - `mansion` / `kodate` / `apartment` / `tochi` の全 4 種別を `STAGE2_IMAGE_*` 特徴量付きで `realestate-ml-pipeline-prod` により再学習し、GCS `ml_models/` の旧モデル（画像特徴量 `0/28`）を刷新する。
+2. **`ensure_models_available()` 差分補完 & `ModelRegistry` 全 getter 自動同期 (`package/ml/inference/model_registry.py`)**:
+   - ローカルに旧 `.joblib` が残存していても不足ファイルを GCS から差分ダウンロードできるよう `required_files` / `_SYNCED_MODEL_DIRS` を導入する。
+   - `smearing` / `weights` / `location_encoder` / `p10_conformal_offset` / `residual_bias_factor` / `teacher_bias_factor` を含む全 getter および `preload()` で `_ensure_files()` を呼び出し、1 引数 monkeypatch 互換を維持する。
+3. **教師フィードバック自動 DB 取込 & エリア別教師バイアス補正 (`terraform/cloud_run_job.tf`, `scripts/ops/run_ml_pipeline.py`, `package/ml/training/daily_feedback.py`)**:
+   - `ml_pipeline_job` に `TEACHER_FEEDBACK_SHEET_ID` Secret を配線し、Step 3 再学習の直前に Step 1.9/5 として `import_teacher_feedback.py --save-db --include-imported` を耐障害実行する（`--skip-teacher-import` で抑止可）。
+   - `load_teacher_feedback_records()` で `PropertyEvaluation` から `prefecture` / `city` をバッチ解決して `area_key` を付与し、`compute_teacher_price_bias_table()` でエリア別 Empirical-Bayes 補正テーブル `"areas"` を生成する。
+4. **Stage 2 実 `second_stage_p10.joblib` 推論 & `ViewerActiveProperty` 即時同期 (`predictor.py`, `predict.py`, `stage2_inference.py`, `viewer_active_sync.py`, `run_stage2_image_batch.py`)**:
+   - `bulk_predict_with_p10()` に `interior_scores` / `layout_scores` 引数を追加し、`bulk_predict_second_stage_with_p10()` を公開する。
+   - `run_second_stage_prediction_for_evaluations()` は実 Stage 2 P10 予測値を用いて `p10_discount_pct` および `prediction_uncertainty_ratio` を更新する（旧 1 配列戻り値モック互換を維持）。
+   - `sync_evaluations_to_viewer_active()` を追加し、`run_stage2_image_batch.py` の DB 反映直後にアクティブ物件を即時同期する。
+5. **画像特徴量 `0` 値の保持 (`package/ml/features/image_features.py`)**:
+   - `_to_nonneg_float()` を追加し、`img_flagpole_alley_length_m` / `img_parking_car_count` / `img_usable_flat_land_ratio` の `0`（駐車場 0 台・平坦地比率 0% 等）を `NaN` に潰さず保持する。
+6. **「築20年」楽観補完廃止 & 極端外れ値隔離 (`parsers.py`, `investment_evaluator.py`, `anomaly_detector.py`, `record_builder.py`, `fetch_stage2_property_images.py`, `run_stage2_image_batch.py`)**:
+   - `calculate_chikunen_feature()` は `tochi` で `(0.0, 1.0)` を返し、パース不能文字列でも保守値（木造/戸建 `38.0`・他 `30.0`, `is_chikunen_unknown=1.0`）を返す。
+   - `investment_evaluator.py` の積算・融資計算は `_resolve_conservative_age()` を使用する（`parse_chikunen(..., default=20)` シグネチャ互換は維持）。
+   - `anomaly_detector.py` に `MAX_VALID_LAND_AREA_M2 = 100_000.0` / `MAX_VALID_BUILDING_AREA_M2 = 50_000.0`（`area_outlier`）および `pred_man >= MAX_VALID_PRICE_MAN`（`prediction_divergence_outlier`）を追加し、`record_builder.py` で `is_anomaly=True` 時は `is_first_stage_passed=False` とし、Stage 2 取得・解析クエリに `is_anomaly=False` を徹底する。
+7. **`api.py` インライン `tochi` 疑似スコア汚染防止 (`package/api/api.py`)**:
+   - `_resolve_stage2_analysis_inputs()` の `tochi` 応答に `_deterministic_skip_image_ai: True` を付与し、`_apply_inline_stage2_analysis_result()` で疑似 `3.0` スコアの DB 保存および `analysis_status="completed"` 上書きを抑止する（Batch 側での実土地画像解析対象を維持）。
+

@@ -435,6 +435,8 @@ def bulk_predict_with_p10(
     weights_provider: Any = None,
     smearing_provider: Any = None,
     features_list: list[dict[str, Any]] | None = None,
+    interior_scores: list[float] | None = None,
+    layout_scores: list[float] | None = None,
 ) -> tuple[list[int], list[int]]:
     """複数物件に対する点予測値および P10 下限予測値の一括ベクトル化推論"""
     if not properties_list:
@@ -460,6 +462,8 @@ def bulk_predict_with_p10(
             if features_list is not None and len(features_list) == len(properties_list)
             else build_features_batch(sub_props, ptype, mkt_comparison_master=mkt_master)
         )
+        if stage_key == "second":
+            attach_image_scores(group_features, sub_indices, interior_scores, layout_scores)
         loc_encoder = _resolve_location_encoder(reg, ptype, stage_key, models_provider)
         raw_df = _enrich_inference_df_with_location_encoder(group_features, ptype, loc_encoder)
         df = prepare_df_features(raw_df, FEATURE_SETS.get(ptype, {}).get(stage_key, []))

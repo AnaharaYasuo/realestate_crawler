@@ -98,6 +98,7 @@ def test_select_target_evaluations_filters_published_non_duplicate_pending_and_u
     assert [r.id for r in result] == [30, 10, 20]
     assert qs_select.filter_calls[0] == {
         "is_published": True,
+        "is_anomaly": False,
         "duplicate_of__isnull": True,
         "analysis_status": "pending",
     }
@@ -128,6 +129,7 @@ def test_load_pending_evaluations_with_images_filters_published_non_duplicate_pe
     mock_exists.assert_called_once_with("IMG_SUBQ")
     mock_filter.assert_called_once_with(
         is_published=True,
+        is_anomaly=False,
         duplicate_of__isnull=True,
         analysis_status="pending",
     )

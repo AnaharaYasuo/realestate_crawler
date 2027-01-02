@@ -91,6 +91,22 @@ def parse_chikunen(chikunengetsu_date_or_str, *, default: int | None = 20):
 
     return default
 
+
+def _resolve_conservative_age(
+    chikunengetsu_date_or_str,
+    struct_type: str,
+    *,
+    tatemono_menseki: float | None = None,
+) -> int:
+    """欠損・パース不能時に楽観的な築20年補完を避け、土地は0・建物は構造別保守値(W:38 / 他:30)を返す。"""
+    if tatemono_menseki is not None and tatemono_menseki <= 0.0:
+        return 0
+    parsed = parse_chikunen(chikunengetsu_date_or_str, default=None)
+    if parsed is not None:
+        return int(parsed)
+    return 38 if struct_type == "W" else 30
+
+
 def calculate_loan_term(structure_type, age):
     """
     融資期間を計算する。
@@ -260,7 +276,11 @@ def calculate_sekisan_breakdown(property_obj, prefecture, city) -> SekisanBreakd
     land_value = tochi_effective * land_price_per_m2 * SEKISAN_ROSENKA_FACTOR / 10000.0 * scale_discount * legal_mult
 
     # 2. 建物評価額
-    age = parse_chikunen(chikunen_date if chikunen_date else chikunen_str)
+    age = _resolve_conservative_age(
+        chikunen_date if chikunen_date else chikunen_str,
+        struct_type,
+        tatemono_menseki=tatemono_menseki,
+    )
 
     struct_info = STRUCTURE_PARAMS.get(struct_type, STRUCTURE_PARAMS["W"])
     lifespan = int(struct_info["lifespan"])
@@ -373,7 +393,10 @@ def _calculate_monthly_cashflow_and_repayment(property_obj, price_man, noi, comb
     
     kouzou_str = getattr(property_obj, "kouzou", "")
     struct_type = detect_structure_type(kouzou_str)
-    age = parse_chikunen(getattr(property_obj, "chikunengetsu", None) or getattr(property_obj, "chikunengetsuStr", ""))
+    age = _resolve_conservative_age(
+        getattr(property_obj, "chikunengetsu", None) or getattr(property_obj, "chikunengetsuStr", ""),
+        struct_type,
+    )
     
     loan_term = calculate_loan_term(struct_type, age)
     annual_repayment = calculate_pmt(loan_principal, DEFAULT_LOAN_INTEREST_RATE, loan_term)
