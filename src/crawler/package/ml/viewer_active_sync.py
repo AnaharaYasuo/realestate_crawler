@@ -730,3 +730,30 @@ def sync_viewer_active_properties(
     }
     logger.info("ViewerActiveProperty sync completed (window=%dd): %s", window_days, stats)
     return stats
+
+
+def sync_evaluations_to_viewer_active(
+    eval_ids: Iterable[int],
+    *,
+    window_days: int = ACTIVE_WINDOW_DAYS,
+    batch_size: int = EVAL_DB_WRITE_BATCH_SIZE,
+    now_utc: datetime.datetime | None = None,
+) -> int:
+    """指定された評価 ID 群のうちアクティブ条件を満たす行のみ viewer_active_property へ即時 Upsert する。"""
+    unique_ids = list(dict.fromkeys(int(eid) for eid in eval_ids if int(eid) > 0))
+    if not unique_ids:
+        return 0
+    now = normalize_utc_datetime(now_utc) or timezone.now().astimezone(datetime.UTC)
+    cutoff = now - datetime.timedelta(days=max(1, int(window_days)))
+    candidates = list(PropertyEvaluation.objects.filter(id__in=unique_ids).order_by("id"))
+    active_rows = [ev for ev in candidates if is_evaluation_active(ev, cutoff)]
+    if not active_rows:
+        return 0
+    with _suppress_ondemand_open_geo():
+        upserted, _ = _bulk_upsert_active_chunk(
+            active_rows,
+            with_dcf_breakdown=False,
+            batch_size=max(1, int(batch_size)),
+            now=now,
+        )
+    return upserted

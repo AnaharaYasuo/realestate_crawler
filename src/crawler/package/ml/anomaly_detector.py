@@ -12,6 +12,8 @@ from typing import Any
 
 MIN_VALID_PRICE_MAN = 50.0
 MAX_VALID_PRICE_MAN = 500_000.0  # 50億円
+MAX_VALID_LAND_AREA_M2 = 100_000.0  # 10ha
+MAX_VALID_BUILDING_AREA_M2 = 50_000.0  # 5ha
 MAX_PREDICTION_RATIO = 3.0
 MIN_PREDICTION_RATIO = 0.33
 MAX_DCF_RATIO = 4.0
@@ -51,12 +53,39 @@ def _is_investment_ptype(ptype: str) -> bool:
     return any(k in low for k in ("invest", "apartment", "building"))
 
 
+def _first_positive_float(sources: tuple[Any, ...], attrs: tuple[str, ...]) -> float | None:
+    for src in sources:
+        for attr in attrs:
+            val = _to_float(_get(src, attr, None))
+            if val is not None and val > 0.0:
+                return val
+    return None
+
+
+def _check_area_outlier(prop: Any, eval_rec: Any) -> str | None:
+    land_area = _first_positive_float(
+        (eval_rec, prop),
+        ("land_area_m2", "tochiMenseki", "tochi_menseki"),
+    )
+    if land_area is not None and land_area > MAX_VALID_LAND_AREA_M2:
+        return "area_outlier"
+    bldg_area = _first_positive_float(
+        (eval_rec, prop),
+        ("building_area_m2", "tatemonoMenseki", "menseki"),
+    )
+    if bldg_area is not None and bldg_area > MAX_VALID_BUILDING_AREA_M2:
+        return "area_outlier"
+    return None
+
+
 def _check_valuation_outliers(price_man: float, eval_rec: Any) -> str | None:
     pred_man = _to_float(
         _get(eval_rec, "second_stage_predicted_price", None)
         or _get(eval_rec, "first_stage_predicted_price", None)
     )
     if pred_man is not None and pred_man > 0.0:
+        if pred_man >= MAX_VALID_PRICE_MAN:
+            return "prediction_divergence_outlier"
         pred_ratio = pred_man / price_man
         if pred_ratio > MAX_PREDICTION_RATIO or pred_ratio < MIN_PREDICTION_RATIO:
             return "prediction_divergence_outlier"
@@ -98,5 +127,9 @@ def evaluate_property_anomaly(prop: Any, eval_rec: Any) -> tuple[bool, str | Non
     if price_man is None or price_man <= MIN_VALID_PRICE_MAN or price_man >= MAX_VALID_PRICE_MAN:
         return True, "price_outlier"
 
-    reason = _check_valuation_outliers(price_man, eval_rec) or _check_yield_outlier(prop, eval_rec)
+    reason = (
+        _check_area_outlier(prop, eval_rec)
+        or _check_valuation_outliers(price_man, eval_rec)
+        or _check_yield_outlier(prop, eval_rec)
+    )
     return (True, reason) if reason else (False, None)

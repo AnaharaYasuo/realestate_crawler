@@ -94,6 +94,7 @@ def _load_pending_evaluations_with_images(
     qs = (
         PropertyEvaluation.objects.filter(
             is_published=True,
+            is_anomaly=False,
             duplicate_of__isnull=True,
             analysis_status="pending",
         )
@@ -136,6 +137,20 @@ def _resolve_property_map_for_evals(evals: list[PropertyEvaluation]) -> dict[str
         return {}
 
 
+def _sync_updated_evals_to_viewer_active(eval_ids: list[int]) -> int:
+    if not eval_ids:
+        return 0
+    try:
+        from package.ml.viewer_active_sync import sync_evaluations_to_viewer_active
+
+        synced = sync_evaluations_to_viewer_active(eval_ids)
+        logger.info("Stage 2 ViewerActiveProperty sync updated %d / %d rows.", synced, len(eval_ids))
+        return synced
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Stage 2 ViewerActiveProperty sync skipped due to error: %s", exc)
+        return 0
+
+
 def _apply_results_to_db(
     texts_by_eval_id: dict[int, str],
     *,
@@ -151,7 +166,7 @@ def _apply_results_to_db(
     eval_by_id = {ev.id: ev for ev in eval_objs}
     resolved_props = property_map if property_map is not None else _resolve_property_map_for_evals(eval_objs)
 
-    applied = 0
+    applied_eval_ids: list[int] = []
     stage2_pairs: list[tuple[PropertyEvaluation, Any]] = []
     for eval_id, resp_text in texts_by_eval_id.items():
         ev = eval_by_id.get(eval_id)
@@ -180,7 +195,7 @@ def _apply_results_to_db(
             continue
         if prop_obj is not None:
             stage2_pairs.append((ev, prop_obj))
-        applied += 1
+        applied_eval_ids.append(int(ev.id))
 
     if stage2_pairs:
         pred_updated = run_second_stage_prediction_for_evaluations(
@@ -189,7 +204,9 @@ def _apply_results_to_db(
             save=True,
         )
         logger.info("Stage 2 ML prediction updated %d / %d properties after image analysis.", pred_updated, len(stage2_pairs))
-    return applied
+    if applied_eval_ids:
+        _sync_updated_evals_to_viewer_active(applied_eval_ids)
+    return len(applied_eval_ids)
 
 
 def _load_inflight_batch_state(artifact_storage: Any) -> tuple[bool, set[int]]:

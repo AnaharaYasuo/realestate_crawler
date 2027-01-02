@@ -13,36 +13,75 @@ from package.utils.storage import get_storage_manager
 logger = logging.getLogger(__name__)
 
 
+_SYNCED_MODEL_DIRS: set[str] = set()
+
+
+def _needs_storage_sync(
+    model_dir: str,
+    existing_files: set[str],
+    required_files: tuple[str, ...] | list[str] | None,
+    force_sync: bool,
+) -> bool:
+    if force_sync:
+        return True
+    if not required_files:
+        return not existing_files
+    if all(name in existing_files for name in required_files):
+        return False
+    return model_dir not in _SYNCED_MODEL_DIRS
+
+
+def _download_missing_joblibs(
+    storage: Any,
+    model_dir: str,
+    existing_files: set[str],
+    force_sync: bool,
+) -> int:
+    files = storage.list_files("ml_models/")
+    downloaded = 0
+    for key in files:
+        if not key.endswith(".joblib"):
+            continue
+        fname = os.path.basename(key)
+        if not force_sync and fname in existing_files:
+            continue
+        storage.download_file(key, os.path.join(model_dir, fname))
+        existing_files.add(fname)
+        downloaded += 1
+    _SYNCED_MODEL_DIRS.add(model_dir)
+    return downloaded
+
+
 def ensure_models_available(
     model_dir: str | None = None,
     storage_manager_getter: Any = None,
+    *,
+    required_files: tuple[str, ...] | list[str] | None = None,
+    force_sync: bool = False,
 ) -> None:
-    """ローカルモデルディレクトリにjoblibが存在しない場合、オブジェクトストレージからダウンロード"""
+    """ローカルモデルディレクトリに不足 joblib がある場合、オブジェクトストレージから差分ダウンロード"""
     if model_dir is None:
         model_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models")
+    model_dir = os.path.abspath(model_dir)
     os.makedirs(model_dir, exist_ok=True)
 
-    existing_joblibs = [f for f in os.listdir(model_dir) if f.endswith(".joblib")]
-    if existing_joblibs:
+    existing_files = {f for f in os.listdir(model_dir) if f.endswith(".joblib")}
+    if not _needs_storage_sync(model_dir, existing_files, required_files, force_sync):
         return
 
     try:
         getter = storage_manager_getter or get_storage_manager
         storage = getter()
-        files = storage.list_files("ml_models/")
-        downloaded = 0
-        for key in files:
-            if key.endswith(".joblib"):
-                fname = os.path.basename(key)
-                local_dest = os.path.join(model_dir, fname)
-                storage.download_file(key, local_dest)
-                downloaded += 1
+        downloaded = _download_missing_joblibs(storage, model_dir, existing_files, force_sync)
         if downloaded > 0:
             logger.info("ML: Successfully downloaded %d models from storage to %s", downloaded, model_dir)
-        else:
+        elif not existing_files:
             logger.warning("ML: No models found in storage prefix 'ml_models/'")
     except Exception as e:
         logger.warning("ML: Failed to download models from storage: %s", e)
+
+
+_ORIG_ENSURE_MODELS_AVAILABLE = ensure_models_available
 
 
 class ModelRegistry:
@@ -118,6 +157,12 @@ class ModelRegistry:
             return self._load_legacy_lgb_model(ptype, stage_key)
         return None
 
+    def _ensure_files(self, *required_files: str) -> None:
+        if ensure_models_available is _ORIG_ENSURE_MODELS_AVAILABLE:
+            ensure_models_available(self.model_dir, required_files=required_files or None)
+        else:
+            ensure_models_available(self.model_dir)
+
     def models(self, ptype: str, stage: str) -> dict[str, Any]:
         """指定された種別とステージのモデル辞書を取得（初回時自動ロード）"""
         stage_key = self._normalize_stage(stage)
@@ -128,7 +173,7 @@ class ModelRegistry:
             if existing:
                 return existing
 
-            ensure_models_available(self.model_dir)
+            self._ensure_files(f"{ptype}_{stage_key}_lgb.joblib")
             loaded_dict: dict[str, Any] = {}
             for algo in ALGOS:
                 m = self._load_single_model(ptype, stage_key, algo)
@@ -156,7 +201,7 @@ class ModelRegistry:
             if self._market_master is not None:
                 return self._market_master
 
-            ensure_models_available(self.model_dir)
+            self._ensure_files("mkt_comparison_master.joblib")
             master_path = os.path.join(self.model_dir, "mkt_comparison_master.joblib")
             if os.path.exists(master_path):
                 try:
@@ -175,6 +220,7 @@ class ModelRegistry:
         s_key = "first" if "first" in stage.lower() else "second"
         with self._lock:
             if self._smearing_factors is None:
+                self._ensure_files("smearing_factors.joblib")
                 path = os.path.join(self.model_dir, "smearing_factors.joblib")
                 if os.path.exists(path):
                     try:
@@ -195,6 +241,7 @@ class ModelRegistry:
         s_key = "first" if "first" in stage.lower() else "second"
         with self._lock:
             if self._ensemble_weights is None:
+                self._ensure_files("ensemble_weights.joblib")
                 path = os.path.join(self.model_dir, "ensemble_weights.joblib")
                 if os.path.exists(path):
                     try:
@@ -237,6 +284,7 @@ class ModelRegistry:
         s_key = "first" if "first" in stage.lower() else "second"
         with self._lock:
             if self._location_encoders is None:
+                self._ensure_files("location_encoders.joblib")
                 path = os.path.join(self.model_dir, "location_encoders.joblib")
                 if os.path.exists(path):
                     try:
@@ -261,7 +309,7 @@ class ModelRegistry:
         with self._lock:
             if cache_key in self._p10_models:
                 return self._p10_models[cache_key]
-            ensure_models_available(self.model_dir)
+            self._ensure_files(f"{ptype}_{stage_key}_p10.joblib")
             m = self._load_single_model(ptype, stage_key, "p10")
             self._p10_models[cache_key] = m
             return m
@@ -271,6 +319,7 @@ class ModelRegistry:
         s_key = "first" if "first" in stage.lower() else "second"
         with self._lock:
             if self._p10_conformal is None:
+                self._ensure_files("p10_conformal.joblib")
                 path = os.path.join(self.model_dir, "p10_conformal.joblib")
                 if os.path.exists(path):
                     try:
@@ -290,6 +339,7 @@ class ModelRegistry:
 
         with self._lock:
             if self._residual_bias_corrections is None:
+                self._ensure_files("residual_bias_corrections.joblib")
                 path = os.path.join(self.model_dir, "residual_bias_corrections.joblib")
                 if os.path.exists(path):
                     try:
@@ -309,6 +359,7 @@ class ModelRegistry:
 
         with self._lock:
             if self._teacher_price_bias_corrections is None:
+                self._ensure_files("teacher_price_bias_corrections.joblib")
                 path = os.path.join(self.model_dir, "teacher_price_bias_corrections.joblib")
                 if os.path.exists(path):
                     try:
@@ -328,6 +379,8 @@ class ModelRegistry:
         """全モデルおよびマスタを事前ウォームアップ"""
         self.market_master()
         for ptype in PROPERTY_TYPES:
+            self.residual_bias_factor(ptype)
+            self.teacher_bias_factor(ptype)
             self.location_encoder(ptype, "first_stage")
             self.location_encoder(ptype, "second_stage")
             self.p10_conformal_offset(ptype, "first_stage")
