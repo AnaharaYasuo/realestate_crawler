@@ -154,7 +154,23 @@ def _get_attr(obj: Any, name: str, default: Any = None) -> Any:
     return getattr(obj, name, default)
 
 
+_AUDIT_SOURCES: frozenset[str] = frozenset({"both", "slack", "site"})
+
+
+def classify_teacher_lane(pickup_source: str) -> str:
+    """pickup_source を 3 レーン (pickup_audit / stage1_near_miss / random_sample) または旧 stage1_legacy へ分類する。"""
+    src = str(pickup_source or "").strip().lower()
+    if src in _AUDIT_SOURCES:
+        return "pickup_audit"
+    if src in {"stage1_near_miss", "random_sample"}:
+        return src
+    return "stage1_legacy"
+
+
 def _resolve_pickup_source(row: Any) -> str:
+    explicit_lane = str(_get_attr(row, "_teacher_lane", "") or "").strip().lower()
+    if explicit_lane in {"stage1_near_miss", "random_sample"}:
+        return explicit_lane
     is_slack = bool(_get_attr(row, "is_slack_notified", False))
     is_site = bool(_get_attr(row, "is_site_pickup", False)) or bool(
         str(_get_attr(row, "primary_pickup_track", "") or "").strip()
@@ -554,12 +570,14 @@ def summarize_teacher_feedback(records: list[TeacherFeedbackRecord]) -> dict[str
     tag_counts = Counter(tag for r in records for tag in r.reason_tags)
 
     by_source_map: dict[str, list[TeacherFeedbackRecord]] = defaultdict(list)
+    by_lane_map: dict[str, list[TeacherFeedbackRecord]] = defaultdict(list)
     by_track_map: dict[str, list[TeacherFeedbackRecord]] = defaultdict(list)
     layer_rules: dict[str, list[str]] = defaultdict(list)
     ml_overestimate_ratios: list[float] = []
 
     for rec in records:
         by_source_map[rec.pickup_source].append(rec)
+        by_lane_map[classify_teacher_lane(rec.pickup_source)].append(rec)
         by_track_map[rec.primary_track].append(rec)
         if rec.failure_layer != "NONE" and rec.suggested_rule:
             layer_rules[rec.failure_layer].append(rec.suggested_rule)
@@ -587,6 +605,7 @@ def summarize_teacher_feedback(records: list[TeacherFeedbackRecord]) -> dict[str
             for k in ("PARSER", "FILTER", "ML_OVERESTIMATE", "QUALITATIVE_RISK", "NONE")
         },
         "top_reason_tags": tag_counts.most_common(15),
+        "by_lane": {k: _summarize_group(v) for k, v in sorted(by_lane_map.items())},
         "by_source": {k: _summarize_group(v) for k, v in sorted(by_source_map.items())},
         "by_track": {k: _summarize_group(v) for k, v in sorted(by_track_map.items())},
         "action_proposals": action_proposals,
@@ -611,6 +630,10 @@ def render_feedback_markdown_report(summary: dict[str, Any]) -> str:
         lines.append(
             f"- ML予測価格 / 教師妥当価格 の平均倍率: **{summary['avg_ml_to_teacher_price_ratio']}x**"
         )
+
+    lines.extend(["", "## 1.5 レーン別 KPI (A: 本番監査 / B: ニアミス / C: ランダム)"])
+    for lane, stat in summary.get("by_lane", {}).items():
+        lines.append(f"- `{lane}`: {stat['count']} 件 / 合格率 {stat['pass_rate_pct']}%")
 
     lines.extend(["", "## 2. 抽出元別 (pickup_source)"])
     for src, stat in summary.get("by_source", {}).items():

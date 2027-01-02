@@ -455,3 +455,21 @@ Round 1〜4 反映後の教師フィードバック `PENDING` 142 件（2027-01-
    - 全 952 件の教師評価に対し、建物種別の暴走物件 **101 件**（うち `PENDING` 142 件中 **46 件**）を `WATCH` 誤遮断 **0 件（3/3 保持）** で遮断できることを確認済み。
 3. **区分マンション木造誤パース異常遮断 (`package/ml/pickup_quality_guard.py`)**:
    - `has_anomalous_dscr_or_area()` で `property_type == "mansion"` かつ `structure` が `"W"` / `"木造"` の行を `anomalous_mansion_wood_structure` として遮断する（`PENDING` 142 件中 4 件、`WATCH` 誤遮断 0 件）。
+
+---
+
+## 23. 教師シート 3 レーン分離・`bus_access` 距離検算実効化・極端割高ガード仕様 (Issue #2934)
+
+Precision（本番ピックアップ品質）と Recall（Stage 1 境界・取りこぼし監視）を分離評価しつつ、残存する `bus_access` 距離誤パースと極端割高物件を遮断する：
+
+1. **教師評価シート 3 レーン分離 (`package/ml/teacher_feedback.py`, `scripts/ops/export_pickups_to_sheet.py`)**:
+   - 既存 25 列（A〜Y）契約を維持したまま、`pickup_source`（C 列）で以下の 3 レーンを明確に分離する：
+     - **A. 本番ピックアップ監査 (`pickup_audit`: `both` / `slack` / `site`)**: 品質ガードを通過した本番ピックアップ物件の適合率（Precision）を監査。
+     - **B. Stage 1 ニアミス落ち (`stage1_near_miss`)**: 非ピックアップ物件のうち `p10_discount_pct` が `[-15.0, 10.0)` の境界付近物件を抽出し、過剰足切り（Recall 低下）を監視。
+     - **C. 少量ランダム (`random_sample`)**: `is_anomaly=False` のアクティブ物件からランダム抽出し、選択バイアス防止・正例探索に活用。
+   - `summarize_teacher_feedback()` および `render_feedback_markdown_report()` に `by_lane`（`pickup_audit` / `stage1_near_miss` / `random_sample` / `stage1_legacy`）集計を追加し、本番適合率が他レーンで希釈されないようにする。
+   - `export_pickups_to_sheet.py` に `--near-miss-limit`（既定 70）/ `--random-limit`（既定 30）を追加し、`pickup_audit` 候補にも `detect_pickup_quality_exclusion()` を適用する。
+2. **`bus_access` 距離検算の実効化 (`package/ml/pickup_quality_guard.py`)**:
+   - `resolve_station_straight_distance_m(row)` を追加し、`station_straight_distance_m` 未設定時でも `latitude` / `longitude` と `station_lat` / `station_lng` が存在すれば Haversine 直線距離（m）を算出して `detect_walk_distance_mismatch()` を実効化する。
+3. **極端割高ピックアップ遮断 (`package/ml/pickup_quality_guard.py`)**:
+   - `detect_extreme_overpriced_pickup(row)` を追加し、`primary_pickup_track == "high_cf"` を除く物件で `p10_discount_pct < -50.0` または `price_man > predicted_price_man * 1.3` を `extreme_overpriced_pickup` として遮断する（Golden Set `WATCH` 3/3 保持）。

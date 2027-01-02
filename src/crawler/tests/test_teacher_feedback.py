@@ -300,8 +300,20 @@ def test_select_pickup_rows_preserves_stage2_completed_priority():
 def test_fetch_pickup_candidates_excludes_existing_ids_in_both_queries(monkeypatch):
     from scripts.ops import export_pickups_to_sheet
 
-    row_done = _make_active_row(evaluation_id=101, is_slack_notified=False, is_site_pickup=False, p10_discount_pct=10.0)
-    row_todo = _make_active_row(evaluation_id=102, is_slack_notified=False, is_site_pickup=False, p10_discount_pct=30.0)
+    row_done = _make_active_row(
+        evaluation_id=101,
+        is_slack_notified=False,
+        is_site_pickup=False,
+        p10_discount_pct=10.0,
+        expected_net_yield_pct=5.5,
+    )
+    row_todo = _make_active_row(
+        evaluation_id=102,
+        is_slack_notified=False,
+        is_site_pickup=False,
+        p10_discount_pct=30.0,
+        expected_net_yield_pct=5.5,
+    )
     row_existing = _make_active_row(evaluation_id=999, is_slack_notified=True, is_site_pickup=True, p10_discount_pct=50.0)
     excluded_calls = []
 
