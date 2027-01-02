@@ -418,3 +418,24 @@ Issue `#2864`（PR `#2865`）による有界クエリ化・`fallback_stage1_rows
 4. **Stage 2 推論時 P10 上限クランプ (`package/ml/evaluation/stage2_inference.py`)**:
    - `_apply_stage2_p10_fields()` で `p10_val > pred2` の推論結果を受け取った場合は Stage 1 不確実性へフォールバックせず `bounded_p10 = min(p10_val, pred2)` にクランプし、`prediction_uncertainty_ratio = 0.0` と整合 `p10_discount_pct` を保存する。
 
+---
+
+## 21. 価格改定時の P10 割安率・一次合否自動再計算および `second_stage_predicted_price=0` 汚染防止仕様 (Issue #2920)
+
+本番 DB 調査により、`viewer_active_property` の全 `p10_discount_pct` 不整合 **1,487 / 1,487 件（100%）**・`property_evaluation` の **1,523 / 1,523 件（100%）** が「価格改定後・未再評価（`latest_price_changed_at > analyzed_at`）」で発生し、さらに `property_evaluation` に `second_stage_predicted_price = 0` のレガシー・推論失敗プレースホルダーが **20,067 件** 残存していることが確認された。以下で根本対処する：
+
+1. **価格改定時の自動再計算 (`package/ml/evaluation_ssot.py`)**:
+   - `_recompute_p10_and_stage1_pass_on_price_change(ev, new_man)` を追加し、`_apply_price_revision_to_eval()` 内で `ev.price_man = new_man` 更新直後に呼び出す。
+   - **P10 割安率 (`p10_discount_pct`)**: `resolve_effective_p10_price_man(ev)` で有効 P10 価格（Stage 2 完了時は Stage 2 基準、未完了時は `first_stage_p10_price`）を取得し、`_compute_p10_discount_pct(new_man, eff_p10)` を再計算・設定する。
+   - **一次合格フラグ (`is_first_stage_passed`)**: `is_anomaly=True` の場合は常に `False` を維持し、それ以外は `_check_first_stage_passed()` と同一基準（`first_stage_p10_price > 0` なら `first_stage_p10_price >= new_man`、なければ `first_stage_predicted_price >= new_man`）で再判定する（値上げによる陳腐化合格と値下げによる取りこぼしを双方防止）。
+   - `touch_evaluations_price_changed()` の `bulk_update` 対象に `p10_discount_pct` と `is_first_stage_passed` を追加する。
+
+2. **`ViewerActiveProperty` 同期時の常時再算出 (`package/ml/viewer_active_sync.py`)**:
+   - `_resolve_active_p10_discount_pct(price_man, stored_p10_disc, p10_man)` は、Stage 2 / Stage 1 を問わず `price_man > 0` かつ `p10_man > 0` で `_compute_p10_discount_pct(price_man, p10_man)` が算出できる場合は常に算出値を優先し、算出不能（`None`）の場合のみ `stored_p10_disc` にフォールバックする。
+   - `_ActiveRowFingerprint` の差分検知（`_has_valuation_drift()`）により、既存の陳腐化 `p10_discount_pct` 行も自動修復される。
+
+3. **`second_stage_predicted_price <= 0` 汚染防止 (`package/api/api.py`, `routes/evaluation_routes.py`, `scripts/debug_tools/evaluate_all_properties.py`)**:
+   - `package/api/api.py`: `_positive_stage2_price_or_none()` および `_has_valid_stage2_prediction()` を導入し、インライン Stage 2 推論で `price_stage2 <= 0` の場合は `None` を保存する。また既存評価のスキップ判定（L3285）は `is not None` ではなく `> 0` 判定とし、過去の `0` 汚染行が永久スキップされないようにする。
+   - `routes/evaluation_routes.py`: `_lookup_cached_evaluation()` で `second_stage_predicted_price <= 0` を未算出とみなし `first_pred` にフォールバックする。
+   - `scripts/debug_tools/evaluate_all_properties.py`: 非正 `pred2`（`<= 0`）を `None` として保存する。
+

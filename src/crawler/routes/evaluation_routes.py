@@ -861,7 +861,8 @@ def _lookup_cached_evaluation(url: str, force_refresh: bool, property_type_hint:
     prop_info = _fetch_cached_property_info(url, route)
 
     first_pred = int(eval_record.first_stage_predicted_price)
-    second_pred = int(eval_record.second_stage_predicted_price) if eval_record.second_stage_predicted_price is not None else first_pred
+    raw_second = eval_record.second_stage_predicted_price
+    second_pred = int(raw_second) if (raw_second is not None and raw_second > 0) else first_pred
     asking_price = prop_info.get("price")
     price_gap, ratio, is_bargain = _calculate_prediction_metrics(first_pred, asking_price)
 
