@@ -187,10 +187,11 @@ def build_active_property_defaults(
 
     is_notified = bool(getattr(ev, "is_slack_notified", False))
     normalized_tracks, primary_track = _extract_pickup_tracks(ev, is_notified)
+    normalized_ptype = normalize_viewer_property_type(ev.property_type, prop)
 
     defaults: dict[str, Any] = {
         "company": _to_str(ev.company, 50).lower(),
-        "property_type": normalize_viewer_property_type(ev.property_type, prop),
+        "property_type": normalized_ptype,
         "property_id": ev.property_id,
         "property_name": _to_str(ev.property_name, 255),
         "page_url": _to_str(ev.property_url, 500),
@@ -203,7 +204,7 @@ def build_active_property_defaults(
         "walk_min": ev.walk_min,
         "station_passenger_volume": ev.station_passenger_volume,
         "structure": _to_str(ev.structure, 16),
-        "age_years": ev.age_years,
+        "age_years": None if normalized_ptype == "tochi" else ev.age_years,
         "units": ev.units,
         "land_area_m2": ev.land_area_m2,
         "building_area_m2": ev.building_area_m2,

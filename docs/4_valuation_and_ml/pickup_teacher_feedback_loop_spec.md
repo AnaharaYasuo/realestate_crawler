@@ -441,7 +441,42 @@ Issue `#2864`（PR `#2865`）による有界クエリ化・`fallback_stage1_rows
 
 ---
 
-## 22. 補助一次評価経路の P10 基準・異常値除外 SSOT 統一仕様 (Issue #2933)
+## 22. `tochi` の旧 `築20年` 残存抑止・建物 ML 過大暴走 (>2.0x) ガード・区分木造異常遮断仕様 (Issue #2927)
+
+Round 1〜4 反映後の教師フィードバック `PENDING` 142 件（2027-01-02 分）の実データ分析により、以下の 3 点が引き続き混入していたため根本抑止する：
+
+1. **`tochi` の旧 `age_years`（`築20年`）残存抑止 (`package/ml/viewer_active_sync.py`, `package/ml/teacher_feedback.py`)**:
+   - `viewer_active_sync.py`: `build_active_property_defaults()` で `property_type == "tochi"` の場合は `ev.age_years` の旧 DB 値をコピーせず常に `None` へ正規化する。
+   - `teacher_feedback.py`: `_collect_spec_parts()` で `property_type == "tochi"` の場合は `age_years` が非 `None` でも `築{age}年` を出力しない。
+2. **建物種別の極端な ML 過大暴走ガード (`package/ml/pickup_quality_guard.py`)**:
+   - `MAX_BUILDING_ML_TO_PRICE_RATIO = 2.0` を定義し、`detect_extreme_ml_overestimate_risk(row)` を追加する。
+   - 建物種別（`tochi` 以外）で `predicted_price_man > price_man * 2.0` の暴走予測を `extreme_ml_overestimate(X.XXx)` として `detect_pickup_quality_exclusion()` で共通遮断する。
+   - `tochi` は Golden Set の `WATCH`（`evaluation_id=510249`, `2.59x`）を保持するため本上限の対象外とする。
+   - 全 952 件の教師評価に対し、建物種別の暴走物件 **101 件**（うち `PENDING` 142 件中 **46 件**）を `WATCH` 誤遮断 **0 件（3/3 保持）** で遮断できることを確認済み。
+3. **区分マンション木造誤パース異常遮断 (`package/ml/pickup_quality_guard.py`)**:
+   - `has_anomalous_dscr_or_area()` で `property_type == "mansion"` かつ `structure` が `"W"` / `"木造"` の行を `anomalous_mansion_wood_structure` として遮断する（`PENDING` 142 件中 4 件、`WATCH` 誤遮断 0 件）。
+
+---
+
+## 23. 教師シート 3 レーン分離・`bus_access` 距離検算実効化・極端割高ガード仕様 (Issue #2934)
+
+Precision（本番ピックアップ品質）と Recall（Stage 1 境界・取りこぼし監視）を分離評価しつつ、残存する `bus_access` 距離誤パースと極端割高物件を遮断する：
+
+1. **教師評価シート 3 レーン分離 (`package/ml/teacher_feedback.py`, `scripts/ops/export_pickups_to_sheet.py`)**:
+   - 既存 25 列（A〜Y）契約を維持したまま、`pickup_source`（C 列）で以下の 3 レーンを明確に分離する：
+     - **A. 本番ピックアップ監査 (`pickup_audit`: `both` / `slack` / `site`)**: 品質ガードを通過した本番ピックアップ物件の適合率（Precision）を監査。
+     - **B. Stage 1 ニアミス落ち (`stage1_near_miss`)**: 非ピックアップ物件のうち `p10_discount_pct` が `[-15.0, 10.0)` の境界付近物件を抽出し、過剰足切り（Recall 低下）を監視。
+     - **C. 少量ランダム (`random_sample`)**: `is_anomaly=False` のアクティブ物件からランダム抽出し、選択バイアス防止・正例探索に活用。
+   - `summarize_teacher_feedback()` および `render_feedback_markdown_report()` に `by_lane`（`pickup_audit` / `stage1_near_miss` / `random_sample` / `stage1_legacy`）集計を追加し、本番適合率が他レーンで希釈されないようにする。
+   - `export_pickups_to_sheet.py` に `--near-miss-limit`（既定 70）/ `--random-limit`（既定 30）を追加し、`pickup_audit` 候補にも `detect_pickup_quality_exclusion()` を適用する。
+2. **`bus_access` 距離検算の実効化 (`package/ml/pickup_quality_guard.py`)**:
+   - `resolve_station_straight_distance_m(row)` を追加し、`station_straight_distance_m` 未設定時でも `latitude` / `longitude` と `station_lat` / `station_lng` が存在すれば Haversine 直線距離（m）を算出して `detect_walk_distance_mismatch()` を実効化する。
+3. **極端割高ピックアップ遮断 (`package/ml/pickup_quality_guard.py`)**:
+   - `detect_extreme_overpriced_pickup(row)` を追加し、`primary_pickup_track == "high_cf"` を除く物件で `p10_discount_pct < -50.0` または `price_man > predicted_price_man * 1.3` を `extreme_overpriced_pickup` として遮断する（Golden Set `WATCH` 3/3 保持）。
+
+---
+
+## 24. 補助一次評価経路の P10 基準・異常値除外 SSOT 統一仕様 (Issue #2933)
 
 通常スケジュール外・既定無効の以下 3 経路に残存していた旧一次合否ルール（点予測 `pred >= ask`・異常値未除外）を共通ヘルパー `apply_stage1_prediction_fields()` へ統一し、全評価経路で 100% 同一の P10 基準・異常値除外 SSOT を強制する：
 
