@@ -155,6 +155,15 @@ flowchart TD
 
 ---
 
+## 9. 健美家画像取得のクローラー共通化とボット認証画面検知（Issue #2862）
+
+- **健美家の取得経路共通化**: `fetch_stage2_property_images.py` の `_fetch_kenbiya_html_via_parser()` が `KenbiyaParserBase._getContent()` を直接共用する。
+  - プロキシルーティング（`KENBIYA_LIST_PROXY` / `KENBIYA_DETAIL_PROXY`）・PPPoE IP ローテーション・レート制御（`resolve_min_interval_sec` / `kenbiya_rate_limit.json`）・Playwright WAF Cookie 再利用・`curl_cffi` TLS インパーソネーション・429/503 リカバリーをクローリング側と同一コードで共有する。
+  - `ListingEndedException` → `404`、`RateLimitedException` → `429`、`ServerBusyException` → `503` にマッピングする。
+- **ボット認証画面の誤完了防止**: `is_bot_challenge_html()` で `【アットホーム】認証中` / `Click to verify` 等を検知した場合、`no_images` 完了にせず `image_fetch_status='fetch_failed'`（`bot_challenge_detected`、`pending` 維持）とする。
+
+---
+
 ## 8. Gemini v1 API 互換化・Batch Files API 化および Cloud Run 再クロール WAF 除外（Issue #2849, #2850）
 
 - **`realestate-stage2-image-batch-prod`（Issue #2849）**:
