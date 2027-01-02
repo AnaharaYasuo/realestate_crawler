@@ -10,6 +10,7 @@ import os
 import sys
 import time
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any
 
 import pandas as pd
@@ -288,6 +289,15 @@ def _update_teacher_bias_from_oof(
     return matched
 
 
+@dataclass
+class DailyFeedbackContext:
+    """日次・教師フィードバック学習コンテキスト (Issue #2940 / Sonar S107 準拠)。"""
+
+    error_feedback_map: dict[str, float] | None = None
+    teacher_records: list[dict[str, Any]] | None = None
+    all_teacher_bias: dict[str, Any] | None = None
+
+
 def train_property_type(
     ptype: str,
     features_iterator: Any,
@@ -299,13 +309,14 @@ def train_property_type(
     all_location_encoders: dict[str, Any] | None = None,
     all_p10_conformal: dict[str, Any] | None = None,
     on_stream_consumed: Any = None,
-    error_feedback_map: dict[str, float] | None = None,
     champion_metrics: dict[str, Any] | None = None,
     updated_champion_metrics: dict[str, Any] | None = None,
-    teacher_records: list[dict[str, Any]] | None = None,
-    all_teacher_bias: dict[str, Any] | None = None,
+    feedback_context: DailyFeedbackContext | None = None,
 ) -> dict[str, Any]:
     """単一種別のデータクレンジング、一次/二次アンサンブル学習、モデル保存を実行"""
+    error_feedback_map = feedback_context.error_feedback_map if feedback_context else None
+    teacher_records = feedback_context.teacher_records if feedback_context else None
+    all_teacher_bias = feedback_context.all_teacher_bias if feedback_context else None
     ptype_start = time.perf_counter()
     mem_start_bytes, _, _ = _read_host_memory_fallback()
     mem_start_mb = round(mem_start_bytes / (1024 * 1024), 1)
@@ -548,11 +559,13 @@ def run_training(
                 all_location_encoders=all_location_encoders,
                 all_p10_conformal=all_p10_conformal,
                 on_stream_consumed=_release_eval_caches if is_last_type else None,
-                error_feedback_map=error_feedback_map,
                 champion_metrics=existing_champion_metrics,
                 updated_champion_metrics=updated_champion_metrics,
-                teacher_records=ptype_teacher_records,
-                all_teacher_bias=all_teacher_bias,
+                feedback_context=DailyFeedbackContext(
+                    error_feedback_map=error_feedback_map,
+                    teacher_records=ptype_teacher_records,
+                    all_teacher_bias=all_teacher_bias,
+                ),
             )
             if summary.get("used_dummy"):
                 any_dummy_used = True

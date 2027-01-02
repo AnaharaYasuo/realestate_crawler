@@ -133,32 +133,51 @@ def _compute_lgbm_shap_axis_map(
     """ローカル/キャッシュ済み LightGBM モデルが利用可能な場合のみ TreeSHAP 12 軸寄与を算出する。"""
     shap_map: dict[int, np.ndarray] = {}
     try:
-        from package.ml.features import FEATURE_SETS
-        from package.ml.features.builder import build_features_batch
-        from package.ml.features.preprocessing import prepare_df_features
+        from package.ml.features import FEATURE_SETS, build_features_batch
+        from package.ml.inference.ensemble import align_features
         from package.ml.inference.model_registry import ModelRegistry
+        from package.ml.inference.predictor import (
+            _enrich_inference_df_with_location_encoder,
+            attach_image_scores,
+            prepare_df_features,
+        )
         from package.models.evaluation import PropertyEvaluation
         from scripts.ops.send_recommendations import batch_resolve_properties
 
         reg = ModelRegistry(model_dir=model_dir)
         eids = [int(r["evaluation_id"]) for r in records if r.get("evaluation_id") is not None]
         eval_objs = list(PropertyEvaluation.objects.filter(id__in=eids))
-        prop_by_eid = batch_resolve_properties(eval_objs) if eval_objs else {}
-        if not prop_by_eid:
+        eval_by_eid = {int(e.id): e for e in eval_objs}
+        prop_by_url = batch_resolve_properties(eval_objs) if eval_objs else {}
+        if not prop_by_url:
             return shap_map
 
-        by_group: dict[tuple[str, str], list[tuple[int, Any]]] = {}
+        by_group: dict[tuple[str, str], list[tuple[int, Any, Any]]] = {}
         for rec in records:
             eid = int(rec["evaluation_id"])
-            prop = prop_by_eid.get(eid)
+            ev = eval_by_eid.get(eid)
+            url = (ev.property_url if ev else None) or rec.get("property_url") or ""
+            prop = prop_by_url.get(url)
             if prop is None:
                 continue
             norm_pt = normalize_ml_property_type(rec.get("property_type") or "")
             stage_key = "second" if rec.get("latest_eval_stage") == "stage2" else "first"
-            by_group.setdefault((norm_pt, stage_key), []).append((eid, prop))
+            by_group.setdefault((norm_pt, stage_key), []).append((eid, prop, ev))
 
         for (norm_pt, stage_key), pairs in by_group.items():
-            _fill_group_shap(reg, norm_pt, stage_key, pairs, FEATURE_SETS, build_features_batch, prepare_df_features, shap_map)
+            _fill_group_shap(
+                reg,
+                norm_pt,
+                stage_key,
+                pairs,
+                FEATURE_SETS,
+                build_features_batch,
+                _enrich_inference_df_with_location_encoder,
+                attach_image_scores,
+                prepare_df_features,
+                align_features,
+                shap_map,
+            )
     except Exception as exc:  # noqa: BLE001
         logger.info("TreeSHAP axis extraction skipped (fallback to teacher axes): %s", exc)
     return shap_map
@@ -168,10 +187,13 @@ def _fill_group_shap(
     reg: Any,
     norm_pt: str,
     stage_key: str,
-    pairs: list[tuple[int, Any]],
+    pairs: list[tuple[int, Any, Any]],
     feature_sets: dict[str, Any],
     build_features_batch: Any,
+    enrich_loc_fn: Any,
+    attach_image_scores_fn: Any,
     prepare_df_features: Any,
+    align_features_fn: Any,
     shap_map: dict[int, np.ndarray],
 ) -> None:
     models = reg.models(norm_pt, f"{stage_key}_stage")
@@ -179,13 +201,21 @@ def _fill_group_shap(
     fcols = feature_sets.get(norm_pt, {}).get(stage_key, [])
     if lgb_model is None or not fcols:
         return
-    props = [p for _, p in pairs]
+    props = [p for _, p, _ in pairs]
     feats = build_features_batch(props, norm_pt, mkt_comparison_master=reg.market_master())
-    df = prepare_df_features(feats, fcols)
-    contribs = np.asarray(lgb_model.predict(df, pred_contrib=True), dtype=np.float64)
-    for idx, (eid, _prop) in enumerate(pairs):
-        row_vals = contribs[idx, : len(fcols)]
-        shap_map[eid] = aggregate_shap_to_axis_vector(fcols, row_vals)
+    if stage_key == "second":
+        interior_scores = [getattr(ev, "interior_score", None) for _, _, ev in pairs]
+        layout_scores = [getattr(ev, "layout_score", None) for _, _, ev in pairs]
+        attach_image_scores_fn(feats, list(range(len(pairs))), interior_scores, layout_scores)
+    loc_enc = reg.location_encoder(norm_pt, f"{stage_key}_stage")
+    raw_df = enrich_loc_fn(feats, norm_pt, loc_enc)
+    df = prepare_df_features(raw_df, fcols)
+    df_aligned = align_features_fn(df, lgb_model)
+    used_cols = list(df_aligned.columns)
+    contribs = np.asarray(lgb_model.predict(df_aligned, pred_contrib=True), dtype=np.float64)
+    for idx, (eid, _prop, _ev) in enumerate(pairs):
+        row_vals = contribs[idx, : len(used_cols)]
+        shap_map[eid] = aggregate_shap_to_axis_vector(used_cols, row_vals)
 
 
 def _load_records_from_sheet(client: GoogleSheetsClient) -> tuple[list[dict[str, Any]], list[list[Any]]]:
@@ -328,7 +358,7 @@ def _build_summary_kpi_repair_updates(client: GoogleSheetsClient) -> list[tuple[
                 f"summary_kpi!A{start}:C{start+2}",
                 [
                     ["最新モデル残差サマリー (AB〜AG同期)", "値", "備考"],
-                    ["最新乖離率 中央値 (%)", '=IFERROR(MEDIAN(ARRAYFORMULA(ABS(review_queue!AE2:AE))),0)', "ABS(latest_gap_vs_teacher_pct)"],
+                    ["最新乖離率 中央値 (%)", '=IFERROR(MEDIAN(ARRAYFORMULA(IF(ISNUMBER(review_queue!AE2:AE),ABS(review_queue!AE2:AE),""))),0)', "ABS(latest_gap_vs_teacher_pct)"],
                     ["最新過大予測件数 (>+20%)", '=COUNTIF(review_queue!AE2:AE,">20")', "再評価後も+20%超の物件数"],
                 ],
             )

@@ -16,6 +16,8 @@ import datetime
 import json
 import logging
 import math
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
@@ -698,16 +700,39 @@ class GoogleSheetsClient:
             creds.refresh(Request())
         return str(creds.token)
 
+    _RETRYABLE_HTTP_CODES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
+
+    def _is_retryable_request_error(self, exc: Exception) -> bool:
+        if isinstance(exc, urllib.error.HTTPError):
+            return exc.code in self._RETRYABLE_HTTP_CODES
+        return isinstance(exc, urllib.error.URLError)
+
     def _request_json(self, method: str, url: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
-        token = self._get_access_token()
         data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json; charset=utf-8",
-        }
-        req = urllib.request.Request(url, data=data, headers=headers, method=method)
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        max_attempts = 4
+        for attempt in range(max_attempts):
+            token = self._get_access_token()
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json; charset=utf-8",
+            }
+            req = urllib.request.Request(url, data=data, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except (urllib.error.HTTPError, urllib.error.URLError) as exc:
+                if not self._is_retryable_request_error(exc) or attempt == max_attempts - 1:
+                    raise
+                wait_sec = 1.0 * (2**attempt)
+                logger.warning(
+                    "Google Sheets API transient error (attempt %d/%d): %s; retrying in %.1fs",
+                    attempt + 1,
+                    max_attempts,
+                    exc,
+                    wait_sec,
+                )
+                time.sleep(wait_sec)
+        raise RuntimeError("Google Sheets API retry loop exited unexpectedly")
 
     def read_values(self, range_a1: str) -> list[list[Any]]:
         encoded = urllib.parse.quote(range_a1, safe="!:'")

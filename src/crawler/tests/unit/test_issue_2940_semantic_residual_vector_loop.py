@@ -9,7 +9,7 @@ import datetime
 import math
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pandas as pd
@@ -382,3 +382,101 @@ def test_pipeline_step55_spec_and_skill_v2_wiring(monkeypatch):
     skill = (REPO_ROOT / ".agents/skills/pickup-teacher-loop/SKILL.md").read_text(encoding="utf-8")
     assert "residual_clusters" in skill
     assert "sync_teacher_residual_vectors.py" in skill
+
+
+def test_train_property_type_param_limit_and_feedback_context():
+    import inspect
+
+    params = inspect.signature(pipeline.train_property_type).parameters
+    assert len(params) <= 13
+    assert "feedback_context" in params
+    ctx = pipeline.DailyFeedbackContext(error_feedback_map={"u": 0.5}, teacher_records=[], all_teacher_bias={})
+    assert ctx.error_feedback_map == {"u": 0.5}
+
+
+def test_sheets_client_retries_transient_503():
+    import io
+    import json
+    import urllib.error
+
+    client = GoogleSheetsClient("sheet-retry-test")
+    calls = {"n": 0}
+
+    class _FakeResp:
+        def __enter__(self):
+            return io.BytesIO(json.dumps({"values": [["ok"]]}).encode("utf-8"))
+
+        def __exit__(self, *args):
+            return False
+
+    def _fake_urlopen(req, timeout=30):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise urllib.error.HTTPError(req.full_url, 503, "Service Unavailable", hdrs=None, fp=None)
+        return _FakeResp()
+
+    with (
+        patch.object(client, "_get_access_token", return_value="tok"),
+        patch("urllib.request.urlopen", side_effect=_fake_urlopen),
+        patch("package.ml.teacher_feedback.time.sleep") as mock_sleep,
+    ):
+        res = client.read_values("summary_kpi!A1:A1")
+
+    assert res == [["ok"]]
+    assert calls["n"] == 2
+    mock_sleep.assert_called_once_with(1.0)
+
+
+def test_summary_kpi_median_uses_isnumber_guard():
+    client = GoogleSheetsClient("sheet-kpi-test")
+    with patch.object(client, "read_values", return_value=[["header"]] * 21):
+        updates = sync_cli._build_summary_kpi_repair_updates(client)
+    flat_values = [cell for _, grid in updates for row in grid for cell in row]
+    assert any("ISNUMBER(review_queue!AE2:AE)" in str(v) for v in flat_values)
+
+
+def test_compute_lgbm_shap_axis_map_resolves_by_property_url():
+    import pandas as pd
+
+    fake_eval = SimpleNamespace(
+        id=101,
+        property_url="https://example.com/m/101",
+        interior_score=0.8,
+        layout_score=0.7,
+    )
+    fake_prop = SimpleNamespace(url="https://example.com/m/101")
+    fake_lgb = MagicMock()
+    fake_lgb.predict.return_value = np.array([[0.35, -0.10, 0.0]])
+    fake_reg = MagicMock()
+    fake_reg.models.return_value = {"lgb": fake_lgb}
+    fake_reg.market_master.return_value = {}
+    fake_reg.location_encoder.return_value = None
+
+    mock_pe = MagicMock()
+    mock_pe.objects.filter.return_value = [fake_eval]
+    mock_feats = [{"area": 65.0, "img_kitchen_modernity": 0.9}]
+    fake_df = pd.DataFrame([{"area": 65.0, "img_kitchen_modernity": 0.9}])
+
+    with (
+        patch("package.models.evaluation.PropertyEvaluation", mock_pe),
+        patch("scripts.ops.send_recommendations.batch_resolve_properties", return_value={fake_eval.property_url: fake_prop}),
+        patch("package.ml.inference.model_registry.ModelRegistry", return_value=fake_reg),
+        patch("package.ml.features.FEATURE_SETS", {"mansion": {"second": ["area", "img_kitchen_modernity"]}}),
+        patch("package.ml.features.build_features_batch", return_value=mock_feats),
+        patch("package.ml.inference.predictor.attach_image_scores") as mock_attach,
+        patch("package.ml.inference.predictor._enrich_inference_df_with_location_encoder", return_value=fake_df),
+        patch("package.ml.inference.predictor.prepare_df_features", return_value=fake_df),
+        patch("package.ml.inference.ensemble.align_features", return_value=fake_df) as mock_align,
+    ):
+        shap_map = sync_cli._compute_lgbm_shap_axis_map(
+            [{"evaluation_id": 101, "property_type": "mansion", "property_url": fake_eval.property_url, "latest_eval_stage": "stage2"}],
+            model_dir="/tmp/models",
+        )
+
+    assert 101 in shap_map
+    assert shap_map[101].shape == (len(trv.SEMANTIC_RESIDUAL_AXES),)
+    assert np.linalg.norm(shap_map[101]) > 0
+    mock_attach.assert_called_once()
+    mock_align.assert_called_once()
+    assert fake_lgb.predict.call_args.kwargs.get("pred_contrib") is True
+
