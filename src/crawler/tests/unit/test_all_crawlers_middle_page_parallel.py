@@ -303,10 +303,10 @@ class TestAllCrawlersMiddlePageParallel(unittest.TestCase):
         area_inst = ParseMitsuiMansionAreaFuncAsync()
         self.assertEqual(area_inst._getPararellLimit(), 3)
 
-        # 詳細ページクラス（ParseDetailPageAsyncBase）はWAFキャップ（mitsui=3）が適用される
+        # 詳細ページクラス（ParseDetailPageAsyncBase）は AdaptiveConcurrencyController とサイトキャップ（mitsui=8）が適用される
         detail_inst = ParseMitsuiMansionDetailFuncAsync()
         self.assertIsInstance(detail_inst, ParseDetailPageAsyncBase)
-        self.assertEqual(detail_inst._getPararellLimit(), 3)
+        self.assertEqual(detail_inst._getPararellLimit(), 8)
 
 
 if __name__ == "__main__":
