@@ -1122,6 +1122,14 @@ resource "google_cloud_run_v2_job" "stage2_image_batch_job" {
           name  = "SLACK_DEV_CHANNEL"
           value = "C0BKBHWD26T"
         }
+        env {
+          name  = "PROXYSQL_INSTANCE_NAME"
+          value = google_compute_instance.proxysql_instance.name
+        }
+        env {
+          name  = "PROXYSQL_ZONE"
+          value = google_compute_instance.proxysql_instance.zone
+        }
       }
     }
   }
@@ -1148,6 +1156,7 @@ resource "google_cloud_run_v2_job" "teacher_sheet_export_job" {
     google_compute_address.proxysql_ip,
     google_compute_subnetwork.subnet,
     google_secret_manager_secret_version.db_password_version,
+    google_secret_manager_secret_version.teacher_feedback_sheet_id_version,
     google_secret_manager_secret_iam_member.secret_accessor
   ]
 
@@ -1167,7 +1176,7 @@ resource "google_cloud_run_v2_job" "teacher_sheet_export_job" {
 
       containers {
         image   = "python:3.11-slim"
-        command = ["python", "src/crawler/scripts/ops/export_pickups_to_sheet.py", "--limit", "200"]
+        command = ["python", "src/crawler/scripts/ops/export_pickups_to_sheet.py", "--slack-limit", "40", "--site-limit", "160"]
 
         resources {
           limits = {
@@ -1207,6 +1216,23 @@ resource "google_cloud_run_v2_job" "teacher_sheet_export_job" {
         env {
           name  = "CONN_MAX_AGE"
           value = "0"
+        }
+        env {
+          name  = "PROXYSQL_INSTANCE_NAME"
+          value = google_compute_instance.proxysql_instance.name
+        }
+        env {
+          name  = "PROXYSQL_ZONE"
+          value = google_compute_instance.proxysql_instance.zone
+        }
+        env {
+          name = "TEACHER_FEEDBACK_SHEET_ID"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.teacher_feedback_sheet_id_secret.secret_id
+              version = "latest"
+            }
+          }
         }
         env {
           name = "DB_PASSWORD"

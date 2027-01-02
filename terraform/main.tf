@@ -62,7 +62,8 @@ resource "google_project_service" "enabled_services" {
     "billingbudgets.googleapis.com",
     "monitoring.googleapis.com",
     "logging.googleapis.com",
-    "workflows.googleapis.com"
+    "workflows.googleapis.com",
+    "sheets.googleapis.com"
   ])
 
 

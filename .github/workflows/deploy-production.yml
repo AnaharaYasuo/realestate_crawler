@@ -203,6 +203,23 @@ jobs:
             echo "::notice::realestate-stage2-image-batch-prod not yet provisioned by Terraform; skipping update."
           fi
 
+      - name: Update Teacher Sheet Export Job Image
+        run: |
+          if gcloud run jobs describe realestate-teacher-sheet-export-prod --region=asia-northeast1 >/dev/null 2>&1; then
+            gcloud run jobs update realestate-teacher-sheet-export-prod \
+              --image=asia-northeast1-docker.pkg.dev/sumifu/realestate-crawler-prod/crawler:${{ github.sha }} \
+              --command=python,src/crawler/scripts/ops/export_pickups_to_sheet.py \
+              --args=--slack-limit,40,--site-limit,160 \
+              --max-retries=0 \
+              --cpu=1 \
+              --memory=1Gi \
+              --task-timeout=600s \
+              --update-env-vars=APP_GIT_SHA=${{ github.sha }} \
+              --region=asia-northeast1
+          else
+            echo "::notice::realestate-teacher-sheet-export-prod not yet provisioned by Terraform; skipping update."
+          fi
+
       - name: Trigger Anomaly Recrawl Workflow on Parser or Selector Changes
         run: |
           CHANGED_FILES=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || true)
