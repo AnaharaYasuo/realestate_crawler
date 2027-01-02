@@ -11,9 +11,18 @@ LOCAL_IMAGE_FETCH_COMPANIES: frozenset[str] = frozenset(
 )
 
 
+# Companies whose detail HTML requires Playwright/residential crawl caching (avoid direct HTTP fetching in Stage 2 batch) (Issue #2868)
+CACHE_ONLY_IMAGE_FETCH_COMPANIES: frozenset[str] = frozenset({"athome", "homes", "smtrc"})
+
+
 def is_local_image_fetch_company(company: str | None) -> bool:
     """ローカル端末での画像取得が必要な会社/ポータルかを判定する (Issue #2812)。"""
     return str(company or "").strip().lower() in LOCAL_IMAGE_FETCH_COMPANIES
+
+
+def is_cache_only_image_fetch_company(company: str | None) -> bool:
+    """通常クロール時の PropertyImageSource キャッシュを優先し、直 HTTP HTML 取得を行わない会社かを判定する (Issue #2868)。"""
+    return str(company or "").strip().lower() in CACHE_ONLY_IMAGE_FETCH_COMPANIES
 
 
 def is_cloud_environment() -> bool:

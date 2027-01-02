@@ -42,7 +42,11 @@ from PIL import Image
 
 from package.models.evaluation import PropertyEvaluation, PropertyImage, PropertyImageSource
 from package.utils.batch_image_pipeline import DELIVERABLE_ANALYSIS_STATUS
-from package.utils.crawl_jobs import LOCAL_IMAGE_FETCH_COMPANIES, is_local_image_fetch_company
+from package.utils.crawl_jobs import (
+    LOCAL_IMAGE_FETCH_COMPANIES,
+    is_cache_only_image_fetch_company,
+    is_local_image_fetch_company,
+)
 from package.utils.image_handler import verify_image_bytes
 from package.utils.image_source_cache import extract_clean_image_candidates, save_property_image_source
 from package.utils.stage2_candidate_queue import (
@@ -224,6 +228,9 @@ def _resolve_image_candidates_with_status(
         cands = [c for c in cached.image_urls[:max_images] if isinstance(c, dict) and c.get("url")]
         return cands, ("ok" if cands else "no_images"), ""
 
+    if is_cache_only_image_fetch_company(getattr(eval_obj, "company", None)):
+        return [], "awaiting_cache", "awaiting_crawl_cache"
+
     result = _call_html_fetcher(html_fetcher, prop_url)
     if result.status_code in _DELISTED_HTTP_STATUSES:
         return [], "delisted", result.error or f"http_{result.status_code}"
@@ -323,6 +330,9 @@ def fetch_and_store_images_for_evaluation(
     if status == "delisted":
         mark_evaluation_delisted(eval_obj, reason=err)
         return 0
+    if status == "awaiting_cache":
+        mark_evaluation_awaiting_cache(eval_obj, reason=err)
+        return 0
     if status == "fetch_failed":
         mark_evaluation_fetch_failed(eval_obj, reason=err)
         return 0
@@ -365,6 +375,16 @@ def mark_evaluation_delisted(eval_obj: PropertyEvaluation, *, reason: str = "") 
     eval_obj.delisted_at = timezone.now()
     if hasattr(eval_obj, "save"):
         eval_obj.save(update_fields=["visual_extended_attributes", "is_published", "delisted_at"])
+
+
+def mark_evaluation_awaiting_cache(eval_obj: PropertyEvaluation, *, reason: str = "awaiting_crawl_cache") -> None:
+    """Playwright/通常クロールでの PropertyImageSource キャッシュ登録待ちとして pending を維持する。"""
+    _update_visual_ext(
+        eval_obj,
+        {"image_fetch_status": "awaiting_cache", "image_fetch_error": reason[:200]},
+    )
+    if hasattr(eval_obj, "save"):
+        eval_obj.save(update_fields=["visual_extended_attributes"])
 
 
 def mark_evaluation_fetch_failed(eval_obj: PropertyEvaluation, *, reason: str = "") -> None:

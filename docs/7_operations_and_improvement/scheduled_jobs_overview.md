@@ -164,6 +164,16 @@ flowchart TD
 
 ---
 
+## 10. `athome` / `homes` / `smtrc` のキャッシュ優先方針（Issue #2868）
+
+- **SSOT**: `crawl_jobs.py` の `CACHE_ONLY_IMAGE_FETCH_COMPANIES = frozenset({"athome", "homes", "smtrc"})`
+- **挙動**:
+  - `fetch_stage2_property_images.py` は上記 3 社について `PropertyImageSource` にキャッシュがあれば従来どおり画像を取得・512px JPEG 圧縮・GCS 保存する。
+  - キャッシュ未登録の場合は、ボット認証・JS 描画・503 回避のため直 HTTP HTML 取得を行わず、`image_fetch_status='awaiting_cache'` として `analysis_status='pending'` を維持する。
+  - ローカル通常クロール（`api.py` の `_cache_property_image_urls`）で Playwright 等が詳細ページを開いた際に `PropertyImageSource` へキャッシュが保存され、次回 Stage 2 画像取得バッチで自動的に画像保存へ進む。
+
+---
+
 ## 8. Gemini v1 API 互換化・Batch Files API 化および Cloud Run 再クロール WAF 除外（Issue #2849, #2850）
 
 - **`realestate-stage2-image-batch-prod`（Issue #2849）**:
