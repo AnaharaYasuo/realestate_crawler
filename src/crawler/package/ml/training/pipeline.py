@@ -10,6 +10,7 @@ import os
 import sys
 import time
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any
 
 import pandas as pd
@@ -210,6 +211,7 @@ def _collect_daily_feedback_for_ptype(
     existing_error_history: dict[str, Any],
     all_residual_bias: dict[str, Any],
     all_teacher_bias: dict[str, Any] | None = None,
+    teacher_records_out: list[dict[str, Any]] | None = None,
 ) -> dict[str, float]:
     """種別の前日評価結果および教師フィードバックを読み込み、誤差履歴・ドリフト監視・残差/教師バイアス補正テーブルを更新する。"""
     error_feedback_map, feedback_records = load_previous_evaluation_feedback(ptype)
@@ -224,15 +226,76 @@ def _collect_daily_feedback_for_ptype(
 
     teacher_records = load_teacher_feedback_records(ptype=ptype)
     if teacher_records:
+        if teacher_records_out is not None:
+            teacher_records_out.extend(teacher_records)
         teacher_hn_map = build_teacher_hard_negative_error_map(teacher_records)
         for url, err_val in teacher_hn_map.items():
             if err_val > merged_error_map.get(url, 0.0):
                 merged_error_map[url] = err_val
         if all_teacher_bias is not None:
             all_teacher_bias.update(
-                compute_teacher_price_bias_table(teacher_records, normalize_ptype=True)
+                compute_teacher_price_bias_table(
+                    teacher_records,
+                    normalize_ptype=True,
+                    use_time_decay=True,
+                    use_clean_ml_weight=True,
+                )
             )
     return merged_error_map
+
+
+def _update_teacher_bias_from_oof(
+    df: pd.DataFrame,
+    first_ensemble: Any,
+    teacher_records: list[dict[str, Any]] | None,
+    all_teacher_bias: dict[str, Any] | None,
+    min_samples: int = 5,
+) -> int:
+    """新モデルの未ダンピング生 OOF 予測と教師妥当価格を照合し、非振動のバイアス補正を更新する (Issue #2940)。"""
+    oof_preds = getattr(first_ensemble, "oof_pred_prices", None)
+    if oof_preds is None or not teacher_records or all_teacher_bias is None:
+        return 0
+    urls = list(_extract_urls_for_feedback(df))
+    if len(urls) != len(oof_preds):
+        return 0
+    oof_by_url: dict[str, float] = {}
+    for url, pred_val in zip(urls, oof_preds):
+        u = str(url or "").strip()
+        if u and pred_val is not None and float(pred_val) > 0.0:
+            oof_by_url[u] = float(pred_val)
+
+    enriched: list[dict[str, Any]] = []
+    matched = 0
+    for rec in teacher_records:
+        u = str(rec.get("property_url") or "").strip()
+        raw_oof = oof_by_url.get(u)
+        if raw_oof is not None:
+            matched += 1
+            enriched.append({**rec, "raw_oof_predicted_price_man": raw_oof})
+        else:
+            enriched.append(dict(rec))
+
+    if matched >= min_samples:
+        all_teacher_bias.update(
+            compute_teacher_price_bias_table(
+                enriched,
+                normalize_ptype=True,
+                use_time_decay=True,
+                use_clean_ml_weight=True,
+            )
+        )
+    if hasattr(first_ensemble, "oof_pred_prices"):
+        first_ensemble.oof_pred_prices = None
+    return matched
+
+
+@dataclass
+class DailyFeedbackContext:
+    """日次・教師フィードバック学習コンテキスト (Issue #2940 / Sonar S107 準拠)。"""
+
+    error_feedback_map: dict[str, float] | None = None
+    teacher_records: list[dict[str, Any]] | None = None
+    all_teacher_bias: dict[str, Any] | None = None
 
 
 def train_property_type(
@@ -246,11 +309,14 @@ def train_property_type(
     all_location_encoders: dict[str, Any] | None = None,
     all_p10_conformal: dict[str, Any] | None = None,
     on_stream_consumed: Any = None,
-    error_feedback_map: dict[str, float] | None = None,
     champion_metrics: dict[str, Any] | None = None,
     updated_champion_metrics: dict[str, Any] | None = None,
+    feedback_context: DailyFeedbackContext | None = None,
 ) -> dict[str, Any]:
     """単一種別のデータクレンジング、一次/二次アンサンブル学習、モデル保存を実行"""
+    error_feedback_map = feedback_context.error_feedback_map if feedback_context else None
+    teacher_records = feedback_context.teacher_records if feedback_context else None
+    all_teacher_bias = feedback_context.all_teacher_bias if feedback_context else None
     ptype_start = time.perf_counter()
     mem_start_bytes, _, _ = _read_host_memory_fallback()
     mem_start_mb = round(mem_start_bytes / (1024 * 1024), 1)
@@ -323,6 +389,7 @@ def train_property_type(
     )
     if first_promoted:
         save_stage_models(first_ensemble, model_dir, ptype, "first")
+    _update_teacher_bias_from_oof(df, first_ensemble, teacher_records, all_teacher_bias)
     del first_ensemble
     _trim_process_memory()
 
@@ -462,11 +529,13 @@ def run_training(
 
     with _suppress_ondemand_open_geo():
         for idx, ptype in enumerate(types_to_train):
+            ptype_teacher_records: list[dict[str, Any]] = []
             error_feedback_map = _collect_daily_feedback_for_ptype(
                 ptype,
                 existing_error_history,
                 all_residual_bias,
                 all_teacher_bias=all_teacher_bias,
+                teacher_records_out=ptype_teacher_records,
             )
 
             logger.info("[%s] Streaming and extracting training features (max_items=%d)...", ptype, max_items)
@@ -490,9 +559,13 @@ def run_training(
                 all_location_encoders=all_location_encoders,
                 all_p10_conformal=all_p10_conformal,
                 on_stream_consumed=_release_eval_caches if is_last_type else None,
-                error_feedback_map=error_feedback_map,
                 champion_metrics=existing_champion_metrics,
                 updated_champion_metrics=updated_champion_metrics,
+                feedback_context=DailyFeedbackContext(
+                    error_feedback_map=error_feedback_map,
+                    teacher_records=ptype_teacher_records,
+                    all_teacher_bias=all_teacher_bias,
+                ),
             )
             if summary.get("used_dummy"):
                 any_dummy_used = True

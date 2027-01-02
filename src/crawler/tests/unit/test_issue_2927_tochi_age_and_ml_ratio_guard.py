@@ -80,7 +80,10 @@ def _make_eval(**overrides):
         "analysis_status": "pending",
         "visual_extended_attributes": None,
         "monthly_cashflow": None,
+        "cash_flow": None,
+        "estimated_annual_rent": None,
         "estimated_dcf_price": None,
+        "dcf_theoretical_price": None,
         "dcf_breakdown_json": None,
         "yield_net_pct": None,
         "is_first_stage_passed": True,
@@ -91,14 +94,14 @@ def _make_eval(**overrides):
 
 def test_viewer_active_sync_suppresses_stale_age_years_for_tochi():
     ev = _make_eval(property_type="tochi", age_years=20)
-    defaults = build_active_property_defaults(ev, None, compute_dcf_breakdown=False)
+    defaults, _ = build_active_property_defaults(ev, None, compute_dcf_breakdown=False)
     assert defaults["property_type"] == "tochi"
     assert defaults["age_years"] is None
 
 
 def test_viewer_active_sync_preserves_age_years_for_building_types():
     ev = _make_eval(property_type="kodate", age_years=15)
-    defaults = build_active_property_defaults(ev, None, compute_dcf_breakdown=False)
+    defaults, _ = build_active_property_defaults(ev, None, compute_dcf_breakdown=False)
     assert defaults["property_type"] == "kodate"
     assert defaults["age_years"] == 15
 

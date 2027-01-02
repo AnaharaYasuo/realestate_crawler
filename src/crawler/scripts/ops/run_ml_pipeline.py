@@ -532,6 +532,35 @@ def _maybe_run_teacher_feedback_import(
     )
 
 
+def _build_teacher_residual_vector_cmd(ops_dir: str) -> list[str]:
+    return [
+        sys.executable,
+        os.path.join(ops_dir, "sync_teacher_residual_vectors.py"),
+        "--sync-sheet",
+        "--upload-gcs",
+    ]
+
+
+def _maybe_run_teacher_residual_vector_sync(
+    args: argparse.Namespace,
+    ops_dir: str,
+    pipeline_failed_steps: list[str],
+    recommendation_delivered: bool = True,
+) -> bool:
+    if getattr(args, "skip_teacher_import", False):
+        logger.info("⏩ [SKIP] Step 5.5/5: Teacher residual vector sync skipped (--skip-teacher-import).")
+        return False
+    if not os.getenv("TEACHER_FEEDBACK_SHEET_ID", "").strip():
+        logger.info("⏩ [SKIP] Step 5.5/5: TEACHER_FEEDBACK_SHEET_ID is not set; skipping residual vector sync.")
+        return False
+    return _run_resilient_step(
+        _build_teacher_residual_vector_cmd(ops_dir),
+        "Step 5.5/5: Semantic Residual Vector Sync & Cluster Update",
+        pipeline_failed_steps,
+        recommendation_delivered=recommendation_delivered,
+    )
+
+
 def _run_self_healing_recrawl_and_validation(
     maintenance_dir: str,
     debug_tools_dir: str,
@@ -960,6 +989,14 @@ def main(argv=None):
                 "--notify",
             ],
             "Step 5/5: Daily ML Prediction Diagnostics & AI Insights",
+            pipeline_failed_steps,
+            recommendation_delivered=recommendation_succeeded,
+        )
+
+        # Step 6.5: 意味的ズレベクトル再評価 & 教師スプレッドシート自動同期 (Issue #2940)
+        _maybe_run_teacher_residual_vector_sync(
+            args,
+            ops_dir,
             pipeline_failed_steps,
             recommendation_delivered=recommendation_succeeded,
         )
