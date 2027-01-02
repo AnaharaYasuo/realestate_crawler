@@ -150,18 +150,25 @@ class FukuyaBaseParser(ParserBase):
                 if key and key not in specs:
                     specs[key] = td.get_text(" ", strip=True)
 
-        response._cached_specs = specs
+        setattr(response, "_cached_specs", specs)
         return specs
 
     def _parsePropertyName(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
         if specs.get("物件名"):
             return specs["物件名"].strip()
-        h1 = response.find("h1")
-        if h1 is not None:
-            return h1.get_text(" ", strip=True)
+        main_h1 = response.select_one("h1.mainTtl")
+        if main_h1 is not None:
+            main_text = main_h1.get_text(" ", strip=True)
+            if main_text:
+                return main_text
+        for h1 in response.find_all("h1"):
+            text = h1.get_text(" ", strip=True)
+            if not text or text.upper() == "FUKUYA" or "住まい探し" in text or "の物件詳細ページ" in text:
+                continue
+            return text
         title = response.title.get_text(strip=True) if response.title is not None else ""
-        return title.split("|")[0].split("｜")[0].strip()
+        return title.split("／")[0].split("|")[0].split("｜")[0].strip()
 
     def _parsePriceStr(self, response: BeautifulSoup, specs=None) -> str:
         specs = specs or self._get_specs(response)
@@ -273,7 +280,7 @@ class FukuyaBaseParser(ParserBase):
         )
 
 
-class FukuyaMansionParser(FukuyaBaseParser, MansionParserBase):
+class FukuyaMansionParser(FukuyaBaseParser, MansionParserBase):  # type: ignore[misc]
     CATEGORY_SLUG = "mansion"
     DETAIL_PATH_PATTERN = r"^(?:https?://(?:www\.)?fukuya-k\.co\.jp)?/(?:shutoken|kansai|fukuoka|chubu|kyushu)/mansion/[^/]+/[^/]+/\d{8,}$"
 
@@ -310,8 +317,9 @@ class FukuyaMansionParser(FukuyaBaseParser, MansionParserBase):
         raw = specs.get("修繕積立金", "")
         return converter.parse_yen(raw) if raw else None
 
-    def _reject_non_property_url(self, url: str) -> None:
-        super()._reject_non_property_url(url)
+    @staticmethod
+    def _reject_non_property_url(url: str) -> None:
+        ParserBase._reject_non_property_url(url)
         page_url = str(url or "")
         if "/ikkodate/" in page_url or "/tochi/" in page_url or "/land/" in page_url:
             raise SkipPropertyException(f"FukuyaMansion: Non-mansion URL: {page_url}", permanent=True)
@@ -337,7 +345,7 @@ class FukuyaMansionParser(FukuyaBaseParser, MansionParserBase):
         return item
 
 
-class FukuyaKodateParser(FukuyaBaseParser, KodateParserBase):
+class FukuyaKodateParser(FukuyaBaseParser, KodateParserBase):  # type: ignore[misc]
     CATEGORY_SLUG = "ikkodate"
     DETAIL_PATH_PATTERN = r"^(?:https?://(?:www\.)?fukuya-k\.co\.jp)?/(?:shutoken|kansai|fukuoka|chubu|kyushu)/ikkodate/[^/]+/[^/]+/\d{8,}$"
 
@@ -354,8 +362,9 @@ class FukuyaKodateParser(FukuyaBaseParser, KodateParserBase):
         raw = specs.get("建物面積", "") or specs.get("延床面積", "")
         return converter.parse_menseki(raw) if raw else None
 
-    def _reject_non_property_url(self, url: str) -> None:
-        super()._reject_non_property_url(url)
+    @staticmethod
+    def _reject_non_property_url(url: str) -> None:
+        ParserBase._reject_non_property_url(url)
         page_url = str(url or "")
         if "/mansion/" in page_url or "/tochi/" in page_url or "/land/" in page_url:
             raise SkipPropertyException(f"FukuyaKodate: Non-kodate URL: {page_url}", permanent=True)
@@ -377,7 +386,7 @@ class FukuyaKodateParser(FukuyaBaseParser, KodateParserBase):
         return item
 
 
-class FukuyaTochiParser(FukuyaBaseParser, TochiParserBase):
+class FukuyaTochiParser(FukuyaBaseParser, TochiParserBase):  # type: ignore[misc]
     CATEGORY_SLUG = "land"
     DETAIL_PATH_PATTERN = r"^(?:https?://(?:www\.)?fukuya-k\.co\.jp)?/(?:shutoken|kansai|fukuoka|chubu|kyushu)/land/[^/]+/[^/]+/\d{8,}$"
 
@@ -389,8 +398,9 @@ class FukuyaTochiParser(FukuyaBaseParser, TochiParserBase):
         raw = specs.get("土地面積", "") or specs.get("敷地面積", "")
         return converter.parse_menseki(raw) if raw else None
 
-    def _reject_non_property_url(self, url: str) -> None:
-        super()._reject_non_property_url(url)
+    @staticmethod
+    def _reject_non_property_url(url: str) -> None:
+        ParserBase._reject_non_property_url(url)
         page_url = str(url or "")
         if "/mansion/" in page_url or "/ikkodate/" in page_url:
             raise SkipPropertyException(f"FukuyaTochi: Non-tochi URL: {page_url}", permanent=True)
