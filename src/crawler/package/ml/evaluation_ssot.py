@@ -218,6 +218,29 @@ def _index_latest_revisions_by_url(
     return by_url
 
 
+def _recompute_p10_and_stage1_pass_on_price_change(ev: PropertyEvaluation, new_man: int) -> None:
+    from package.ml.viewer_field_helpers import (
+        _compute_p10_discount_pct,
+        _to_float,
+        resolve_effective_p10_price_man,
+    )
+
+    eff_p10 = resolve_effective_p10_price_man(ev)
+    new_disc = _compute_p10_discount_pct(new_man, eff_p10)
+    if new_disc is not None:
+        ev.p10_discount_pct = new_disc
+
+    if bool(getattr(ev, "is_anomaly", False)):
+        ev.is_first_stage_passed = False
+        return
+
+    p10_s1 = _to_float(getattr(ev, "first_stage_p10_price", None))
+    pred1 = _to_float(getattr(ev, "first_stage_predicted_price", None))
+    benchmark = p10_s1 if (p10_s1 is not None and p10_s1 > 0.0) else pred1
+    if benchmark is not None and benchmark > 0.0:
+        ev.is_first_stage_passed = benchmark >= new_man
+
+
 def _apply_price_revision_to_eval(
     ev: PropertyEvaluation,
     new_p: float | None,
@@ -230,6 +253,7 @@ def _apply_price_revision_to_eval(
     new_man = _to_yen_man(new_p)
     if new_man is not None and new_man > 0:
         ev.price_man = new_man
+        _recompute_p10_and_stage1_pass_on_price_change(ev, new_man)
     diff_man = _to_yen_man(diff_p)
     if diff_man is not None and diff_man < 0:
         ev.price_drop_count = int(ev.price_drop_count or 0) + 1
@@ -241,7 +265,7 @@ def touch_evaluations_price_changed(
 ) -> int:
     """
     価格改定履歴 (property_url, new_price_yen, price_diff_yen, recorded_at) に連動し、
-    該当 PropertyEvaluation の latest_price_changed_at・price_man・値下げ統計を更新する。
+    該当 PropertyEvaluation の latest_price_changed_at・price_man・値下げ統計・P10割安率・一次合否を更新する。
     """
     if not revisions:
         return 0
@@ -263,7 +287,14 @@ def touch_evaluations_price_changed(
 
     PropertyEvaluation.objects.bulk_update(
         evals,
-        fields=["latest_price_changed_at", "price_man", "price_drop_count", "latest_price_drop_man"],
+        fields=[
+            "latest_price_changed_at",
+            "price_man",
+            "price_drop_count",
+            "latest_price_drop_man",
+            "p10_discount_pct",
+            "is_first_stage_passed",
+        ],
         batch_size=EVAL_DB_WRITE_BATCH_SIZE,
     )
     return len(evals)

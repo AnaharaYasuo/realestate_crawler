@@ -301,4 +301,4 @@ def test_free_tier_404_model_falls_back_to_31_flash_lite():
 
 def test_export_pickups_to_sheet_defaults_to_200_total():
     args = parse_export_args([])
-    assert args.slack_limit + args.site_limit == 200
+    assert args.slack_limit + args.site_limit + args.near_miss_limit + args.random_limit == 200
