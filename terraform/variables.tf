@@ -107,8 +107,8 @@ variable "ml_pipeline_schedule_cron" {
 
 variable "stage2_image_batch_schedule_cron" {
   type        = string
-  description = "Stage 2 image fetch (cloud sites) + Free-Tier & Batch API pipeline cron in UTC (22:30 UTC = 07:30 JST, Issue #2812)"
-  default     = "30 22 * * *"
+  description = "Stage 2 image fetch (cloud sites) + Free-Tier & Batch API pipeline cron in UTC (22:40 UTC = 07:40 JST, Issue #2812, #2864)"
+  default     = "40 22 * * *"
 }
 
 # Budget Alert Variables

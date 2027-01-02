@@ -22,16 +22,16 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-# 全 Gemini 呼び出し箇所の共通モデル SSOT (Issue #1782)
-# 最も安定応答する gemini-flash-lite-latest をプライマリとし、段階的にフォールバックする
-DEFAULT_GEMINI_PRIMARY_MODEL = "gemini-flash-lite-latest"
+# 全 Gemini 呼び出し箇所の共通モデル SSOT (Issue #1782, #2864)
+# Gemini API v1 で安定稼働する gemini-3.5-flash-lite をプライマリとし、*-latest エイリアス(v1非対応404)を除外
+DEFAULT_GEMINI_PRIMARY_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_GEMINI_FALLBACK_MODELS: tuple[str, ...] = (
-    "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-flash-latest",
     "gemini-3.8-flash",
 )
 DEPRECATED_GEMINI_MODELS: frozenset[str] = frozenset({
+    "gemini-flash-lite-latest",
+    "gemini-flash-latest",
     "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
     "gemini-2.0-flash",

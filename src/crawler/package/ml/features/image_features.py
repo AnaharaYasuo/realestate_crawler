@@ -240,6 +240,19 @@ def _extract_extended_stage2_features(ext: dict[str, Any]) -> dict[str, float]:
     }
 
 
+def has_observed_stage2_image_analysis(
+    analysis_status: Any,
+    visual_ext: Any = None,
+) -> bool:
+    """Stage 2 画像解析が実際に完了しているか判定する（pending / no_images での DB デフォルト汚染を防止）。"""
+    ext = visual_ext if isinstance(visual_ext, dict) else {}
+    if str(ext.get("image_fetch_status") or "").strip().lower() == "no_images":
+        return False
+    if analysis_status is None:
+        return True
+    return str(analysis_status).strip().lower() == "completed"
+
+
 def extract_stage2_image_features(
     property_obj: Any = None,
     image_analysis: dict[str, Any] | None = None,

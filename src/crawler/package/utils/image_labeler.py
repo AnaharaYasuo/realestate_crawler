@@ -15,12 +15,16 @@ import os
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from package.utils.gemini_rate_limiter import generate_content_with_fallback
+from package.utils.gemini_rate_limiter import (
+    DEFAULT_GEMINI_FALLBACK_MODELS,
+    DEFAULT_GEMINI_PRIMARY_MODEL,
+    generate_content_with_fallback,
+)
 from PIL import Image
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_IMAGE_LABEL_MODEL = "gemini-flash-lite-latest"
+DEFAULT_IMAGE_LABEL_MODEL = DEFAULT_GEMINI_PRIMARY_MODEL
 DEFAULT_THUMBNAIL_MAX_SIDE = 512
 
 VALID_IMAGE_AI_LABELS: tuple[str, ...] = (
@@ -185,7 +189,7 @@ def label_property_images_with_flash_lite(
         genai_client,
         contents,
         primary_model=model,
-        fallback_models=(model,),
+        fallback_models=DEFAULT_GEMINI_FALLBACK_MODELS,
     )
     resp_text = getattr(response, "text", "") or ""
     compact_results = parse_image_label_response(resp_text, len(valid_pairs))

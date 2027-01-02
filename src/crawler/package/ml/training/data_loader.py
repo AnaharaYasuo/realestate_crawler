@@ -19,7 +19,9 @@ from package.ml.constants import COMPANIES
 from package.ml.features import build_features_batch
 from package.ml.features.image_features import (
     STAGE2_IMAGE_EVAL_DB_COLUMNS,
+    STAGE2_IMAGE_FULL_FEATURES,
     extract_stage2_image_features,
+    has_observed_stage2_image_analysis,
 )
 from package.models.evaluation import PropertyEvaluation
 from package.utils.converter import parse_price
@@ -87,6 +89,7 @@ def _fetch_eval_cache_chunk(
             "data_quality_issue",
             "heal_status",
             *STAGE2_IMAGE_EVAL_DB_COLUMNS,
+            "analysis_status",
         )[:chunk_size]
     )
 
@@ -105,6 +108,24 @@ def _is_invalid_eval_row(
     )
 
 
+def _to_float_or_nan(value: Any) -> float:
+    return float(value) if value is not None else float("nan")
+
+
+def _build_stage2_eval_cache_entry(
+    row: tuple[Any, ...],
+    img_col_count: int,
+    nan_image_features: dict[str, float],
+) -> tuple[float, float, dict[str, float]]:
+    int_val = _to_float_or_nan(row[2])
+    lay_val = _to_float_or_nan(row[3])
+    img_raw = dict(zip(STAGE2_IMAGE_EVAL_DB_COLUMNS, row[9 : 9 + img_col_count]))
+    analysis_status = row[9 + img_col_count] if len(row) > 9 + img_col_count else None
+    if has_observed_stage2_image_analysis(analysis_status, img_raw.get("visual_extended_attributes")):
+        return (int_val, lay_val, extract_stage2_image_features(image_analysis=img_raw))
+    return (int_val, lay_val, dict(nan_image_features))
+
+
 def _accumulate_eval_cache_rows(
     rows: list[tuple[Any, ...]],
     eval_map: dict[str, tuple[Any, ...]],
@@ -112,31 +133,20 @@ def _accumulate_eval_cache_rows(
     invalid_urls: set[str],
 ) -> int:
     last_pk = 0
+    img_col_count = len(STAGE2_IMAGE_EVAL_DB_COLUMNS)
+    nan_image_features = {col: float("nan") for col in STAGE2_IMAGE_FULL_FEATURES}
     for row in rows:
-        (
-            pk,
-            prop_url,
-            int_score,
-            lay_score,
-            dup_id,
-            needs_parser_fix,
-            needs_recrawl,
-            data_quality_issue,
-            heal_status,
-        ) = row[:9]
-        last_pk = pk
+        last_pk = row[0]
+        prop_url = row[1]
         if not prop_url:
             continue
-        int_val = float(int_score) if int_score is not None else float("nan")
-        lay_val = float(lay_score) if lay_score is not None else float("nan")
-        if len(row) >= 9 + len(STAGE2_IMAGE_EVAL_DB_COLUMNS):
-            img_raw = dict(zip(STAGE2_IMAGE_EVAL_DB_COLUMNS, row[9 : 9 + len(STAGE2_IMAGE_EVAL_DB_COLUMNS)]))
-            eval_map[prop_url] = (int_val, lay_val, extract_stage2_image_features(image_analysis=img_raw))
+        if len(row) >= 9 + img_col_count:
+            eval_map[prop_url] = _build_stage2_eval_cache_entry(row, img_col_count, nan_image_features)
         else:
-            eval_map[prop_url] = (int_val, lay_val)
-        if dup_id is not None:
+            eval_map[prop_url] = (_to_float_or_nan(row[2]), _to_float_or_nan(row[3]))
+        if row[4] is not None:
             duplicate_urls.add(prop_url)
-        if _is_invalid_eval_row(needs_parser_fix, needs_recrawl, data_quality_issue, heal_status):
+        if _is_invalid_eval_row(row[5], row[6], row[7], row[8]):
             invalid_urls.add(prop_url)
     return last_pk
 

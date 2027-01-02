@@ -36,7 +36,7 @@ def test_bot_challenge_html_detected_and_kept_pending():
     assert fetch_mod.is_bot_challenge_html(html) is True
     assert fetch_mod.is_bot_challenge_html(b"<html><title>normal property</title></html>") is False
 
-    ev = _FakeEval("athome", "https://www.athome.co.jp/tochi/123/")
+    ev = _FakeEval("reguide", "https://example.com/tochi/123/")
 
     class _EmptySourceQS:
         def first(self):
