@@ -219,3 +219,17 @@ flowchart TD
   - `models/evaluation.py`: `PropertyEvaluation.update_from_gemini()` で非 NULL 文字列保証・Decimal 範囲クランプ・`visual_extended_attributes` 既存キーマージ保護を実装。
   - `fetch_stage2_property_images.py`: 画像ダウンロード時に `Referer` ヘッダを付与。キャッシュ画像が全件 404/410 の場合は元詳細 URL の生存確認を行い、404/410 なら `delisted`（`is_published=False`）へ遷移。`mark_evaluation_no_images_completed()` は `analyzed_at` を更新する。
 
+---
+
+## 11. Safety-Net DB/バケット配線・異常再クロール種別不一致隔離・`scikit-learn 1.10.0` 統一（Issue #2883）
+
+- **Safety-Net (`realestate-safety-net-prod`) の VPC / DB / アーティファクトバケット配線**:
+  - `terraform/cloud_run_job.tf` の `resource_safety_net_job` に `vpc_access`（`PRIVATE_RANGES_ONLY`）、`DB_HOST`・`DB_NAME`・`DB_USER`・`DB_PORT=6033`・`CONN_MAX_AGE=0`・`DB_PASSWORD`（Secret Manager）・`STORAGE_BACKEND=gcs`・`STORAGE_BUCKET=google_storage_bucket.artifacts.name` および依存 `depends_on` を追加し、DB 接続数チェックおよび監視 JSON 読込を有効化する。
+  - `src/crawler/scripts/ensure_resources_stopped.py` の `DEFAULT_GCS_BUCKET` を旧バケット `realestate-images-sumifu-prod` から `realestate-artifacts-sumifu-prod` へ統一する。
+- **`recrawl_anomalies.py` の `IncompatiblePropertyTypeException` 隔離**:
+  - 通常クロール（`ParseDetailPageAsyncBase._classify_fetch_exception`）の挙動は維持したまま、`AnomalyDetailRunner` 内 `DirectDetailProc` で `IncompatiblePropertyTypeException` を捕捉して `incompatible_reason` を記録し `(None, True, None)` を返す。
+  - `_evaluate_post_recrawl_state()` は `incompatible_reason` が存在する場合、`_isolate_incompatible_evaluation()` により `is_published=False`・`delisted_at` 設定・`needs_parser_fix=False`・`needs_recrawl=False`・`heal_status="source_data_invalid"`・`last_recrawled_at` 更新を保存して `"delisted"` を返す（`Item is None` 誤報および無限 `sys.exit(1)` を防止）。
+- **`scikit-learn 1.10.0` 統一**:
+  - `src/crawler/pyproject.toml` を `requires-python = ">=3.12,<4.0"`・`scikit-learn (>=1.10.0)` へ更新し、`poetry.lock` / `requirements.txt` を同期する（Python 3.12〜3.14 間で RF モデルの ABI 整合を確保）。
+
+

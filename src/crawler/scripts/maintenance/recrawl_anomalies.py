@@ -243,6 +243,7 @@ class AnomalyDetailRunner:
     def __init__(self, url: str):
         self.url = url
         self.parser = UrlRouter.create_parser(url)
+        self.incompatible_reason: str | None = None
 
     async def run(self):
         if not self.parser:
@@ -270,6 +271,19 @@ class AnomalyDetailRunner:
 
             def _getApiKey(outer_self):
                 return ""
+
+            def _classify_fetch_exception(outer_self, exc: Exception, is_retry: bool = False):
+                from package.parser.baseParser import IncompatiblePropertyTypeException
+
+                if isinstance(exc, IncompatiblePropertyTypeException):
+                    self.incompatible_reason = str(exc) or type(exc).__name__
+                    logger.info(
+                        "Recrawl isolating incompatible property type (%s) for URL: %s",
+                        self.incompatible_reason,
+                        outer_self.url,
+                    )
+                    return None, True, None
+                return super()._classify_fetch_exception(exc, is_retry=is_retry)
 
         proc = DirectDetailProc()
         return await proc._run(self.url)
@@ -301,12 +315,38 @@ class CircuitBreakerState:
                 self.consecutive_failures = 0
 
 
+def _isolate_incompatible_evaluation(latest: Any, reason: str) -> None:
+    """種別不一致の対象外物件を再クロール対象から隔離する (Issue #2883)。"""
+    now = timezone.now()
+    latest.is_published = False
+    latest.delisted_at = getattr(latest, "delisted_at", None) or now
+    latest.needs_parser_fix = False
+    latest.needs_recrawl = False
+    latest.heal_status = "source_data_invalid"
+    latest.last_recrawled_at = now
+    try:
+        latest.save(
+            update_fields=[
+                "is_published",
+                "delisted_at",
+                "needs_parser_fix",
+                "needs_recrawl",
+                "heal_status",
+                "last_recrawled_at",
+            ]
+        )
+        logger.info("Isolated incompatible evaluation id=%s: %s", getattr(latest, "id", None), reason)
+    except Exception:
+        logger.exception("Failed saving incompatible isolation state for id=%s", getattr(latest, "id", None))
+
+
 def _evaluate_post_recrawl_state(
     url: str,
     item: Any,
     old_company: str | None,
     old_property_type: str | None,
     old_property_id: int | None,
+    incompatible_reason: str | None = None,
 ) -> str:
     from package.utils.url_matcher import UrlMatcher
 
@@ -318,6 +358,9 @@ def _evaluate_post_recrawl_state(
     )
     if not latest:
         return "failed"
+    if incompatible_reason:
+        _isolate_incompatible_evaluation(latest, incompatible_reason)
+        return "delisted"
     if not latest.is_published:
         return "delisted"
     if item is not None:
@@ -384,7 +427,12 @@ async def _recrawl_single_url(
             return "failed"
 
         outcome = await sync_to_async(_evaluate_post_recrawl_state)(
-            url, item, old_company, old_property_type, old_property_id
+            url,
+            item,
+            old_company,
+            old_property_type,
+            old_property_id,
+            incompatible_reason=runner.incompatible_reason,
         )
         if outcome in ("resolved", "delisted"):
             await circuit_breaker.record_success()
