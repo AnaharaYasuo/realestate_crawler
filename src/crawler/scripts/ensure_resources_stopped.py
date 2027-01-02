@@ -87,7 +87,7 @@ ML_PIPELINE_STATUS_GCS_KEY: str = "monitoring/ml_pipeline_last_status.json"
 RECOMMENDATION_MISSING_ALERT_GCS_KEY: str = "monitoring/recommendation_missing_alerted_date.json"
 RECOMMENDATION_DEADLINE_HOUR_JST: int = 8
 RECOMMENDATION_DEADLINE_MINUTE_JST: int = 30
-DEFAULT_GCS_BUCKET: str = "realestate-images-sumifu-prod"
+DEFAULT_GCS_BUCKET: str = "realestate-artifacts-sumifu-prod"
 
 
 def get_job_hung_threshold(job_name: str, fallback_threshold: float = DEFAULT_HUNG_THRESHOLD_SEC) -> float:
