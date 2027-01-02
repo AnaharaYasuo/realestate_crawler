@@ -89,6 +89,16 @@ def _has_valid_stage2_prediction(ev: Any) -> bool:
     return _positive_stage2_price_or_none(getattr(ev, "second_stage_predicted_price", None)) is not None
 
 
+def _predict_inline_stage1_with_p10(item: Any, predict_first_stage: Any) -> tuple[float, float | None]:
+    from package.ml.predict import bulk_predict_first_stage_with_p10
+    from package.ml.predict import predict_first_stage as default_predict_first_stage
+
+    if predict_first_stage is default_predict_first_stage:
+        pts, p10s = bulk_predict_first_stage_with_p10([item])
+        return (pts[0] if pts else 0), (p10s[0] if p10s else None)
+    return predict_first_stage(item), None
+
+
 def _get_default_dispatch_queue_size() -> int:
     try:
         val = int(os.getenv("CRAWLER_DISPATCH_QUEUE_SIZE", "5000"))
@@ -2998,8 +3008,14 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
             return {}
 
     async def _run_stage1_eval(self, item, company, property_type, asking_price, property_eval_cls, predict_first_stage):
-        price_stage1 = await sync_to_async(predict_first_stage)(item)
-        is_passed = bool(price_stage1 > 0 and asking_price > 0 and price_stage1 >= asking_price)
+        from package.ml.evaluation.record_builder import (
+            _check_first_stage_passed,
+            _resolve_p10_and_uncertainty,
+        )
+
+        price_stage1, p10_stage1 = await sync_to_async(_predict_inline_stage1_with_p10)(item, predict_first_stage)
+        p10_dec, unc_ratio = _resolve_p10_and_uncertainty(float(price_stage1 or 0.0), p10_stage1)
+        is_passed = _check_first_stage_passed(asking_price, float(price_stage1 or 0.0), p10_dec)
 
         chidai_val = getattr(item, "chidai", None)
         if chidai_val is None and getattr(item, "chidaiStr", None):
@@ -3018,6 +3034,8 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
                 "property_type": eval_ptype,
                 "property_id": item.id,
                 "first_stage_predicted_price": price_stage1,
+                "first_stage_p10_price": p10_dec,
+                "prediction_uncertainty_ratio": unc_ratio,
                 "is_first_stage_passed": is_passed,
                 "analysis_status": "pending",
                 "monthly_land_rent": monthly_rent,
@@ -3030,12 +3048,14 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
 
             def _sync_ssot_fields():
                 populate_evaluation_ssot_fields(eval_record, item)
-                eval_record.save(update_fields=list(SSOT_MODEL_FIELD_NAMES))
+                if getattr(eval_record, "is_anomaly", False):
+                    eval_record.is_first_stage_passed = False
+                eval_record.save(update_fields=[*SSOT_MODEL_FIELD_NAMES, "is_first_stage_passed"])
 
             await sync_to_async(_sync_ssot_fields)()
         except Exception as ssot_exc:  # noqa: BLE001
             logger.debug("Inline SSOT field sync skipped for %s: %s", getattr(item, "pageUrl", ""), ssot_exc)
-        return eval_record, price_stage1, is_passed
+        return eval_record, price_stage1, bool(eval_record.is_first_stage_passed)
 
     async def _run_dedup_and_investment(self, item, eval_record, property_type):
         from package.utils.deduplication import find_duplicate_property
