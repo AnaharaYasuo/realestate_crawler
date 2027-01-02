@@ -5,7 +5,7 @@
 - **企業キー**: `century21`
 - **ベースURL**: `https://www.century21.jp`
 - **レンダリング方式**: 静的 HTML（完全 SSR、`aiohttp` + `BeautifulSoup`）
-- **WAF / Cloud 接続性**: Cloud VM（GCP IP 帯）から `200 OK` で直接取得可能（高並列バースト制限ありのため `DETAIL_PARALLEL_LIMIT = 2`, `MIDDLE_PARALLEL_LIMIT = 1`）
+- **WAF / Cloud 接続性**: Cloud VM（GCP IP 帯）から `200 OK` で直接取得可能（2027-01-02 実測ベンチマーク: 実詳細URL 12件ずつ・並列度 3〜6 で全件 `200 OK`・エラー0件・`conc=4` で 7.29 rps / 平均 0.45s）。段階的・安全引き上げとして `DETAIL_PARALLEL_LIMIT = 4`, `MIDDLE_PARALLEL_LIMIT = 1` を採用（Issue #2889）。なおグローバルデフォルトのワーカープール上限は `3`（Issue #1211）のため、単一プロセスで並列度 `4` をフル活用する場合は実行時に `CLOUD_CRAWLER_LOCAL_WORKER_CONCURRENCY=4`（または `CRAWLER_LOCAL_WORKER_CONCURRENCY=4`）を併用すること。
 - **文字コード**: `utf-8`
 - **対象エリア**: 全国47都道府県（`hokkaido`〜`okinawa`、大分は `ohita`）
 

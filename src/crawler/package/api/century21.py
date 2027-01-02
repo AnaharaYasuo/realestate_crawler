@@ -20,7 +20,7 @@ from package.parser.century21Parser import (
     Century21TochiParser,
 )
 
-DETAIL_PARALLEL_LIMIT = 2
+DETAIL_PARALLEL_LIMIT = 4
 MIDDLE_PARALLEL_LIMIT = 1
 
 
