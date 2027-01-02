@@ -146,6 +146,15 @@ flowchart TD
 
 ---
 
+## 8. Stage 2 画像取得の HTTP ステータス別ハンドリング（Issue #2857）
+
+- `fetch_stage2_property_images.py` の `_http_get_result()` は通常のブラウザ互換 `User-Agent` を使用し、HTTP 4xx/5xx・タイムアウト等の取得失敗を `logger.warning()` で記録する。
+- **HTTP `404` / `410`（掲載終了）**: `no_images` 完了にせず、`is_published=False` / `delisted_at` 更新（`image_fetch_status='delisted'`）へ遷移させる。
+- **HTTP `403` / `429` / `503` / タイムアウト等（取得失敗・WAF ブロック）**: `analysis_status='completed'` にせず、`image_fetch_status='fetch_failed'` として `pending` を維持する。
+- **`no_images` 完了遷移**: 正常応答（HTTP 200）で実際に取得可能な画像が 0 枚と確定した場合のみに限定する。
+
+---
+
 ## 8. Gemini v1 API 互換化・Batch Files API 化および Cloud Run 再クロール WAF 除外（Issue #2849, #2850）
 
 - **`realestate-stage2-image-batch-prod`（Issue #2849）**:
