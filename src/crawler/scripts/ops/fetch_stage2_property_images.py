@@ -16,7 +16,9 @@ import logging
 import os
 import random
 import sys
+import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from typing import Any
 
 _cur = os.path.abspath(__file__)
@@ -33,6 +35,7 @@ while True:
 
 from bs4 import BeautifulSoup
 from django.db.models import Exists, OuterRef
+from django.utils import timezone
 from PIL import Image
 
 from package.models.evaluation import PropertyEvaluation, PropertyImage, PropertyImageSource
@@ -58,7 +61,20 @@ DEFAULT_MAX_IMAGES_PER_PROPERTY = 10
 DEFAULT_STAGE1_LIMIT = 500
 DEFAULT_NORMAL_SAMPLE_LIMIT = 50
 _HTTP_TIMEOUT_SEC = 15
-_USER_AGENT = "Mozilla/5.0 (compatible; EstateScopeImageFetcher/1.0)"
+_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+_DELISTED_HTTP_STATUSES: frozenset[int] = frozenset({404, 410})
+
+
+@dataclass(frozen=True)
+class FetchResult:
+    """HTTP 取得結果（バイト列・ステータスコード・エラー理由）。"""
+
+    data: bytes | None
+    status_code: int | None = None
+    error: str = ""
 
 
 def matches_site_scope(company: str | None, site_scope: str) -> bool:
@@ -91,36 +107,65 @@ def compress_image_to_jpeg(
         return None
 
 
-def _http_get_bytes(url: str, *, timeout: int = _HTTP_TIMEOUT_SEC) -> bytes | None:
+def _http_get_result(url: str, *, timeout: int = _HTTP_TIMEOUT_SEC) -> FetchResult:
     if not url or not url.startswith(("http://", "https://")):
-        return None
+        return FetchResult(data=None, error="invalid_url")
     req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
-            return resp.read()
+            return FetchResult(data=resp.read(), status_code=getattr(resp, "status", 200))
+    except urllib.error.HTTPError as exc:
+        logger.warning("HTTP fetch failed (status=%s, url=%s): %s", exc.code, url, exc.reason)
+        return FetchResult(data=None, status_code=exc.code, error=f"http_{exc.code}")
     except Exception as exc:  # noqa: BLE001
-        logger.debug("HTTP fetch failed (%s): %s", url, exc)
-        return None
+        logger.warning("HTTP fetch error (%s): %s", url, exc)
+        return FetchResult(data=None, error=f"{type(exc).__name__}: {exc}")
 
 
-def resolve_image_candidates_for_evaluation(
+def _http_get_bytes(url: str, *, timeout: int = _HTTP_TIMEOUT_SEC) -> bytes | None:
+    return _http_get_result(url, timeout=timeout).data
+
+
+def _coerce_fetch_result(raw: Any) -> FetchResult:
+    """カスタム http_fetcher の戻り値 (FetchResult / bytes / None) を FetchResult に正規化する。"""
+    if isinstance(raw, FetchResult):
+        return raw
+    if isinstance(raw, (bytes, bytearray)):
+        return FetchResult(data=bytes(raw), status_code=200)
+    return FetchResult(data=None, error="empty_response")
+
+
+def _call_fetcher(fetcher: Any, url: str) -> FetchResult:
+    if fetcher is _http_get_bytes:
+        return _http_get_result(url)
+    return _coerce_fetch_result(fetcher(url))
+
+
+def _resolve_image_candidates_with_status(
     eval_obj: PropertyEvaluation,
     *,
     max_images: int = DEFAULT_MAX_IMAGES_PER_PROPERTY,
     html_fetcher: Any = _http_get_bytes,
-) -> list[dict[str, str]]:
-    """PropertyImageSource から画像 URL 候補を取得し、未登録時のみ元ページ HTML からフォールバック抽出する。"""
+) -> tuple[list[dict[str, str]], str, str]:
+    """(画像候補リスト, ステータス, エラー理由) を返す。
+
+    ステータス: 'ok' | 'no_images' | 'delisted' | 'fetch_failed'
+    """
     prop_url = (eval_obj.property_url or "").strip()
     if not prop_url:
-        return []
+        return [], "no_images", ""
     cached = PropertyImageSource.objects.filter(property_url=prop_url).first()
     if cached and isinstance(cached.image_urls, list) and cached.image_urls:
-        return [c for c in cached.image_urls[:max_images] if isinstance(c, dict) and c.get("url")]
+        cands = [c for c in cached.image_urls[:max_images] if isinstance(c, dict) and c.get("url")]
+        return cands, ("ok" if cands else "no_images"), ""
 
-    html_bytes = html_fetcher(prop_url)
-    if not html_bytes:
-        return []
-    soup = BeautifulSoup(html_bytes, "html.parser")
+    result = _call_fetcher(html_fetcher, prop_url)
+    if result.status_code in _DELISTED_HTTP_STATUSES:
+        return [], "delisted", result.error or f"http_{result.status_code}"
+    if not result.data:
+        return [], "fetch_failed", result.error or "empty_html"
+
+    soup = BeautifulSoup(result.data, "html.parser")
     parser = None
     try:
         from package.utils.url_router import UrlRouter
@@ -131,7 +176,21 @@ def resolve_image_candidates_for_evaluation(
     candidates = extract_clean_image_candidates(soup, prop_url, max_images=max_images, parser=parser)
     if candidates:
         save_property_image_source(prop_url, eval_obj.company, eval_obj.property_type, candidates)
-    return candidates[:max_images]
+        return candidates[:max_images], "ok", ""
+    return [], "no_images", ""
+
+
+def resolve_image_candidates_for_evaluation(
+    eval_obj: PropertyEvaluation,
+    *,
+    max_images: int = DEFAULT_MAX_IMAGES_PER_PROPERTY,
+    html_fetcher: Any = _http_get_bytes,
+) -> list[dict[str, str]]:
+    """PropertyImageSource から画像 URL 候補を取得し、未登録時のみ元ページ HTML からフォールバック抽出する。"""
+    candidates, _status, _err = _resolve_image_candidates_with_status(
+        eval_obj, max_images=max_images, html_fetcher=html_fetcher
+    )
+    return candidates
 
 
 def build_image_storage_path(eval_obj: PropertyEvaluation, index: int, image_url: str) -> str:
@@ -141,31 +200,24 @@ def build_image_storage_path(eval_obj: PropertyEvaluation, index: int, image_url
     return f"properties/{company}/eval_{eval_obj.id}/{index:02d}_{url_hash}.jpg"
 
 
-def fetch_and_store_images_for_evaluation(
+def _save_candidate_images(
     eval_obj: PropertyEvaluation,
+    candidates: list[dict[str, str]],
     *,
     image_storage: Any,
-    max_images: int = DEFAULT_MAX_IMAGES_PER_PROPERTY,
-    max_side: int = DEFAULT_MAX_SIDE,
-    quality: int = DEFAULT_JPEG_QUALITY,
-    http_fetcher: Any = _http_get_bytes,
-    dry_run: bool = False,
-) -> int:
-    """1 物件分の画像を 512px JPEG 圧縮して GCS 保存＆PropertyImage 登録し、保存件数を返す。"""
-    candidates = resolve_image_candidates_for_evaluation(
-        eval_obj, max_images=max_images, html_fetcher=http_fetcher
-    )
-    if not candidates:
-        mark_evaluation_no_images_completed(eval_obj)
-        return 0
-    if dry_run:
-        return len(candidates)
-
+    max_side: int,
+    quality: int,
+    http_fetcher: Any,
+) -> tuple[int, str]:
     saved = 0
+    last_fetch_error = ""
     for idx, entry in enumerate(candidates):
         img_url = str(entry.get("url") or "").strip()
-        raw_bytes = http_fetcher(img_url)
-        compressed = compress_image_to_jpeg(raw_bytes or b"", max_side=max_side, quality=quality)
+        fetch_res = _call_fetcher(http_fetcher, img_url)
+        if not fetch_res.data:
+            last_fetch_error = fetch_res.error or "empty_image"
+            continue
+        compressed = compress_image_to_jpeg(fetch_res.data, max_side=max_side, quality=quality)
         if not compressed:
             continue
         storage_path = build_image_storage_path(eval_obj, idx, img_url)
@@ -183,17 +235,83 @@ def fetch_and_store_images_for_evaluation(
             },
         )
         saved += 1
-    if saved == 0:
+    return saved, last_fetch_error
+
+
+def fetch_and_store_images_for_evaluation(
+    eval_obj: PropertyEvaluation,
+    *,
+    image_storage: Any,
+    max_images: int = DEFAULT_MAX_IMAGES_PER_PROPERTY,
+    max_side: int = DEFAULT_MAX_SIDE,
+    quality: int = DEFAULT_JPEG_QUALITY,
+    http_fetcher: Any = _http_get_bytes,
+    dry_run: bool = False,
+) -> int:
+    """1 物件分の画像を 512px JPEG 圧縮して GCS 保存＆PropertyImage 登録し、保存件数を返す。"""
+    candidates, status, err = _resolve_image_candidates_with_status(
+        eval_obj, max_images=max_images, html_fetcher=http_fetcher
+    )
+    if status == "delisted":
+        mark_evaluation_delisted(eval_obj, reason=err)
+        return 0
+    if status == "fetch_failed":
+        mark_evaluation_fetch_failed(eval_obj, reason=err)
+        return 0
+    if not candidates:
         mark_evaluation_no_images_completed(eval_obj)
+        return 0
+    if dry_run:
+        return len(candidates)
+
+    saved, last_fetch_error = _save_candidate_images(
+        eval_obj,
+        candidates,
+        image_storage=image_storage,
+        max_side=max_side,
+        quality=quality,
+        http_fetcher=http_fetcher,
+    )
+    if saved == 0:
+        if last_fetch_error:
+            mark_evaluation_fetch_failed(eval_obj, reason=last_fetch_error)
+        else:
+            mark_evaluation_no_images_completed(eval_obj)
     return saved
 
 
-def mark_evaluation_no_images_completed(eval_obj: PropertyEvaluation) -> None:
-    """元サイトに取得可能な写真が 0 枚と確定した物件を、無画像完了状態へ遷移させる。"""
+def _update_visual_ext(eval_obj: PropertyEvaluation, updates: dict[str, Any]) -> None:
     ext = getattr(eval_obj, "visual_extended_attributes", None)
     updated_ext = dict(ext) if isinstance(ext, dict) else {}
-    updated_ext["image_fetch_status"] = "no_images"
+    updated_ext.update(updates)
     eval_obj.visual_extended_attributes = updated_ext
+
+
+def mark_evaluation_delisted(eval_obj: PropertyEvaluation, *, reason: str = "") -> None:
+    """HTTP 404 / 410 により掲載終了が確定した物件を非公開状態へ遷移させる。"""
+    _update_visual_ext(
+        eval_obj,
+        {"image_fetch_status": "delisted", "image_fetch_error": reason[:200]},
+    )
+    eval_obj.is_published = False
+    eval_obj.delisted_at = timezone.now()
+    if hasattr(eval_obj, "save"):
+        eval_obj.save(update_fields=["visual_extended_attributes", "is_published", "delisted_at"])
+
+
+def mark_evaluation_fetch_failed(eval_obj: PropertyEvaluation, *, reason: str = "") -> None:
+    """HTTP 503/403/429 やタイムアウト等の取得失敗は completed にせず pending を維持する。"""
+    _update_visual_ext(
+        eval_obj,
+        {"image_fetch_status": "fetch_failed", "image_fetch_error": reason[:200]},
+    )
+    if hasattr(eval_obj, "save"):
+        eval_obj.save(update_fields=["visual_extended_attributes"])
+
+
+def mark_evaluation_no_images_completed(eval_obj: PropertyEvaluation) -> None:
+    """正常応答（200）で元サイトに取得可能な写真が 0 枚と確定した物件を無画像完了状態へ遷移させる。"""
+    _update_visual_ext(eval_obj, {"image_fetch_status": "no_images"})
     eval_obj.analysis_status = DELIVERABLE_ANALYSIS_STATUS
     if hasattr(eval_obj, "save"):
         eval_obj.save(update_fields=["visual_extended_attributes", "analysis_status"])
