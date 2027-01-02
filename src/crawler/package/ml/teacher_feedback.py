@@ -734,9 +734,11 @@ class GoogleSheetsClient:
                 time.sleep(wait_sec)
         raise RuntimeError("Google Sheets API retry loop exited unexpectedly")
 
-    def read_values(self, range_a1: str) -> list[list[Any]]:
+    def read_values(self, range_a1: str, *, value_render_option: str | None = None) -> list[list[Any]]:
         encoded = urllib.parse.quote(range_a1, safe="!:'")
         url = f"{SHEETS_API_BASE_URL}/{self.spreadsheet_id}/values/{encoded}"
+        if value_render_option:
+            url = f"{url}?valueRenderOption={urllib.parse.quote(value_render_option)}"
         payload = self._request_json("GET", url)
         return list(payload.get("values") or [])
 

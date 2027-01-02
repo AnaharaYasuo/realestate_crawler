@@ -15,6 +15,7 @@ import hashlib
 import logging
 import math
 import os
+import re
 import time
 from collections.abc import Sequence
 from typing import Any
@@ -370,12 +371,25 @@ def build_teacher_view_text(rec: dict[str, Any]) -> str:
     return " | ".join(parts)
 
 
+def _parse_retry_delay_sec(exc_text: str) -> float | None:
+    """429 RESOURCE_EXHAUSTED エラー文から retryDelay / retry in Xs を安全に抽出する。"""
+    for pattern in (r"retryDelay[^0-9]{1,8}(\d+(?:\.\d+)?)s", r"retry in (\d+(?:\.\d+)?)s"):
+        match = re.search(pattern, exc_text)
+        if match:
+            try:
+                delay = float(match.group(1))
+                return min(75.0, max(1.0, delay + 1.5))
+            except ValueError:
+                return None
+    return None
+
+
 def _embed_batch_with_retry(
     client: Any,
     texts: list[str],
     model: str,
     output_dim: int,
-    max_attempts: int = 3,
+    max_attempts: int = 4,
 ) -> list[np.ndarray]:
     from google.genai import types
 
@@ -388,10 +402,13 @@ def _embed_batch_with_retry(
             resp = client.models.embed_content(model=model, contents=texts, config=config)
             return [_l2_normalize(np.asarray(e.values, dtype=np.float64)) for e in resp.embeddings]
         except Exception as exc:
-            is_retryable = "429" in str(exc) or "RESOURCE_EXHAUSTED" in str(exc) or "503" in str(exc)
+            exc_text = str(exc)
+            is_retryable = "429" in exc_text or "RESOURCE_EXHAUSTED" in exc_text or "503" in exc_text
             if not is_retryable or attempt >= max_attempts - 1:
                 raise
-            time.sleep(2.0 * (2**attempt))
+            wait_sec = _parse_retry_delay_sec(exc_text) or (2.0 * (2**attempt))
+            logger.info("Gemini embedding retry %d/%d after %.1fs", attempt + 1, max_attempts, wait_sec)
+            time.sleep(wait_sec)
     return []
 
 
@@ -406,26 +423,41 @@ def _populate_missing_diff_cache(
     model: str,
     output_dim: int,
     batch_size: int,
-) -> bool:
+    max_new_items: int | None = None,
+    batch_interval_sec: float = 0.0,
+) -> int:
     resolved_key = api_key if api_key is not None else os.environ.get("GEMINI_API_KEY", "").strip()
     if not resolved_key:
         logger.info("GEMINI_API_KEY not set; skipping semantic diff embeddings.")
-        return False
+        return 0
+    target_idx = (
+        missing_idx[:max_new_items]
+        if (max_new_items is not None and max_new_items > 0)
+        else missing_idx
+    )
+    embedded_now = 0
     try:
         from google import genai
 
         client = genai.Client(api_key=resolved_key)
-        step = max(1, min(batch_size, 50))
-        for start in range(0, len(missing_idx), step):
-            chunk_idx = missing_idx[start : start + step]
+        step = max(1, min(batch_size, 45))
+        for start in range(0, len(target_idx), step):
+            if start > 0 and batch_interval_sec > 0.0:
+                logger.info("Pacing Gemini embeddings: sleeping %.1fs before next chunk", batch_interval_sec)
+                time.sleep(batch_interval_sec)
+            chunk_idx = target_idx[start : start + step]
             e_models = _embed_batch_with_retry(client, [model_texts[i] for i in chunk_idx], model, output_dim)
             e_teachers = _embed_batch_with_retry(client, [teacher_texts[i] for i in chunk_idx], model, output_dim)
             for idx, em, et in zip(chunk_idx, e_models, e_teachers):
                 cache[keys[idx]] = _l2_normalize(em - et).astype(np.float32)
-        return True
+                embedded_now += 1
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Semantic diff embedding skipped due to error: %s", exc)
-        return False
+        logger.warning(
+            "Semantic diff embedding interrupted after %d new items (partial cache kept): %s",
+            embedded_now,
+            exc,
+        )
+    return embedded_now
 
 
 def compute_semantic_diff_embeddings(
@@ -436,13 +468,15 @@ def compute_semantic_diff_embeddings(
     api_key: str | None = None,
     model: str = DEFAULT_EMBEDDING_MODEL,
     output_dim: int = DEFAULT_EMBEDDING_DIM,
-    batch_size: int = 50,
+    batch_size: int = 45,
     cache_keys: Sequence[str] | None = None,
     existing_unit_diff_cache: dict[str, np.ndarray] | None = None,
+    max_new_items: int | None = None,
+    batch_interval_sec: float = 62.0,
 ) -> tuple[np.ndarray | None, dict[str, np.ndarray]]:
     """
     gemini-embedding-001 (768次元・手動L2正規化) で Δ_sem = L2Norm(e_model - e_teacher) * |r_i| を算出する。
-    API キー不在や一時障害時は (None, existing_cache) を返して安全に軸ベクトル単体へフォールバックする。
+    高残差優先・45件/62秒ペーシング・部分キャッシュ保持を行い、キャッシュ0件時のみ None へフォールバックする。
     """
     n = min(len(model_texts), len(teacher_texts), len(residuals))
     cache = dict(existing_unit_diff_cache or {})
@@ -456,7 +490,8 @@ def compute_semantic_diff_embeddings(
     )
     missing_idx = [i for i in range(n) if keys[i] not in cache]
     if missing_idx:
-        ok = _populate_missing_diff_cache(
+        missing_idx.sort(key=lambda i: -abs(float(residuals[i])))
+        _populate_missing_diff_cache(
             missing_idx,
             model_texts,
             teacher_texts,
@@ -466,9 +501,12 @@ def compute_semantic_diff_embeddings(
             model=model,
             output_dim=output_dim,
             batch_size=batch_size,
+            max_new_items=max_new_items,
+            batch_interval_sec=batch_interval_sec,
         )
-        if not ok:
-            return None, cache
+
+    if not any(keys[i] in cache for i in range(n)):
+        return None, cache
 
     out = np.zeros((n, output_dim), dtype=np.float32)
     for i in range(n):

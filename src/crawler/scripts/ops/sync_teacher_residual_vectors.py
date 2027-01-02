@@ -132,6 +132,8 @@ def _compute_lgbm_shap_axis_map(
 ) -> dict[int, np.ndarray]:
     """ローカル/キャッシュ済み LightGBM モデルが利用可能な場合のみ TreeSHAP 12 軸寄与を算出する。"""
     shap_map: dict[int, np.ndarray] = {}
+    prev_geo = os.environ.get("ALLOW_ONDEMAND_OPEN_GEO")
+    os.environ["ALLOW_ONDEMAND_OPEN_GEO"] = "0"
     try:
         from package.ml.features import FEATURE_SETS, build_features_batch
         from package.ml.inference.ensemble import align_features
@@ -180,6 +182,11 @@ def _compute_lgbm_shap_axis_map(
             )
     except Exception as exc:  # noqa: BLE001
         logger.info("TreeSHAP axis extraction skipped (fallback to teacher axes): %s", exc)
+    finally:
+        if prev_geo is None:
+            os.environ.pop("ALLOW_ONDEMAND_OPEN_GEO", None)
+        else:
+            os.environ["ALLOW_ONDEMAND_OPEN_GEO"] = prev_geo
     return shap_map
 
 
@@ -201,6 +208,8 @@ def _fill_group_shap(
     fcols = feature_sets.get(norm_pt, {}).get(stage_key, [])
     if lgb_model is None or not fcols:
         return
+    raw_base = getattr(lgb_model, "base_estimator", None)
+    base_est = raw_base if raw_base is not None else lgb_model
     props = [p for _, p, _ in pairs]
     feats = build_features_batch(props, norm_pt, mkt_comparison_master=reg.market_master())
     if stage_key == "second":
@@ -211,8 +220,10 @@ def _fill_group_shap(
     raw_df = enrich_loc_fn(feats, norm_pt, loc_enc)
     df = prepare_df_features(raw_df, fcols)
     df_aligned = align_features_fn(df, lgb_model)
+    if df_aligned is None or len(df_aligned.columns) == 0:
+        df_aligned = align_features_fn(df, base_est)
     used_cols = list(df_aligned.columns)
-    contribs = np.asarray(lgb_model.predict(df_aligned, pred_contrib=True), dtype=np.float64)
+    contribs = np.asarray(base_est.predict(df_aligned, pred_contrib=True), dtype=np.float64)
     for idx, (eid, _prop, _ev) in enumerate(pairs):
         row_vals = contribs[idx, : len(used_cols)]
         shap_map[eid] = aggregate_shap_to_axis_vector(used_cols, row_vals)
@@ -327,9 +338,14 @@ def _is_price_revision_disc_stale(
     return sheet_disc is None or abs(sheet_disc - db_disc) >= 0.5
 
 
+_RESIDUAL_SUMMARY_HEADER = "最新モデル残差サマリー (AB〜AG同期)"
+_MEDIAN_GAP_FORMULA = '=IFERROR(MEDIAN(ARRAYFORMULA(IF(ISNUMBER(review_queue!AE2:AE),ABS(review_queue!AE2:AE),""))),0)'
+_OVER20_COUNT_FORMULA = '=COUNTIF(review_queue!AE2:AE,">20")'
+
+
 def _build_summary_kpi_repair_updates(client: GoogleSheetsClient) -> list[tuple[str, list[list[Any]]]]:
-    """summary_kpi の抽出元別に stage1 / stage1_near_miss / random_sample 行と最新残差 KPI 行を追加する。"""
-    existing = client.read_values("summary_kpi!A1:D40")
+    """summary_kpi の抽出元別行と最新残差 KPI 数式（AL2:AL 等へのシフト含む）を修復する。"""
+    existing = client.read_values("summary_kpi!A1:D40", value_render_option="FORMULA")
     existing_labels = {str(r[0]).strip() for r in existing if r}
     rows_to_add: list[tuple[str, list[list[Any]]]] = []
 
@@ -351,18 +367,32 @@ def _build_summary_kpi_repair_updates(client: GoogleSheetsClient) -> list[tuple[
         )
         next_row += 1
 
-    if "最新モデル残差サマリー (AB〜AG同期)" not in existing_labels:
+    hdr_row = next(
+        (idx for idx, r in enumerate(existing, start=1) if r and str(r[0]).strip() == _RESIDUAL_SUMMARY_HEADER),
+        None,
+    )
+    if hdr_row is None:
         start = max(next_row + 1, len(existing) + 2)
         rows_to_add.append(
             (
                 f"summary_kpi!A{start}:C{start+2}",
                 [
-                    ["最新モデル残差サマリー (AB〜AG同期)", "値", "備考"],
-                    ["最新乖離率 中央値 (%)", '=IFERROR(MEDIAN(ARRAYFORMULA(IF(ISNUMBER(review_queue!AE2:AE),ABS(review_queue!AE2:AE),""))),0)', "ABS(latest_gap_vs_teacher_pct)"],
-                    ["最新過大予測件数 (>+20%)", '=COUNTIF(review_queue!AE2:AE,">20")', "再評価後も+20%超の物件数"],
+                    [_RESIDUAL_SUMMARY_HEADER, "値", "備考"],
+                    ["最新乖離率 中央値 (%)", _MEDIAN_GAP_FORMULA, "ABS(latest_gap_vs_teacher_pct)"],
+                    ["最新過大予測件数 (>+20%)", _OVER20_COUNT_FORMULA, "再評価後も+20%超の物件数"],
                 ],
             )
         )
+    else:
+        b_median = str(existing[hdr_row][1]).strip() if (hdr_row < len(existing) and len(existing[hdr_row]) > 1) else ""
+        b_over20 = str(existing[hdr_row + 1][1]).strip() if (hdr_row + 1 < len(existing) and len(existing[hdr_row + 1]) > 1) else ""
+        if b_median != _MEDIAN_GAP_FORMULA or b_over20 != _OVER20_COUNT_FORMULA:
+            rows_to_add.append(
+                (
+                    f"summary_kpi!B{hdr_row+1}:B{hdr_row+2}",
+                    [[_MEDIAN_GAP_FORMULA], [_OVER20_COUNT_FORMULA]],
+                )
+            )
     return rows_to_add
 
 
@@ -437,9 +467,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--sync-sheet", action="store_true", help="review_queue AB〜AG 列と residual_clusters タブを更新")
     parser.add_argument("--repair-sheet-bugs", action="store_true", help="旧 #2920 破損セル (J/K) と summary_kpi 漏れを修復")
     parser.add_argument("--skip-embeddings", action="store_true", help="Gemini 差分埋め込み計算をスキップ")
+    parser.add_argument("--max-new-embeddings", type=int, default=90, help="1回あたり新規埋め込み上限件数 (0で無制限、Free Tier 100件/分対策)")
+    parser.add_argument("--embedding-batch-interval-sec", type=float, default=62.0, help="45件(90テキスト)チャンク間の待機秒数")
     parser.add_argument("--upload-gcs", action="store_true", help="アーティファクトを GCS ml_models/ へアップロード")
     parser.add_argument("--dry-run", action="store_true", help="書き込みを行わず集計結果のみログ出力")
     return parser.parse_args(argv)
+
+
+def _maybe_presync_residual_artifact(model_dir: str, upload_gcs: bool) -> None:
+    if not upload_gcs or os.path.exists(os.path.join(model_dir, RESIDUAL_VECTOR_ARTIFACT_NAME)):
+        return
+    try:
+        from package.ml.training.artifacts import sync_daily_feedback_metadata_from_storage
+
+        sync_daily_feedback_metadata_from_storage(model_dir)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Pre-sync residual vector artifact skipped: %s", exc)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -468,6 +511,7 @@ def main(argv: list[str] | None = None) -> int:
         items.append(item)
 
     axis_matrix = np.vstack([it["axis_vector"] for it in items])
+    _maybe_presync_residual_artifact(args.model_dir, args.upload_gcs)
     prev_artifact = load_residual_vector_artifact(args.model_dir)
     prev_axes = prev_artifact.get("axis_summary")
     prev_cache = prev_artifact.get("unit_diff_cache")
@@ -475,23 +519,29 @@ def main(argv: list[str] | None = None) -> int:
     sem_vectors: np.ndarray | None = None
     unit_diff_cache: dict[str, np.ndarray] = dict(prev_cache or {})
     if not args.skip_embeddings:
+        max_new = args.max_new_embeddings if args.max_new_embeddings > 0 else None
         sem_vectors, unit_diff_cache = compute_semantic_diff_embeddings(
             [it["model_view_text"] for it in items],
             [it["teacher_view_text"] for it in items],
             [it["log_residual"] for it in items],
             cache_keys=[it["embedding_cache_key"] for it in items],
             existing_unit_diff_cache=unit_diff_cache,
+            max_new_items=max_new,
+            batch_interval_sec=args.embedding_batch_interval_sec,
         )
 
+    sem_cached = sum(1 for it in items if it["embedding_cache_key"] in unit_diff_cache)
     clusters, eval_to_cluster = cluster_semantic_residuals(items, axis_matrix, sem_vectors=sem_vectors)
     curr_axes = summarize_axis_residuals(axis_matrix)
     axis_diff_rows = compare_axis_snapshots(prev_axes, curr_axes)
 
     logger.info(
-        "Computed residual vectors for %d records (shap=%d, sem=%s, clusters=%d)",
+        "Computed residual vectors for %d records (shap=%d, sem=%s, sem_cached=%d/%d, clusters=%d)",
         len(items),
         len(shap_map),
         "enabled" if sem_vectors is not None else "skipped",
+        sem_cached,
+        len(items),
         len(clusters),
     )
     for cl in clusters[:5]:
@@ -542,6 +592,10 @@ def _apply_sheet_updates(
     clusters: list[dict[str, Any]],
     args: argparse.Namespace,
 ) -> None:
+    if args.sync_sheet or args.repair_sheet_bugs:
+        # summary_kpi の AE2:AE 数式が列拡張で AL2:AL へシフトしないよう先に列数を拡張する
+        client.ensure_sheet_tab(REVIEW_QUEUE_SHEET_NAME, min_rows=max(1200, len(records) + 100), min_cols=34)
+
     if args.repair_sheet_bugs:
         repair_updates, n_pred, n_disc = _build_bug_repair_updates(records, snapshots)
         kpi_updates = _build_summary_kpi_repair_updates(client)
@@ -554,7 +608,6 @@ def _apply_sheet_updates(
             for r in records
             if r.get("sheet_row_number") is not None
         }
-        client.ensure_sheet_tab(REVIEW_QUEUE_SHEET_NAME, min_rows=max(1200, len(records) + 100), min_cols=34)
         ab_ag_updates = _build_ab_ag_updates(items, sheet_rows_by_eid, eval_to_cluster)
         res_rq = client.batch_update_ranges(ab_ag_updates, value_input_option="USER_ENTERED")
 
