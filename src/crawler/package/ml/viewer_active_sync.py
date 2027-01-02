@@ -153,15 +153,13 @@ def _extract_ai_report_defaults(ev: PropertyEvaluation) -> dict[str, str]:
 
 def _resolve_active_p10_discount_pct(
     price_man: int,
-    second_stage_pred: Any,
     stored_p10_disc: Any,
     p10_man: float | None,
 ) -> float | None:
     computed = _compute_p10_discount_pct(price_man, p10_man)
-    pred2 = _to_float(second_stage_pred)
-    if pred2 is not None and pred2 > 0.0 and computed is not None:
+    if computed is not None:
         return computed
-    return _to_float(stored_p10_disc) if stored_p10_disc is not None else computed
+    return _to_float(stored_p10_disc)
 
 
 def build_active_property_defaults(
@@ -177,7 +175,6 @@ def build_active_property_defaults(
     p10_man = resolve_effective_p10_price_man(ev)
     p10_disc = _resolve_active_p10_discount_pct(
         price_man,
-        ev.second_stage_predicted_price,
         ev.p10_discount_pct,
         p10_man,
     )
@@ -500,7 +497,6 @@ def _has_valuation_drift(
     eff_p10 = compute_effective_p10_price_man(first_p10, second_pred, unc_ratio, first_pred)
     eff_disc = _resolve_active_p10_discount_pct(
         price_man,
-        second_pred,
         stored_p10_disc,
         eff_p10,
     )

@@ -74,6 +74,21 @@ _dispatched_detail_lock = threading.Lock()
 _RETRYABLE_DISPATCH_STATUSES = frozenset({408, 429})
 
 
+def _positive_stage2_price_or_none(val: Any) -> Any:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return val if float(val) > 0.0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _has_valid_stage2_prediction(ev: Any) -> bool:
+    if ev is None:
+        return False
+    return _positive_stage2_price_or_none(getattr(ev, "second_stage_predicted_price", None)) is not None
+
+
 def _get_default_dispatch_queue_size() -> int:
     try:
         val = int(os.getenv("CRAWLER_DISPATCH_QUEUE_SIZE", "5000"))
@@ -3218,7 +3233,7 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
         ratio = (price_stage2 / asking_price) if asking_price > 0 else 0.0
         investment_score = min(100.0, max(0.0, ratio * 50.0))
 
-        eval_record.second_stage_predicted_price = price_stage2
+        eval_record.second_stage_predicted_price = _positive_stage2_price_or_none(price_stage2)
         eval_record.investment_score = investment_score
         self._apply_inline_stage2_analysis_result(eval_record, analysis_res, timezone)
 
@@ -3282,7 +3297,7 @@ class ParseDetailPageAsyncBase(ApiAsyncProcBase):
             asking_price = (float(item.price) / 10000.0) if item.price else 0.0
 
             if existing_eval and existing_eval.first_stage_predicted_price is not None:
-                if existing_eval.second_stage_predicted_price is not None or not existing_eval.is_first_stage_passed:
+                if _has_valid_stage2_prediction(existing_eval) or not existing_eval.is_first_stage_passed:
                     logging.info(f"ML: Skipping already fully evaluated property: {item.pageUrl}")
                     return item
                 price_stage1 = float(existing_eval.first_stage_predicted_price)
