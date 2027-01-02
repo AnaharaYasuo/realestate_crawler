@@ -25,9 +25,9 @@
 ### 2.3. プロセス内ローカルワーカースレッドプール上限 (`CRAWLER_LOCAL_WORKER_CONCURRENCY`)
 各プロセスが詳細ページ処理（パース、DB保存）を並行実行する `ThreadPoolExecutor` のスレッド数上限。
 1. クラウド環境時:
-   `CLOUD_CRAWLER_LOCAL_WORKER_CONCURRENCY` ➔ `CRAWLER_LOCAL_WORKER_CONCURRENCY` ➔ デフォルト `3`
+   `CLOUD_CRAWLER_LOCAL_WORKER_CONCURRENCY` ➔ `CRAWLER_LOCAL_WORKER_CONCURRENCY` ➔ デフォルト `8`（Issue #2901 で `AdaptiveConcurrencyController` の動的並列度と整合）
 2. ローカル環境時:
-   `LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY` ➔ `CRAWLER_LOCAL_WORKER_CONCURRENCY` ➔ デフォルト `3`
+   `LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY` ➔ `CRAWLER_LOCAL_WORKER_CONCURRENCY` ➔ デフォルト `8`
 
 ### 2.4. 詳細ページ取得並行度 (`DETAIL_CONCURRENCY`)
 1. クラウド環境時:
@@ -41,6 +41,8 @@
 - `src/crawler/package/utils/resource_limiter.py`:
   - `is_cloud_environment()` を導入し、`get_resource_aware_concurrency()` 内で `CLOUD_*` / `LOCAL_*` プレフィックス付き変数を優先解決。
 - `src/crawler/package/api/api.py`:
-  - `_get_local_worker_concurrency()` において `CLOUD_CRAWLER_LOCAL_WORKER_CONCURRENCY` / `LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY` を優先解決。
+  - `_get_local_worker_concurrency()` において `CLOUD_CRAWLER_LOCAL_WORKER_CONCURRENCY` / `LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY` を優先解決（デフォルト `8`）。
+  - `_getPararellLimit()` は `IS_CLOUD` の有無に関わらず、全環境・全サイトの詳細ページで `AdaptiveConcurrencyController.get_effective_concurrency(company=company)` を共通適用（Issue #2901）。
 - `src/crawler/package/api/adaptive_concurrency.py`:
   - `calculate_detail_concurrency()` において `CLOUD_DETAIL_CONCURRENCY` / `LOCAL_DETAIL_CONCURRENCY` を環境に応じて優先解決。
+  - `SITE_CONCURRENCY_CAPS` に 2027-01-02 実測ベンチマーク結果に基づく上位サイト上限（`mitsui: 8`, `nomura: 8`, `sumifu: 8`, `century21: 8`, `mec: 6`, `daikyo: 6`, `tokyu: 4`, `fukuya: 4`, `totate: 4`）および既存 WAF 保護上限（`smtrc: 2`, `kenbiya: 1`）を一元集約（Issue #2901）。
