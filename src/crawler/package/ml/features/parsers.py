@@ -709,12 +709,15 @@ def _get_raw_chikunengetsu(property_obj: Any) -> Any:
 
 
 def calculate_chikunen_feature(property_obj: Any, property_type: str, eval_base_date: datetime.date) -> tuple[float, float]:
+    if str(property_type or "").lower() == "tochi":
+        return 0.0, 1.0
     chikunengetsu = _get_raw_chikunengetsu(property_obj)
-    if not chikunengetsu:
+    parsed = calculate_chikunen(chikunengetsu, eval_base_date, default=None) if chikunengetsu else None
+    if parsed is None:
         kouzou_raw = str(_get_attr(property_obj, 'kouzou', '') or _get_attr(property_obj, 'structure', ''))
         age = 38.0 if ("木" in kouzou_raw or property_type == 'kodate') else 30.0
         return age, 1.0
-    return calculate_chikunen(chikunengetsu, eval_base_date), 0.0
+    return parsed, 0.0
 
 
 def extract_traffic_and_walk_min(property_obj: Any) -> tuple[int, float, float, int]:

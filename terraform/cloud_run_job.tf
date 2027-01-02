@@ -648,6 +648,7 @@ resource "google_cloud_run_v2_job" "ml_pipeline_job" {
     google_secret_manager_secret_version.db_password_version,
     google_secret_manager_secret_version.slack_bot_token_version,
     google_secret_manager_secret_version.gemini_api_key_version,
+    google_secret_manager_secret_version.teacher_feedback_sheet_id_version,
     google_secret_manager_secret_iam_member.secret_accessor
   ]
 
@@ -790,6 +791,15 @@ resource "google_cloud_run_v2_job" "ml_pipeline_job" {
           value_source {
             secret_key_ref {
               secret  = google_secret_manager_secret.gemini_free_tier_api_key_secret.secret_id
+              version = "latest"
+            }
+          }
+        }
+        env {
+          name = "TEACHER_FEEDBACK_SHEET_ID"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.teacher_feedback_sheet_id_secret.secret_id
               version = "latest"
             }
           }

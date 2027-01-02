@@ -128,23 +128,61 @@ def _prepare_stage2_inputs(
     return props, interior_scores, layout_scores
 
 
+def _unpack_stage2_predictions(raw_output: Any) -> tuple[list[Any], list[Any] | None]:
+    if (
+        isinstance(raw_output, tuple)
+        and len(raw_output) == 2
+        and isinstance(raw_output[0], (list, tuple))
+        and isinstance(raw_output[1], (list, tuple))
+    ):
+        return list(raw_output[0]), list(raw_output[1])
+    if raw_output is None:
+        return [], None
+    return list(raw_output), None
+
+
+def _compute_p10_discount_from_p10(p10_val: float, eval_obj: Any) -> float | None:
+    price_man = _to_optional_float(getattr(eval_obj, "price_man", None))
+    if price_man is None or price_man <= 0.0 or p10_val <= 0.0:
+        return None
+    return round(((p10_val - price_man) / p10_val) * 100.0, 2)
+
+
+def _apply_stage2_p10_fields(
+    ev: Any,
+    pred2: float,
+    p10_raw: Any,
+    update_fields: list[str],
+) -> None:
+    p10_val = _to_optional_float(p10_raw)
+    if p10_val is not None and 0.0 < p10_val <= pred2:
+        unc_ratio = round(min(0.95, max(0.0, (pred2 - p10_val) / pred2)), 4)
+        ev.prediction_uncertainty_ratio = unc_ratio
+        update_fields.append("prediction_uncertainty_ratio")
+        new_disc = _compute_p10_discount_from_p10(p10_val, ev)
+    else:
+        new_disc = _compute_p10_discount_pct(pred2, ev)
+    if new_disc is not None:
+        ev.p10_discount_pct = new_disc
+        update_fields.append("p10_discount_pct")
+
+
 def _apply_stage2_predictions(
     valid_pairs: list[tuple[Any, Any]],
     preds: Any,
+    p10s: list[Any] | None = None,
     *,
     save: bool,
 ) -> int:
     updated = 0
-    for (ev, _prop), pred_raw in zip(valid_pairs, preds):
+    for idx, ((ev, _prop), pred_raw) in enumerate(zip(valid_pairs, preds)):
         pred2 = _to_optional_float(pred_raw)
         if pred2 is None or pred2 <= 0.0:
             continue
         ev.second_stage_predicted_price = Decimal(round(pred2))
         update_fields = ["second_stage_predicted_price"]
-        new_disc = _compute_p10_discount_pct(pred2, ev)
-        if new_disc is not None:
-            ev.p10_discount_pct = new_disc
-            update_fields.append("p10_discount_pct")
+        p10_raw = p10s[idx] if (p10s is not None and idx < len(p10s)) else None
+        _apply_stage2_p10_fields(ev, pred2, p10_raw, update_fields)
         if save and hasattr(ev, "save"):
             ev.save(update_fields=update_fields)
         updated += 1
@@ -158,8 +196,8 @@ def run_second_stage_prediction_for_evaluations(
     save: bool = True,
 ) -> int:
     """
-    画像解析完了済みの (PropertyEvaluation, prop_obj) ペアに対して bulk_predict_second_stage を実行し、
-    second_stage_predicted_price と p10_discount_pct を更新する。
+    画像解析完了済みの (PropertyEvaluation, prop_obj) ペアに対して bulk_predict_second_stage_with_p10 を実行し、
+    second_stage_predicted_price / prediction_uncertainty_ratio / p10_discount_pct を更新する。
     Stage 2 モデル未学習・例外発生時は安全にフォールバックして 0 を返す。
     """
     valid_pairs = [(ev, prop) for ev, prop in eval_prop_pairs if ev is not None and prop is not None]
@@ -168,12 +206,12 @@ def run_second_stage_prediction_for_evaluations(
 
     props, interior_scores, layout_scores = _prepare_stage2_inputs(valid_pairs)
     if predictor_fn is None:
-        from package.ml.predict import bulk_predict_second_stage
+        from package.ml.predict import bulk_predict_second_stage_with_p10
 
-        predictor_fn = bulk_predict_second_stage
+        predictor_fn = bulk_predict_second_stage_with_p10
 
     try:
-        preds = predictor_fn(
+        raw_out = predictor_fn(
             props,
             interior_scores=interior_scores,
             layout_scores=layout_scores,
@@ -182,8 +220,9 @@ def run_second_stage_prediction_for_evaluations(
         logger.warning("Stage 2 bulk prediction skipped due to error (safe fallback): %s", exc)
         return 0
 
+    preds, p10s = _unpack_stage2_predictions(raw_out)
     if not preds:
         logger.warning("Stage 2 bulk prediction returned empty results (model may not be trained yet).")
         return 0
 
-    return _apply_stage2_predictions(valid_pairs, preds, save=save)
+    return _apply_stage2_predictions(valid_pairs, preds, p10s=p10s, save=save)

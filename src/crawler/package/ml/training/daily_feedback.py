@@ -286,6 +286,34 @@ def normalize_ml_property_type(raw_ptype: str | None) -> str:
     return _ALIAS_TO_ML_PTYPE.get(key, key)
 
 
+def _extract_record_area_key(rec: dict[str, Any]) -> str:
+    direct = str(rec.get("area_key") or "").strip()
+    if direct:
+        return direct
+    pref = str(rec.get("prefecture") or "").strip()
+    city = str(rec.get("city") or "").strip()
+    return f"{pref}_{city}" if (pref and city) else ""
+
+
+def _compute_teacher_area_bias(
+    area_ratios: dict[str, list[float]],
+    global_factor: float,
+    min_area_samples: int,
+    area_shrinkage: float,
+    lo: float,
+    hi: float,
+) -> dict[str, float]:
+    areas: dict[str, float] = {}
+    for area_key, vals in area_ratios.items():
+        if len(vals) < min_area_samples:
+            continue
+        raw_area = float(np.median(vals))
+        n_area = float(len(vals))
+        smoothed_area = (n_area * raw_area + area_shrinkage * global_factor) / (n_area + area_shrinkage)
+        areas[area_key] = round(float(np.clip(smoothed_area, lo, hi)), 4)
+    return areas
+
+
 def compute_teacher_price_bias_table(
     teacher_records: list[dict[str, Any]],
     *,
@@ -293,13 +321,16 @@ def compute_teacher_price_bias_table(
     shrinkage: float = 15.0,
     clip_range: tuple[float, float] = (0.55, 1.10),
     normalize_ptype: bool = False,
+    min_area_samples: int = 5,
+    area_shrinkage: float = 10.0,
 ) -> dict[str, dict[str, Any]]:
     """
     ブラウザ Gemini 教師フィードバック（teacher_fair_price_man / ml_predicted_price_man）から、
-    種別別の Empirical-Bayes 平滑化済み過大予測バイアス補正テーブルを算出する (Issue #2791, #2864)。
+    種別別・エリア別の Empirical-Bayes 平滑化済み過大予測バイアス補正テーブルを算出する (Issue #2791, #2864, #2904)。
     """
     lo, hi = clip_range
     by_ptype: dict[str, list[float]] = {}
+    by_ptype_area: dict[str, dict[str, list[float]]] = {}
     for rec in teacher_records:
         raw_ptype = str(rec.get("property_type") or "").strip().lower()
         ptype = normalize_ml_property_type(raw_ptype) if normalize_ptype else raw_ptype
@@ -308,8 +339,12 @@ def compute_teacher_price_bias_table(
         if not ptype or fair is None or pred is None:
             continue
         ratio = fair / pred
-        if 0.15 <= ratio <= 3.0:
-            by_ptype.setdefault(ptype, []).append(ratio)
+        if not (0.15 <= ratio <= 3.0):
+            continue
+        by_ptype.setdefault(ptype, []).append(ratio)
+        area_key = _extract_record_area_key(rec)
+        if area_key:
+            by_ptype_area.setdefault(ptype, {}).setdefault(area_key, []).append(ratio)
 
     result: dict[str, dict[str, Any]] = {}
     for ptype, ratios in by_ptype.items():
@@ -319,9 +354,17 @@ def compute_teacher_price_bias_table(
         n = float(len(ratios))
         smoothed = (n * raw_med + shrinkage * 1.0) / (n + shrinkage)
         factor = round(float(np.clip(smoothed, lo, hi)), 4)
+        areas = _compute_teacher_area_bias(
+            by_ptype_area.get(ptype, {}),
+            factor,
+            min_area_samples,
+            area_shrinkage,
+            lo,
+            hi,
+        )
         result[ptype] = {
             "global": factor,
-            "areas": {},
+            "areas": areas,
             "sample_count": len(ratios),
             "raw_median_ratio": round(raw_med, 4),
         }
@@ -362,6 +405,34 @@ def apply_teacher_overestimate_dampening(
     return float(asking_price + (predicted_price - asking_price) * teacher_factor)
 
 
+def _resolve_teacher_area_keys_by_url(
+    urls: list[str],
+    chunk_size: int = 500,
+) -> dict[str, str]:
+    """URL 群から PropertyEvaluation.prefecture/city をバッチ照合し {url: '都道府県_市区町村'} を返す。"""
+    unique_urls = list(dict.fromkeys(u for u in urls if u))
+    if not unique_urls:
+        return {}
+    area_map: dict[str, str] = {}
+    try:
+        from package.models.evaluation import PropertyEvaluation
+
+        step = max(1, int(chunk_size))
+        for i in range(0, len(unique_urls), step):
+            chunk = unique_urls[i : i + step]
+            rows = PropertyEvaluation.objects.filter(property_url__in=chunk).values_list(
+                "property_url", "prefecture", "city"
+            )
+            for url, pref, city in rows:
+                pref_s = str(pref or "").strip()
+                city_s = str(city or "").strip()
+                if url and pref_s and city_s:
+                    area_map[str(url)] = f"{pref_s}_{city_s}"
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Teacher area_key resolution skipped: %s", exc)
+    return area_map
+
+
 def load_teacher_feedback_records(
     ptype: str | None = None,
     lookback_days: int = 180,
@@ -379,15 +450,18 @@ def load_teacher_feedback_records(
             norm_ptype = normalize_ml_property_type(ptype)
             aliases = _ML_PTYPE_ALIASES.get(norm_ptype, (norm_ptype,))
             qs = qs.filter(property_type__in=aliases)
-        rows = qs.values_list(
-            "property_type",
-            "property_url",
-            "asking_price_man",
-            "ml_predicted_price_man",
-            "teacher_fair_price_man",
-            "teacher_verdict",
-            "failure_layer",
+        raw_rows = list(
+            qs.values_list(
+                "property_type",
+                "property_url",
+                "asking_price_man",
+                "ml_predicted_price_man",
+                "teacher_fair_price_man",
+                "teacher_verdict",
+                "failure_layer",
+            )
         )
+        area_map = _resolve_teacher_area_keys_by_url([str(row[1] or "").strip() for row in raw_rows])
         return [
             {
                 "property_type": pt,
@@ -397,8 +471,9 @@ def load_teacher_feedback_records(
                 "teacher_fair_price_man": fair,
                 "teacher_verdict": verdict,
                 "failure_layer": layer,
+                "area_key": area_map.get(str(url or "").strip(), ""),
             }
-            for pt, url, asking, ml_pred, fair, verdict, layer in rows
+            for pt, url, asking, ml_pred, fair, verdict, layer in raw_rows
         ]
     except Exception as exc:  # noqa: BLE001
         logger.warning("Failed to load teacher feedback records (ptype=%s): %s", ptype, exc)

@@ -161,6 +161,15 @@ def _to_pos_float(val: Any) -> float:
     return float(parsed)
 
 
+def _to_nonneg_float(val: Any) -> float:
+    if val is None or isinstance(val, bool):
+        return _NAN
+    parsed = safe_float(val, None)
+    if parsed is None or not math.isfinite(parsed) or parsed < 0.0:
+        return _NAN
+    return float(parsed)
+
+
 def _to_signed_float(val: Any) -> float:
     if val is None or isinstance(val, bool):
         return _NAN
@@ -223,9 +232,9 @@ def _extract_extended_stage2_features(ext: dict[str, Any]) -> dict[str, float]:
     nuisances = ext.get("adjacent_nuisance_visible")
     contradictions = ext.get("visual_text_contradiction_flags")
     return {
-        "img_flagpole_alley_length_m": _to_pos_float(ext.get("flagpole_alley_length_m")),
-        "img_parking_car_count": _to_pos_float(ext.get("parking_car_count_realistic")),
-        "img_usable_flat_land_ratio": _to_pos_float(ext.get("usable_flat_land_ratio")),
+        "img_flagpole_alley_length_m": _to_nonneg_float(ext.get("flagpole_alley_length_m")),
+        "img_parking_car_count": _to_nonneg_float(ext.get("parking_car_count_realistic")),
+        "img_usable_flat_land_ratio": _to_nonneg_float(ext.get("usable_flat_land_ratio")),
         "img_is_terraced_visual": _to_bool_flag(ext.get("is_terraced_or_shared_wall_visual")),
         "img_is_stairs_only_access": is_stairs_only,
         "img_is_below_road": is_below_road,

@@ -536,6 +536,7 @@ def _base_candidate_queryset() -> Any:
     return (
         PropertyEvaluation.objects.filter(
             is_published=True,
+            is_anomaly=False,
             duplicate_of__isnull=True,
             analysis_status="pending",
         )
