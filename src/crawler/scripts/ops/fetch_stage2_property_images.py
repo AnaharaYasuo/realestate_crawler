@@ -21,6 +21,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 _cur = os.path.abspath(__file__)
 while True:
@@ -143,7 +144,8 @@ def _coerce_fetch_result(raw: Any) -> FetchResult:
 
 
 def _is_kenbiya_url(url: str) -> bool:
-    return "kenbiya.com" in (url or "").lower()
+    host = (urlparse(url or "").hostname or "").lower()
+    return host == "kenbiya.com" or host.endswith(".kenbiya.com")
 
 
 def is_bot_challenge_html(raw_html: bytes) -> bool:

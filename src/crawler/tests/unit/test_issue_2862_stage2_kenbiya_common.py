@@ -58,6 +58,7 @@ def test_bot_challenge_html_detected_and_kept_pending():
 
 def test_kenbiya_url_routes_to_shared_parser_fetcher():
     assert fetch_mod._is_kenbiya_url("https://www.kenbiya.com/pp2/s/tokyo/re_1/") is True
+    assert fetch_mod._is_kenbiya_url("https://evil.example/?next=kenbiya.com") is False
     assert fetch_mod._is_kenbiya_url("https://www.athome.co.jp/tochi/1/") is False
 
     fake_res = fetch_mod.FetchResult(data=b"<html>ok</html>", status_code=200)
