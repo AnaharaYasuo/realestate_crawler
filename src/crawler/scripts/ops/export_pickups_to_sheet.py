@@ -72,24 +72,29 @@ def _fetch_completed_eval_ids_for(eval_ids: list[int]) -> set[int]:
     return {ev.id for ev in evals if is_deliverable_stage2_evaluation(ev)}
 
 
-def _fetch_pickup_candidates(limit_scan: int = 2000) -> list[ViewerActiveProperty]:
+def _fetch_pickup_candidates(
+    limit_scan: int = 2000,
+    existing_eval_ids: set[int] | None = None,
+) -> list[ViewerActiveProperty]:
     """
     ViewerActiveProperty 起点の有界クエリでピックアップ候補を取得し、
-    Stage 2 精緻推論完了済み (analysis_status='completed') を最優先に並べる (Issue #2812, #2864)。
+    Stage 2 精緻推論完了済み (analysis_status='completed') を最優先に並べる (Issue #2812, #2864, #2870)。
     """
-    primary_rows = list(
-        ViewerActiveProperty.objects.filter(is_anomaly=False)
-        .filter(Q(is_slack_notified=True) | Q(is_site_pickup=True))
-        .order_by("-is_slack_notified", "-p10_discount_pct")[:limit_scan]
+    primary_qs = ViewerActiveProperty.objects.filter(is_anomaly=False).filter(
+        Q(is_slack_notified=True) | Q(is_site_pickup=True)
     )
+    if existing_eval_ids:
+        primary_qs = primary_qs.exclude(evaluation_id__in=existing_eval_ids)
+    primary_rows = list(primary_qs.order_by("-is_slack_notified", "-p10_discount_pct")[:limit_scan])
     rows = list(primary_rows)
     seen_ids = {int(r.evaluation_id) for r in rows if getattr(r, "evaluation_id", None) is not None}
 
     if len(rows) < limit_scan:
         extra_needed = limit_scan - len(rows)
         extra_qs = ViewerActiveProperty.objects.filter(is_anomaly=False)
-        if seen_ids:
-            extra_qs = extra_qs.exclude(evaluation_id__in=seen_ids)
+        excluded_ids = set(existing_eval_ids or ()) | seen_ids
+        if excluded_ids:
+            extra_qs = extra_qs.exclude(evaluation_id__in=excluded_ids)
         extra_candidates = list(extra_qs.order_by("-p10_discount_pct")[:extra_needed])
         candidate_ids = [
             int(r.evaluation_id)
@@ -163,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     existing_ids = _load_existing_eval_ids_from_sheet(client) if client else set()
     logger.info("Existing evaluation_ids in sheet: %d", len(existing_ids))
 
-    candidates = _fetch_pickup_candidates()
+    candidates = _fetch_pickup_candidates(existing_eval_ids=existing_ids)
     selected = select_pickup_rows_for_export(
         candidates,
         existing_eval_ids=existing_ids,

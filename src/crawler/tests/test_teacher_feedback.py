@@ -228,3 +228,114 @@ def test_delimited_file_roundtrip_tsv(tmp_path):
     assert len(loaded) == 2
     assert loaded[0] == REVIEW_QUEUE_HEADERS
     assert loaded[1][1] == "1001"
+
+
+def test_select_pickup_rows_backfills_stage1_up_to_total_limit():
+    rows = [
+        _make_active_row(evaluation_id=10, is_slack_notified=True, is_site_pickup=False, primary_pickup_track="", p10_discount_pct=20.0),
+        _make_active_row(evaluation_id=20, is_slack_notified=False, is_site_pickup=True, primary_pickup_track="asset_bargain", p10_discount_pct=25.0),
+        _make_active_row(evaluation_id=31, is_slack_notified=False, is_site_pickup=False, primary_pickup_track="", p10_discount_pct=15.0),
+        _make_active_row(evaluation_id=32, is_slack_notified=False, is_site_pickup=False, primary_pickup_track="", p10_discount_pct=30.0),
+        _make_active_row(evaluation_id=33, is_slack_notified=False, is_site_pickup=False, primary_pickup_track="", p10_discount_pct=10.0),
+        _make_active_row(evaluation_id=34, is_slack_notified=False, is_site_pickup=False, primary_pickup_track="", p10_discount_pct=22.0),
+        _make_active_row(evaluation_id=35, is_slack_notified=False, is_site_pickup=False, primary_pickup_track="", p10_discount_pct=5.0),
+    ]
+    selected = select_pickup_rows_for_export(
+        rows,
+        existing_eval_ids=set(),
+        slack_limit=2,
+        site_limit=3,
+    )
+    selected_ids = [r.evaluation_id for r in selected]
+    # 合計上限 5 = slack(1) + site(1) + stage1上位(3)（slack_limit 残り枠も Stage 1 で補充）
+    assert selected_ids == [10, 20, 32, 34, 31]
+
+    stage1_row = build_review_queue_row(selected[2], exported_date="2027-01-02")
+    assert stage1_row[2] == "stage1"
+
+
+def test_select_pickup_rows_preserves_stage2_completed_priority():
+    rows = [
+        _make_active_row(
+            evaluation_id=1,
+            is_slack_notified=True,
+            is_site_pickup=False,
+            primary_pickup_track="",
+            p10_discount_pct=40.0,
+            _stage2_completed=False,
+        ),
+        _make_active_row(
+            evaluation_id=2,
+            is_slack_notified=True,
+            is_site_pickup=False,
+            primary_pickup_track="",
+            p10_discount_pct=12.0,
+            _stage2_completed=True,
+        ),
+        _make_active_row(
+            evaluation_id=3,
+            is_slack_notified=False,
+            is_site_pickup=False,
+            primary_pickup_track="",
+            p10_discount_pct=35.0,
+            _stage2_completed=False,
+        ),
+        _make_active_row(
+            evaluation_id=4,
+            is_slack_notified=False,
+            is_site_pickup=False,
+            primary_pickup_track="",
+            p10_discount_pct=8.0,
+            analysis_status="completed",
+        ),
+    ]
+    selected = select_pickup_rows_for_export(
+        rows,
+        slack_limit=2,
+        site_limit=2,
+    )
+    assert [r.evaluation_id for r in selected] == [2, 1, 4, 3]
+
+
+def test_fetch_pickup_candidates_excludes_existing_ids_in_both_queries(monkeypatch):
+    from scripts.ops import export_pickups_to_sheet
+
+    row_done = _make_active_row(evaluation_id=101, is_slack_notified=False, is_site_pickup=False, p10_discount_pct=10.0)
+    row_todo = _make_active_row(evaluation_id=102, is_slack_notified=False, is_site_pickup=False, p10_discount_pct=30.0)
+    row_existing = _make_active_row(evaluation_id=999, is_slack_notified=True, is_site_pickup=True, p10_discount_pct=50.0)
+    excluded_calls = []
+
+    class _FakeQS:
+        def __init__(self, items):
+            self._items = list(items)
+
+        def filter(self, *args, **kwargs):
+            return self
+
+        def exclude(self, **kwargs):
+            excluded_calls.append(set(kwargs.get("evaluation_id__in") or ()))
+            drop = set(kwargs.get("evaluation_id__in") or ())
+            return _FakeQS([x for x in self._items if x.evaluation_id not in drop])
+
+        def order_by(self, *args):
+            return self
+
+        def values_list(self, *args, **kwargs):
+            return [101, 102, 999]
+
+        def __getitem__(self, key):
+            return self._items[key]
+
+    fake_eval_qs = _FakeQS([])
+    fake_vap_qs = _FakeQS([row_done, row_todo, row_existing])
+
+    monkeypatch.setattr(export_pickups_to_sheet.PropertyEvaluation, "objects", fake_eval_qs)
+    monkeypatch.setattr(export_pickups_to_sheet.ViewerActiveProperty, "objects", fake_vap_qs)
+    monkeypatch.setattr(export_pickups_to_sheet, "_fetch_completed_eval_ids_for", lambda ids: {101})
+
+    res = export_pickups_to_sheet._fetch_pickup_candidates(limit_scan=10, existing_eval_ids={999})
+    assert {999} in excluded_calls
+    assert all(999 in s for s in excluded_calls)
+    assert all(r.evaluation_id != 999 for r in res)
+    assert res[0].evaluation_id == 101
+    assert res[0]._stage2_completed is True
