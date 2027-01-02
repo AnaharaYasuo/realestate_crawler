@@ -8,9 +8,9 @@ from package.api.api import (
 
 
 def test_default_local_worker_concurrency(monkeypatch):
-    """デフォルトのローカル並行度がパーサー規定値と同じ 3 に設定されていること"""
+    """デフォルトのローカル並行度が動的並列度整合値 8 に設定されていること"""
     monkeypatch.delenv("CRAWLER_LOCAL_WORKER_CONCURRENCY", raising=False)
-    assert _get_local_worker_concurrency() == 3
+    assert _get_local_worker_concurrency() == 8
 
 
 def test_override_local_worker_concurrency(monkeypatch):
@@ -19,7 +19,7 @@ def test_override_local_worker_concurrency(monkeypatch):
     assert _get_local_worker_concurrency() == 5
 
     monkeypatch.setenv("CRAWLER_LOCAL_WORKER_CONCURRENCY", "-1")
-    assert _get_local_worker_concurrency() == 3
+    assert _get_local_worker_concurrency() == 8
 
 
 class DummyDetailApi(ParseDetailPageAsyncBase):
