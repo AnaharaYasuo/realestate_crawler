@@ -61,13 +61,15 @@ flowchart TD
 
 ### 2.2 ローカル端末（Antigravity Sidecar Automations）
 
-| 実行時刻 (JST) | Cron (`Asia/Tokyo`) | Sidecar 名 | 主な役割 | 前提・依存先 |
-| :--- | :--- | :--- | :--- | :--- |
-| **08:30** | `30 8 * * *` | `daily-auto-heal-issue-solver` | auto-heal Issue・Cloud Logging エラーの一括修復 & `production` マージ | `sync-auto-heal-issues.yml`（08:20 パス完了後） |
-| **07:00** | `0 7 * * *` | `daily-local-stage2-image-fetch` *(ON 稼働確認済)* | ローカル必須サイト（`kenbiya`, `athome`, `homes` 等）の画像取得 → 512px JPEG 圧縮 → GCS 保存（写真 0 枚物件は無画像完了遷移） | 05:10 Stage 1 確定 |
-| **09:00** | `0 9 * * *` | `daily-pickup-teacher-loop` | 教師スプレッドシートのフィードバック参照・改善サイクル | 教師シート出力（06:00 完了後） |
-| **15:00** (〜17:45) | `0 15 * * *` | `daily-ttl-expired-recrawl` | 14日 TTL 経過物件のローカル本番再クロール（完了後 ProxySQL 停止） | ProxySQL 空き |
-| **18:00** | `0 18 * * *` | `daily-kenbiya-crawl` | 健美家・athome 等のローカル必須サイト日次クロール | ProxySQL 空き |
+| 実行時刻 (JST) | Cron (`Asia/Tokyo`) | Sidecar 名 | 対応スキル（`.agents/skills/`） | 状態 | 主な役割 | 前提・依存先 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **07:00** | `0 7 * * *` | `daily-local-stage2-image-fetch` | `local-stage2-image-fetch` *(新規)* | ON | ローカル必須 10 社（`kenbiya`, `athome`, `homes`, `smtrc`, `keikyu`, `reguide`, `ietan`, `haseko`, `adcast`, `toho`）の画像取得 → 512px JPEG 圧縮 → GCS 保存 | 05:10 Stage 1 確定 |
+| **08:30** | `30 8 * * *` | `daily-auto-heal-issue-solver` | `local-auto-heal-issue-solver` *(新規 / `auto-healing` 連携)* | ON | auto-heal Issue・Cloud Logging エラーの一括修復 & `production` マージ | `sync-auto-heal-issues.yml`（08:20 パス完了後） |
+| **09:00** | `0 9 * * *` | `daily-pickup-teacher-loop` | `pickup-teacher-loop` *(既存再利用)* | STOPPED | 教師スプレッドシートのフィードバック参照・改善サイクル | 教師シート出力（07:30 完了後） |
+| **15:00** (〜17:45) | `0 15 * * *` | `daily-ttl-expired-recrawl` | `daily-ttl-recrawl` *(クラウド用スキル再利用)* | OFF | 14日 TTL 経過物件のローカル本番再クロール（完了後 ProxySQL 停止） | ProxySQL 空き |
+| **18:00** | `0 18 * * *` | `daily-kenbiya-crawl` | `local-daily-crawlers` *(新規)* | ON | Phase 2（健美家 TTL 再クロール）+ Phase 3（`homes`/`smtrc`/`keikyu`/`reguide`）並列、続けて Phase 3a（`athome`）・Phase 1（健美家 5 種別並列） | ProxySQL / PPPoE 空き |
+
+> 備考: 2027-01-02 調査時点で、Windows タスクスケジューラ（非 Microsoft 系）および WSL cron に本リポジトリの運用スケジュールは 0 件。
 
 ### 2.3 GitHub Actions（`.github/workflows/`）
 
@@ -246,3 +248,17 @@ flowchart TD
     - `daily-ttl-recrawl`（毎日 `15:00 JST`）：14日TTL超過物件の全件日次再クロール＋**Step 4: 分析＋実対処（軽量プローブ・低並列再実行・コード/設定修正・PR→`production` マージ・解消確認）**＋フェイルクローズ安全停止検証。
 - **`athomeParser.py` の `page.content()` 遷移中エラー耐性強化**:
   - `_athome_read_content_with_retry()` を追加し、`page.goto` タイムアウト直後などに発生する `Page.content: Unable to retrieve content because the page is navigating and changing the content.` に対して `domcontentloaded` 待機付きで最大 3 回リトライするよう改善した。
+
+---
+
+## 13. ローカル端末定期スケジュール5種のスキル化（Issue #2930）
+
+- クラウド用 4 スキル（`daily-dependency-update`, `daily-snyk-remediation`, `daily-cloud-crawlers`, `daily-ttl-recrawl`）と重複しない形で、ローカル端末（Antigravity Sidecar Automations 全 5 件。Windows タスクスケジューラ・WSL cron は運用ジョブ 0 件）のスケジュール手順を `.agents/skills/*/SKILL.md` へ集約・外出しした。
+  - **新規作成（ローカル専用 3 スキル）**:
+    - `local-daily-crawlers`（`daily-kenbiya-crawl`, 毎日 `18:00 JST`）：Phase 2（`kenbiya` 14日TTL超過再クロール、`wan_pp2` 15s）と Phase 3（`homes`/`smtrc`/`keikyu`/`reguide`）の並列実行 → Phase 3a（`athome`、`wan_pp2` 排他）→ Phase 1（`kenbiya` 5種別並列、list=`wan_pp2` 15s / detail=`wan_pp1` 600s）、途中再開・5種別一括再起動ルール、プローブ・低並列再実行・根本修正〜`production` マージ、`ensure_router_pppoe_disconnected()` と ProxySQL フェイルクローズ安全停止検証を網羅。
+    - `local-stage2-image-fetch`（`daily-local-stage2-image-fetch`, 毎日 `07:00 JST`）：ローカル必須 10 社の画像取得・512px JPEG 圧縮・GCS 保存、失敗時のプローブ・低並列再実行・根本修正〜`production` マージ、ProxySQL フェイルクローズ安全停止検証を網羅。
+    - `local-auto-heal-issue-solver`（`daily-auto-heal-issue-solver`, 毎日 `08:30 JST`）：`auto-healing` スキルと連携した `auto-heal` Issue ＆ Cloud Logging エラー全件バッチ修復、自動エスカレーション禁止、`production` マージ・`Deploy Production` 成功確認まで網羅。
+  - **既存再利用（2 件）**:
+    - `pickup-teacher-loop`（`daily-pickup-teacher-loop`, 毎日 `09:00 JST`, 現在 `STOPPED`）
+    - `daily-ttl-recrawl`（`daily-ttl-expired-recrawl`, 毎日 `15:00 JST`, 現在 `OFF` / クラウド用スキルで置き換え済み）
+- 各ローカル Sidecar から上記スキルを呼び出す短いプロンプトへの切り替えにより、長文直書きのドリフトを解消し運用 SSOT をリポジトリ側に一本化する。
