@@ -9,7 +9,10 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import logging
+import os
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -480,15 +483,55 @@ def load_teacher_feedback_records(
         return []
 
 
+def compute_feature_schema_hash(feature_cols: Sequence[str] | None) -> str:
+    """特徴量列名リストから決定的な16桁SHA-256スキーマハッシュを算出する (Issue #2914)。"""
+    if not feature_cols:
+        return ""
+    payload = "\n".join(str(c) for c in feature_cols).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:16]
+
+
+def _evaluate_schema_migration_gate(
+    ch_mape: float,
+    champ_mape: float,
+    prev_schema: str,
+    ch_schema: str,
+    max_ratio: float,
+    max_mape: float,
+) -> dict[str, Any]:
+    """特徴量スキーマ変更時のガード付き移行ゲート判定を行う (Issue #2914)。"""
+    mig_max = min(float(max_mape), float(champ_mape) * float(max_ratio))
+    promote = ch_mape <= mig_max
+    prev_label = prev_schema or "legacy"
+    reason = (
+        f"promoted_schema_migration ({prev_label}->{ch_schema}, "
+        f"challenger MAPE {ch_mape:.2f}% <= migration threshold {mig_max:.2f}%)"
+        if promote
+        else f"rejected_schema_migration ({prev_label}->{ch_schema}, "
+        f"challenger MAPE {ch_mape:.2f}% > migration threshold {mig_max:.2f}%, champion={champ_mape:.2f}%)"
+    )
+    return {
+        "promote": promote,
+        "reason": reason,
+        "champion_mape": champ_mape,
+        "challenger_mape": ch_mape,
+        "schema_migrated": True,
+    }
+
+
 def evaluate_champion_challenger(
     ptype: str,
     stage_key: str,
     challenger_metrics: dict[str, Any] | None,
     champion_registry: dict[str, Any] | None,
     max_degradation_ratio: float = 1.02,
+    schema_migration_max_ratio: float = 1.35,
+    schema_migration_max_mape: float = 60.0,
+    force_promote: bool = False,
 ) -> dict[str, Any]:
     """
     Challenger モデルの OOF MAPE を前日 Champion モデルと比較し、昇格可否を判定する。
+    特徴量スキーマ変更（旧ハッシュ未保持含む）時はガード付き移行判定を適用し、同一スキーマ時は厳格な 1.02x 判定を維持する (Issue #2914)。
     """
     ch_mape = _to_positive_float((challenger_metrics or {}).get("oof_mape"))
     if ch_mape is None:
@@ -505,6 +548,14 @@ def evaluate_champion_challenger(
         else {}
     )
     champ_mape = _to_positive_float(prev_stage.get("oof_mape") if isinstance(prev_stage, dict) else None)
+    force_flag = force_promote or os.getenv("ML_FORCE_PROMOTE_CHAMPION", "").strip().lower() in ("1", "true", "yes")
+    if force_flag:
+        return {
+            "promote": True,
+            "reason": "force_promoted",
+            "champion_mape": champ_mape,
+            "challenger_mape": ch_mape,
+        }
     if champ_mape is None:
         return {
             "promote": True,
@@ -512,6 +563,18 @@ def evaluate_champion_challenger(
             "champion_mape": None,
             "challenger_mape": ch_mape,
         }
+
+    ch_schema = str((challenger_metrics or {}).get("feature_schema_hash") or "").strip()
+    prev_schema = str(prev_stage.get("feature_schema_hash") or "").strip() if isinstance(prev_stage, dict) else ""
+    if ch_schema and ch_schema != prev_schema:
+        return _evaluate_schema_migration_gate(
+            ch_mape=ch_mape,
+            champ_mape=champ_mape,
+            prev_schema=prev_schema,
+            ch_schema=ch_schema,
+            max_ratio=schema_migration_max_ratio,
+            max_mape=schema_migration_max_mape,
+        )
 
     allowed_max = champ_mape * max_degradation_ratio
     promote = ch_mape <= allowed_max
