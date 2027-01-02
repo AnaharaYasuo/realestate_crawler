@@ -446,6 +446,7 @@ def test_compute_lgbm_shap_axis_map_resolves_by_property_url():
     )
     fake_prop = SimpleNamespace(url="https://example.com/m/101")
     fake_lgb = MagicMock()
+    fake_lgb.base_estimator = None
     fake_lgb.predict.return_value = np.array([[0.35, -0.10, 0.0]])
     fake_reg = MagicMock()
     fake_reg.models.return_value = {"lgb": fake_lgb}
@@ -479,4 +480,140 @@ def test_compute_lgbm_shap_axis_map_resolves_by_property_url():
     mock_attach.assert_called_once()
     mock_align.assert_called_once()
     assert fake_lgb.predict.call_args.kwargs.get("pred_contrib") is True
+
+
+def test_compute_lgbm_shap_unwraps_anchor_residual_and_restores_geo_env(monkeypatch):
+    import pandas as pd
+
+    monkeypatch.setenv("ALLOW_ONDEMAND_OPEN_GEO", "1")
+    observed_geo_env: list[str | None] = []
+
+    fake_base = MagicMock()
+    fake_base.predict.return_value = np.array([[0.25, -0.15, 0.0]])
+
+    class _WrappedNoPredContrib:
+        def __init__(self, base_estimator):
+            self.base_estimator = base_estimator
+
+        def predict(self, _x):
+            raise AssertionError("wrapper predict must not be called for pred_contrib")
+
+    fake_wrapped = _WrappedNoPredContrib(fake_base)
+    fake_reg = MagicMock()
+    fake_reg.models.return_value = {"lgb": fake_wrapped}
+    fake_reg.market_master.return_value = {}
+    fake_reg.location_encoder.return_value = None
+
+    fake_eval = SimpleNamespace(id=202, property_url="https://example.com/k/202", interior_score=None, layout_score=None)
+    mock_pe = MagicMock()
+    mock_pe.objects.filter.return_value = [fake_eval]
+    fake_df = pd.DataFrame([{"area": 80.0, "walk_min": 5.0}])
+
+    def _fake_build(*_args, **_kwargs):
+        import os
+
+        observed_geo_env.append(os.environ.get("ALLOW_ONDEMAND_OPEN_GEO"))
+        return [{"area": 80.0, "walk_min": 5.0}]
+
+    with (
+        patch("package.models.evaluation.PropertyEvaluation", mock_pe),
+        patch("scripts.ops.send_recommendations.batch_resolve_properties", return_value={fake_eval.property_url: SimpleNamespace()}),
+        patch("package.ml.inference.model_registry.ModelRegistry", return_value=fake_reg),
+        patch("package.ml.features.FEATURE_SETS", {"kodate": {"first": ["area", "walk_min"]}}),
+        patch("package.ml.features.build_features_batch", side_effect=_fake_build),
+        patch("package.ml.inference.predictor._enrich_inference_df_with_location_encoder", return_value=fake_df),
+        patch("package.ml.inference.predictor.prepare_df_features", return_value=fake_df),
+        patch("package.ml.inference.ensemble.align_features", return_value=fake_df),
+    ):
+        shap_map = sync_cli._compute_lgbm_shap_axis_map(
+            [{"evaluation_id": 202, "property_type": "kodate", "property_url": fake_eval.property_url, "latest_eval_stage": "stage1"}],
+            model_dir="/tmp/models",
+        )
+
+    assert observed_geo_env == ["0"]
+    import os
+
+    assert os.environ.get("ALLOW_ONDEMAND_OPEN_GEO") == "1"
+    assert 202 in shap_map
+    assert fake_base.predict.call_args.kwargs.get("pred_contrib") is True
+
+
+def test_parse_retry_delay_and_partial_cache_priority():
+    assert trv._parse_retry_delay_sec("{'retryDelay': '21s'}") == pytest.approx(22.5)
+    assert trv._parse_retry_delay_sec("Please retry in 21.6383s.") == pytest.approx(23.1383)
+    assert trv._parse_retry_delay_sec("generic 503 error") is None
+
+    call_no = {"n": 0}
+    seen_order: list[str] = []
+
+    class _FakeModels:
+        def embed_content(self, model, contents, config):
+            call_no["n"] += 1
+            if contents and contents[0].startswith("m"):
+                seen_order.extend(contents)
+            if call_no["n"] >= 3:
+                raise RuntimeError("429 RESOURCE_EXHAUSTED retryDelay: '21s'")
+            arr = np.zeros(768, dtype=np.float64)
+            arr[0] = 1.0
+            embs = [SimpleNamespace(values=(arr if "m" in t else -arr).tolist()) for t in contents]
+            return SimpleNamespace(embeddings=embs)
+
+    # 3 items: idx 2 has largest |residual|=1.5, idx 0 has 0.1, idx 1 has 0.8
+    with (
+        patch("google.genai.Client", return_value=SimpleNamespace(models=_FakeModels())),
+        patch("package.ml.teacher_residual_vector.time.sleep") as mock_sleep,
+    ):
+        mat, cache = trv.compute_semantic_diff_embeddings(
+            ["m0", "m1", "m2"],
+            ["t0", "t1", "t2"],
+            [0.1, 0.8, -1.5],
+            api_key="dummy-key",
+            batch_size=1,
+            cache_keys=["k0", "k1", "k2"],
+            batch_interval_sec=0.0,
+        )
+
+    assert mock_sleep.call_args.args[0] == pytest.approx(22.5)
+
+    assert seen_order[:2] == ["m2", "m1"]
+    assert "k2" in cache and "k0" not in cache
+    assert mat is not None and mat.shape == (3, 768)
+    assert float(np.linalg.norm(mat[2])) == pytest.approx(1.5, abs=1e-4)
+    assert float(np.linalg.norm(mat[0])) == pytest.approx(0.0)
+
+
+def test_summary_kpi_repairs_shifted_al_formula_and_ensures_cols_first():
+    client = GoogleSheetsClient("sheet-kpi-shift")
+    shifted_rows = [
+        ["header"],
+        *([["row"]] * 20),
+        ["stage1", "=1", "=0", "=0"],
+        ["stage1_near_miss", "=0", "=0", "=0"],
+        ["random_sample", "=0", "=0", "=0"],
+        [],
+        ["最新モデル残差サマリー (AB〜AG同期)", "値", "備考"],
+        ["最新乖離率 中央値 (%)", '=IFERROR(MEDIAN(ARRAYFORMULA(IF(ISNUMBER(review_queue!AL2:AL),ABS(review_queue!AL2:AL),""))),0)', ""],
+        ["最新過大予測件数 (>+20%)", '=COUNTIF(review_queue!AL2:AL,">20")', ""],
+    ]
+    with patch.object(client, "read_values", return_value=shifted_rows) as mock_read:
+        updates = sync_cli._build_summary_kpi_repair_updates(client)
+
+    assert mock_read.call_args.kwargs.get("value_render_option") == "FORMULA"
+    assert len(updates) == 1
+    assert updates[0][0] == "summary_kpi!B27:B28"
+    assert "review_queue!AE2:AE" in updates[0][1][0][0]
+    assert "review_queue!AE2:AE" in updates[0][1][1][0]
+
+    call_order: list[str] = []
+    args = SimpleNamespace(sync_sheet=True, repair_sheet_bugs=True)
+    with (
+        patch.object(client, "ensure_sheet_tab", side_effect=lambda name, **kw: call_order.append(f"ensure:{name}") or 0),
+        patch.object(sync_cli, "_build_bug_repair_updates", return_value=([], 0, 0)),
+        patch.object(sync_cli, "_build_summary_kpi_repair_updates", side_effect=lambda _c: call_order.append("kpi_read") or []),
+        patch.object(client, "batch_update_ranges", return_value={"totalUpdatedCells": 0}),
+    ):
+        sync_cli._apply_sheet_updates(client, [], {}, [], {}, [], [], args)
+
+    assert call_order.index("ensure:review_queue") < call_order.index("kpi_read")
+
 
