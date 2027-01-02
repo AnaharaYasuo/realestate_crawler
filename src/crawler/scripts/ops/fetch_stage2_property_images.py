@@ -10,6 +10,7 @@ Stage 2 対象物件の画像取得・512px JPEG 圧縮・専用 GCS バケッ�
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import io
 import logging
@@ -66,6 +67,12 @@ _USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 _DELISTED_HTTP_STATUSES: frozenset[int] = frozenset({404, 410})
+_BOT_CHALLENGE_MARKERS: tuple[str, ...] = (
+    "【アットホーム】認証中",
+    "認証にご協力ください",
+    "click to verify",
+    "クリックして検証",
+)
 
 
 @dataclass(frozen=True)
@@ -135,10 +142,66 @@ def _coerce_fetch_result(raw: Any) -> FetchResult:
     return FetchResult(data=None, error="empty_response")
 
 
+def _is_kenbiya_url(url: str) -> bool:
+    return "kenbiya.com" in (url or "").lower()
+
+
+def is_bot_challenge_html(raw_html: bytes) -> bool:
+    """HTTP 200 で返却されたボット認証画面（CAPTCHA 等）を検知する。"""
+    if not raw_html:
+        return False
+    text = raw_html[:16384].decode("utf-8", errors="ignore").lower()
+    return any(marker.lower() in text for marker in _BOT_CHALLENGE_MARKERS)
+
+
+async def _async_fetch_kenbiya_via_parser(url: str) -> bytes:
+    """KenbiyaParserBase._getContent を直接共用して HTML を取得する。"""
+    import aiohttp
+
+    from package.utils.url_router import UrlRouter
+
+    parser = UrlRouter.create_parser(url)
+    if parser is None:
+        raise RuntimeError(f"No parser registered for Kenbiya URL: {url}")
+    async with aiohttp.ClientSession() as session:
+        return await parser._getContent(session, url)  # noqa: SLF001
+
+
+def _fetch_kenbiya_html_via_parser(url: str) -> FetchResult:
+    """クローリング側と同じ IP ローテーション・レート制御・Playwright Cookie・curl_cffi 経路で健美家 HTML を取得する。"""
+    from package.parser.baseParser import (
+        ListingEndedException,
+        RateLimitedException,
+        ServerBusyException,
+    )
+
+    try:
+        data = asyncio.run(_async_fetch_kenbiya_via_parser(url))
+        return FetchResult(data=data, status_code=200)
+    except ListingEndedException as exc:
+        logger.warning("Kenbiya listing ended (%s): %s", url, exc)
+        return FetchResult(data=None, status_code=404, error="http_404")
+    except RateLimitedException as exc:
+        logger.warning("Kenbiya rate limited (%s): %s", url, exc)
+        return FetchResult(data=None, status_code=429, error="http_429")
+    except ServerBusyException as exc:
+        logger.warning("Kenbiya server busy (%s): %s", url, exc)
+        return FetchResult(data=None, status_code=503, error="http_503")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Kenbiya crawler-shared fetch error (%s): %s", url, exc)
+        return FetchResult(data=None, error=f"{type(exc).__name__}: {exc}")
+
+
 def _call_fetcher(fetcher: Any, url: str) -> FetchResult:
     if fetcher is _http_get_bytes:
         return _http_get_result(url)
     return _coerce_fetch_result(fetcher(url))
+
+
+def _call_html_fetcher(fetcher: Any, url: str) -> FetchResult:
+    if fetcher is _http_get_bytes and _is_kenbiya_url(url):
+        return _fetch_kenbiya_html_via_parser(url)
+    return _call_fetcher(fetcher, url)
 
 
 def _resolve_image_candidates_with_status(
@@ -159,11 +222,14 @@ def _resolve_image_candidates_with_status(
         cands = [c for c in cached.image_urls[:max_images] if isinstance(c, dict) and c.get("url")]
         return cands, ("ok" if cands else "no_images"), ""
 
-    result = _call_fetcher(html_fetcher, prop_url)
+    result = _call_html_fetcher(html_fetcher, prop_url)
     if result.status_code in _DELISTED_HTTP_STATUSES:
         return [], "delisted", result.error or f"http_{result.status_code}"
     if not result.data:
         return [], "fetch_failed", result.error or "empty_html"
+    if is_bot_challenge_html(result.data):
+        logger.warning("Bot challenge page detected (%s); keeping pending", prop_url)
+        return [], "fetch_failed", "bot_challenge_detected"
 
     soup = BeautifulSoup(result.data, "html.parser")
     parser = None
