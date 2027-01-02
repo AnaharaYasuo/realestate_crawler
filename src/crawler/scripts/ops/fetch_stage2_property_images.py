@@ -10,6 +10,7 @@ Stage 2 対象物件の画像取得・512px JPEG 圧縮・専用 GCS バケッ�
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import io
 import logging
@@ -20,6 +21,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 _cur = os.path.abspath(__file__)
 while True:
@@ -40,7 +42,11 @@ from PIL import Image
 
 from package.models.evaluation import PropertyEvaluation, PropertyImage, PropertyImageSource
 from package.utils.batch_image_pipeline import DELIVERABLE_ANALYSIS_STATUS
-from package.utils.crawl_jobs import LOCAL_IMAGE_FETCH_COMPANIES, is_local_image_fetch_company
+from package.utils.crawl_jobs import (
+    LOCAL_IMAGE_FETCH_COMPANIES,
+    is_cache_only_image_fetch_company,
+    is_local_image_fetch_company,
+)
 from package.utils.image_handler import verify_image_bytes
 from package.utils.image_source_cache import extract_clean_image_candidates, save_property_image_source
 from package.utils.stage2_candidate_queue import (
@@ -66,6 +72,12 @@ _USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 _DELISTED_HTTP_STATUSES: frozenset[int] = frozenset({404, 410})
+_BOT_CHALLENGE_MARKERS: tuple[str, ...] = (
+    "【アットホーム】認証中",
+    "認証にご協力ください",
+    "click to verify",
+    "クリックして検証",
+)
 
 
 @dataclass(frozen=True)
@@ -107,10 +119,18 @@ def compress_image_to_jpeg(
         return None
 
 
-def _http_get_result(url: str, *, timeout: int = _HTTP_TIMEOUT_SEC) -> FetchResult:
+def _http_get_result(
+    url: str,
+    *,
+    timeout: int = _HTTP_TIMEOUT_SEC,
+    referer: str | None = None,
+) -> FetchResult:
     if not url or not url.startswith(("http://", "https://")):
         return FetchResult(data=None, error="invalid_url")
-    req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+    headers = {"User-Agent": _USER_AGENT}
+    if referer:
+        headers["Referer"] = referer
+    req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
             return FetchResult(data=resp.read(), status_code=getattr(resp, "status", 200))
@@ -122,8 +142,13 @@ def _http_get_result(url: str, *, timeout: int = _HTTP_TIMEOUT_SEC) -> FetchResu
         return FetchResult(data=None, error=f"{type(exc).__name__}: {exc}")
 
 
-def _http_get_bytes(url: str, *, timeout: int = _HTTP_TIMEOUT_SEC) -> bytes | None:
-    return _http_get_result(url, timeout=timeout).data
+def _http_get_bytes(
+    url: str,
+    *,
+    timeout: int = _HTTP_TIMEOUT_SEC,
+    referer: str | None = None,
+) -> bytes | None:
+    return _http_get_result(url, timeout=timeout, referer=referer).data
 
 
 def _coerce_fetch_result(raw: Any) -> FetchResult:
@@ -135,10 +160,103 @@ def _coerce_fetch_result(raw: Any) -> FetchResult:
     return FetchResult(data=None, error="empty_response")
 
 
-def _call_fetcher(fetcher: Any, url: str) -> FetchResult:
+def _is_kenbiya_url(url: str) -> bool:
+    host = (urlparse(url or "").hostname or "").lower()
+    return host == "kenbiya.com" or host.endswith(".kenbiya.com")
+
+
+def is_bot_challenge_html(raw_html: bytes) -> bool:
+    """HTTP 200 で返却されたボット認証画面（CAPTCHA 等）を検知する。"""
+    if not raw_html:
+        return False
+    text = raw_html[:16384].decode("utf-8", errors="ignore").lower()
+    return any(marker.lower() in text for marker in _BOT_CHALLENGE_MARKERS)
+
+
+_KENBIYA_FETCH_TIMEOUT_SEC = 120.0
+
+
+async def _async_fetch_kenbiya_via_parser(url: str) -> bytes:
+    """KenbiyaParserBase._getContent を直接共用して HTML を取得し、共有セッションを確実に解放する。"""
+    import aiohttp
+
+    from package.parser.kenbiyaParser import KenbiyaParserBase
+    from package.utils.url_router import UrlRouter
+
+    parser = UrlRouter.create_parser(url)
+    if parser is None:
+        raise RuntimeError(f"No parser registered for Kenbiya URL: {url}")
+    try:
+        async with aiohttp.ClientSession() as session:
+            return await asyncio.wait_for(
+                parser._getContent(session, url),  # noqa: SLF001
+                timeout=_KENBIYA_FETCH_TIMEOUT_SEC,
+            )
+    finally:
+        await KenbiyaParserBase.close_shared_cffi_sessions()
+
+
+def _fetch_kenbiya_html_via_parser(url: str) -> FetchResult:
+    """クローリング側と同じ IP ローテーション・レート制御・Playwright Cookie・curl_cffi 経路で健美家 HTML を取得する。"""
+    from package.parser.baseParser import (
+        ListingEndedException,
+        RateLimitedException,
+        ServerBusyException,
+    )
+
+    try:
+        data = asyncio.run(_async_fetch_kenbiya_via_parser(url))
+        return FetchResult(data=data, status_code=200)
+    except ListingEndedException as exc:
+        logger.warning("Kenbiya listing ended (%s): %s", url, exc)
+        return FetchResult(data=None, status_code=404, error="http_404")
+    except RateLimitedException as exc:
+        logger.warning("Kenbiya rate limited (%s): %s", url, exc)
+        return FetchResult(data=None, status_code=429, error="http_429")
+    except ServerBusyException as exc:
+        logger.warning("Kenbiya server busy (%s): %s", url, exc)
+        return FetchResult(data=None, status_code=503, error="http_503")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Kenbiya crawler-shared fetch error (%s): %s", url, exc)
+        return FetchResult(data=None, error=f"{type(exc).__name__}: {exc}")
+
+
+def _call_fetcher(fetcher: Any, url: str, *, referer: str | None = None) -> FetchResult:
     if fetcher is _http_get_bytes:
-        return _http_get_result(url)
+        return _http_get_result(url, referer=referer)
     return _coerce_fetch_result(fetcher(url))
+
+
+def _call_html_fetcher(fetcher: Any, url: str) -> FetchResult:
+    if fetcher is _http_get_bytes and _is_kenbiya_url(url):
+        return _fetch_kenbiya_html_via_parser(url)
+    return _call_fetcher(fetcher, url)
+
+
+def _fetch_html_with_playwright(url: str) -> FetchResult:
+    """キャッシュ未登録時のオンデマンド Playwright HTML 取得（--playwright-fallback 指定時のみ実行）。"""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:
+        logger.warning("Playwright not installed; cannot fallback fetch (%s): %s", url, exc)
+        return FetchResult(data=None, error="playwright_not_installed")
+    try:
+        from package.utils.playwright_utils import build_chromium_launch_kwargs
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(**build_chromium_launch_kwargs(p.chromium, headless=True))
+            try:
+                page = browser.new_page(user_agent=_USER_AGENT)
+                resp = page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                page.wait_for_timeout(1500)
+                status = resp.status if resp is not None else 200
+                html = page.content().encode("utf-8")
+                return FetchResult(data=html, status_code=status)
+            finally:
+                browser.close()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Playwright fallback fetch error (%s): %s", url, exc)
+        return FetchResult(data=None, error=f"playwright_{type(exc).__name__}")
 
 
 def _resolve_image_candidates_with_status(
@@ -146,10 +264,11 @@ def _resolve_image_candidates_with_status(
     *,
     max_images: int = DEFAULT_MAX_IMAGES_PER_PROPERTY,
     html_fetcher: Any = _http_get_bytes,
+    allow_playwright_fallback: bool = False,
 ) -> tuple[list[dict[str, str]], str, str]:
     """(画像候補リスト, ステータス, エラー理由) を返す。
 
-    ステータス: 'ok' | 'no_images' | 'delisted' | 'fetch_failed'
+    ステータス: 'ok' | 'no_images' | 'delisted' | 'fetch_failed' | 'awaiting_cache'
     """
     prop_url = (eval_obj.property_url or "").strip()
     if not prop_url:
@@ -159,11 +278,19 @@ def _resolve_image_candidates_with_status(
         cands = [c for c in cached.image_urls[:max_images] if isinstance(c, dict) and c.get("url")]
         return cands, ("ok" if cands else "no_images"), ""
 
-    result = _call_fetcher(html_fetcher, prop_url)
+    if is_cache_only_image_fetch_company(getattr(eval_obj, "company", None)):
+        if not allow_playwright_fallback:
+            return [], "awaiting_cache", "awaiting_crawl_cache"
+        result = _fetch_html_with_playwright(prop_url)
+    else:
+        result = _call_html_fetcher(html_fetcher, prop_url)
     if result.status_code in _DELISTED_HTTP_STATUSES:
         return [], "delisted", result.error or f"http_{result.status_code}"
     if not result.data:
         return [], "fetch_failed", result.error or "empty_html"
+    if is_bot_challenge_html(result.data):
+        logger.warning("Bot challenge page detected (%s); keeping pending", prop_url)
+        return [], "fetch_failed", "bot_challenge_detected"
 
     soup = BeautifulSoup(result.data, "html.parser")
     parser = None
@@ -200,7 +327,7 @@ def build_image_storage_path(eval_obj: PropertyEvaluation, index: int, image_url
     return f"properties/{company}/eval_{eval_obj.id}/{index:02d}_{url_hash}.jpg"
 
 
-def _save_candidate_images(
+def _save_candidate_images_with_status(
     eval_obj: PropertyEvaluation,
     candidates: list[dict[str, str]],
     *,
@@ -208,14 +335,18 @@ def _save_candidate_images(
     max_side: int,
     quality: int,
     http_fetcher: Any,
-) -> tuple[int, str]:
+) -> tuple[int, str, bool]:
     saved = 0
     last_fetch_error = ""
+    not_found_count = 0
+    referer = (eval_obj.property_url or "").strip() or None
     for idx, entry in enumerate(candidates):
         img_url = str(entry.get("url") or "").strip()
-        fetch_res = _call_fetcher(http_fetcher, img_url)
+        fetch_res = _call_fetcher(http_fetcher, img_url, referer=referer)
         if not fetch_res.data:
             last_fetch_error = fetch_res.error or "empty_image"
+            if fetch_res.status_code in _DELISTED_HTTP_STATUSES:
+                not_found_count += 1
             continue
         compressed = compress_image_to_jpeg(fetch_res.data, max_side=max_side, quality=quality)
         if not compressed:
@@ -235,7 +366,47 @@ def _save_candidate_images(
             },
         )
         saved += 1
+    all_not_found = bool(candidates) and not_found_count == len(candidates)
+    return saved, last_fetch_error, all_not_found
+
+
+def _save_candidate_images(
+    eval_obj: PropertyEvaluation,
+    candidates: list[dict[str, str]],
+    *,
+    image_storage: Any,
+    max_side: int,
+    quality: int,
+    http_fetcher: Any,
+) -> tuple[int, str]:
+    saved, last_fetch_error, _all_not_found = _save_candidate_images_with_status(
+        eval_obj,
+        candidates,
+        image_storage=image_storage,
+        max_side=max_side,
+        quality=quality,
+        http_fetcher=http_fetcher,
+    )
     return saved, last_fetch_error
+
+
+def _handle_zero_saved_images(
+    eval_obj: PropertyEvaluation,
+    *,
+    http_fetcher: Any,
+    last_fetch_error: str,
+    all_not_found: bool,
+) -> None:
+    prop_url = (eval_obj.property_url or "").strip()
+    if all_not_found and prop_url:
+        probe = _call_html_fetcher(http_fetcher, prop_url)
+        if probe.status_code in _DELISTED_HTTP_STATUSES:
+            mark_evaluation_delisted(eval_obj, reason=probe.error or f"http_{probe.status_code}")
+            return
+    if last_fetch_error:
+        mark_evaluation_fetch_failed(eval_obj, reason=last_fetch_error)
+    else:
+        mark_evaluation_no_images_completed(eval_obj)
 
 
 def fetch_and_store_images_for_evaluation(
@@ -247,13 +418,20 @@ def fetch_and_store_images_for_evaluation(
     quality: int = DEFAULT_JPEG_QUALITY,
     http_fetcher: Any = _http_get_bytes,
     dry_run: bool = False,
+    allow_playwright_fallback: bool = False,
 ) -> int:
     """1 物件分の画像を 512px JPEG 圧縮して GCS 保存＆PropertyImage 登録し、保存件数を返す。"""
     candidates, status, err = _resolve_image_candidates_with_status(
-        eval_obj, max_images=max_images, html_fetcher=http_fetcher
+        eval_obj,
+        max_images=max_images,
+        html_fetcher=http_fetcher,
+        allow_playwright_fallback=allow_playwright_fallback,
     )
     if status == "delisted":
         mark_evaluation_delisted(eval_obj, reason=err)
+        return 0
+    if status == "awaiting_cache":
+        mark_evaluation_awaiting_cache(eval_obj, reason=err)
         return 0
     if status == "fetch_failed":
         mark_evaluation_fetch_failed(eval_obj, reason=err)
@@ -264,7 +442,7 @@ def fetch_and_store_images_for_evaluation(
     if dry_run:
         return len(candidates)
 
-    saved, last_fetch_error = _save_candidate_images(
+    saved, last_fetch_error, all_not_found = _save_candidate_images_with_status(
         eval_obj,
         candidates,
         image_storage=image_storage,
@@ -273,10 +451,12 @@ def fetch_and_store_images_for_evaluation(
         http_fetcher=http_fetcher,
     )
     if saved == 0:
-        if last_fetch_error:
-            mark_evaluation_fetch_failed(eval_obj, reason=last_fetch_error)
-        else:
-            mark_evaluation_no_images_completed(eval_obj)
+        _handle_zero_saved_images(
+            eval_obj,
+            http_fetcher=http_fetcher,
+            last_fetch_error=last_fetch_error,
+            all_not_found=all_not_found,
+        )
     return saved
 
 
@@ -299,6 +479,16 @@ def mark_evaluation_delisted(eval_obj: PropertyEvaluation, *, reason: str = "") 
         eval_obj.save(update_fields=["visual_extended_attributes", "is_published", "delisted_at"])
 
 
+def mark_evaluation_awaiting_cache(eval_obj: PropertyEvaluation, *, reason: str = "awaiting_crawl_cache") -> None:
+    """Playwright/通常クロールでの PropertyImageSource キャッシュ登録待ちとして pending を維持する。"""
+    _update_visual_ext(
+        eval_obj,
+        {"image_fetch_status": "awaiting_cache", "image_fetch_error": reason[:200]},
+    )
+    if hasattr(eval_obj, "save"):
+        eval_obj.save(update_fields=["visual_extended_attributes"])
+
+
 def mark_evaluation_fetch_failed(eval_obj: PropertyEvaluation, *, reason: str = "") -> None:
     """HTTP 503/403/429 やタイムアウト等の取得失敗は completed にせず pending を維持する。"""
     _update_visual_ext(
@@ -313,8 +503,12 @@ def mark_evaluation_no_images_completed(eval_obj: PropertyEvaluation) -> None:
     """正常応答（200）で元サイトに取得可能な写真が 0 枚と確定した物件を無画像完了状態へ遷移させる。"""
     _update_visual_ext(eval_obj, {"image_fetch_status": "no_images"})
     eval_obj.analysis_status = DELIVERABLE_ANALYSIS_STATUS
+    update_fields = ["visual_extended_attributes", "analysis_status"]
+    if hasattr(eval_obj, "analyzed_at"):
+        eval_obj.analyzed_at = timezone.now()
+        update_fields.append("analyzed_at")
     if hasattr(eval_obj, "save"):
-        eval_obj.save(update_fields=["visual_extended_attributes", "analysis_status"])
+        eval_obj.save(update_fields=update_fields)
 
 
 def _apply_site_scope_filter(queryset: Any, site_scope: str) -> Any:
@@ -544,6 +738,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_STAGE2_CANDIDATE_QUEUE_KEY,
         help="候補キュー JSON の GCS キー",
     )
+    parser.add_argument(
+        "--playwright-fallback",
+        action="store_true",
+        help="athome/homes/smtrc 等で PropertyImageSource キャッシュ未登録時に Playwright でオンデマンド取得する",
+    )
     return parser.parse_args(argv)
 
 
@@ -639,6 +838,7 @@ def main(argv: list[str] | None = None) -> int:
             max_images=args.max_images_per_property,
             max_side=args.max_side,
             dry_run=args.dry_run,
+            allow_playwright_fallback=args.playwright_fallback,
         )
         total_saved += count
     logger.info("Finished image fetch: properties=%d, images=%d", len(targets), total_saved)

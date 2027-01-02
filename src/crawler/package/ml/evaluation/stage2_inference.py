@@ -9,7 +9,10 @@ import math
 from decimal import Decimal
 from typing import Any
 
-from package.ml.features.image_features import STAGE2_IMAGE_EVAL_DB_COLUMNS
+from package.ml.features.image_features import (
+    STAGE2_IMAGE_EVAL_DB_COLUMNS,
+    has_observed_stage2_image_analysis,
+)
 from package.ml.features.parsers import safe_float
 from package.utils.converter import parse_menseki
 
@@ -67,6 +70,11 @@ def resolve_land_area_m2_for_evaluation(eval_obj: Any, prop_obj: Any = None) -> 
 
 def build_image_analysis_dict_from_eval(eval_obj: Any) -> dict[str, Any]:
     """PropertyEvaluation から Stage 2 特徴量エンコード用の画像解析辞書を構築する。"""
+    if not has_observed_stage2_image_analysis(
+        getattr(eval_obj, "analysis_status", None),
+        getattr(eval_obj, "visual_extended_attributes", None),
+    ):
+        return {}
     analysis: dict[str, Any] = {}
     for col in STAGE2_IMAGE_EVAL_DB_COLUMNS:
         val = getattr(eval_obj, col, None)

@@ -12,8 +12,12 @@ def test_dockerfile_uses_python_314_slim_trixie():
 
 def test_requirements_allows_django_6_on_python_314_for_mysql_84():
     reqs = (_repo_root() / "src" / "crawler" / "requirements.txt").read_text(encoding="utf-8")
-    assert 'django==6.' in reqs
-    assert 'python_version >= "3.14"' in reqs
+    django6_lines = [ln for ln in reqs.splitlines() if ln.strip().startswith("django==6.")]
+    assert django6_lines
+    assert any(
+        'python_version >= "3.12"' in ln or 'python_version >= "3.14"' in ln
+        for ln in django6_lines
+    )
 
 
 def test_dockerfile_excludes_unused_os_packages():

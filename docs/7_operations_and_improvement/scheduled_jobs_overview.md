@@ -11,8 +11,8 @@ flowchart TD
     subgraph CloudNight["Google Cloud (深夜〜早朝)"]
         C1["01:00 JST<br/>realestate-crawler-daily-prod<br/>(Cloud Workflows → crawler_pipeline_job)"]
         C2["05:10 JST<br/>realestate-ml-pipeline-daily-prod<br/>(train.py / Stage1・Stage2 推論 / リコメンド)"]
-        C3["06:00 JST [推奨追加]<br/>教師シート出力 (export_pickups_to_sheet.py)<br/>上位200件 → EstateScope_Pickup_Teacher_Loop"]
-        C4["07:30 JST<br/>stage2_image_batch_job<br/>(Cloudサイト画像取得 + Gemini 無料枠/Batch API解析)"]
+        C3["07:30 JST<br/>教師シート出力 (export_pickups_to_sheet.py)<br/>上位200件 → EstateScope_Pickup_Teacher_Loop"]
+        C4["07:40 JST<br/>stage2_image_batch_job<br/>(Cloudサイト画像取得 + Gemini 無料枠/Batch API解析)"]
         C5["毎時 :00<br/>realestate-safety-net-daily-prod<br/>(ProxySQL / NAT 停止監視)"]
         C6["5分毎<br/>realestate-api-healthcheck-prod<br/>(/health OIDC監視)"]
     end
@@ -54,8 +54,8 @@ flowchart TD
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **01:00** | `0 16 * * *` (UTC) | `realestate-crawler-daily-prod` (`terraform/scheduler.tf`) | Cloud Workflows → Cloud Run Job | 日次クロール（クラウド可能サイト） | ProxySQL 起動 |
 | **05:10** | `10 20 * * *` (UTC) | `realestate-ml-pipeline-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`ml_pipeline_job`) | 学習 (`train.py`)・Stage 1/2 バルク推論 (`bulk_predict_second_stage` 配線済)・Stage 2 完了ゲート付きリコメンド配信・Stage 2 GCS 候補キュー日次生成 (`--build-queue`) | 01:00 クロール完了（最大4h上限） |
-| **06:00** | `0 21 * * *` (UTC) | `realestate-teacher-sheet-export-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`teacher_sheet_export_job`) | Stage 1 通過上位200件（`--slack-limit 40 --site-limit 160`、Stage 2 完了優先）を `review_queue` へ出力（ProxySQL オンデマンド起動対応） | 05:10 `ml_pipeline_job` 完了 |
-| **07:30** | `30 22 * * *` (UTC) | `realestate-stage2-image-batch-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`stage2_image_batch_job`) | Cloud サイト画像取得（GCS 候補キュー＋会社別分割フォールバック）+ Gemini 無料枠優先 & Batch API (50% OFF) 解析 + 実土地面積 OpenCV 補正 + `bulk_predict_second_stage` 推論反映（ProxySQL オンデマンド起動対応） | 05:10 Stage 1 確定・キュー生成 / 07:00 ローカル画像保存 |
+| **07:30** | `30 22 * * *` (UTC) | `realestate-teacher-sheet-export-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`teacher_sheet_export_job`) | Stage 1 通過上位200件（`--slack-limit 40 --site-limit 160`、Stage 2 完了優先）を `review_queue` へ出力（ProxySQL オンデマンド起動対応） | 05:10 `ml_pipeline_job` 完了（実測 〜07:13 JST） |
+| **07:40** | `40 22 * * *` (UTC) | `realestate-stage2-image-batch-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`stage2_image_batch_job`) | Cloud サイト画像取得（GCS 候補キュー＋会社別分割フォールバック）+ Gemini 無料枠優先 & Batch API (50% OFF) 解析 + 実土地面積 OpenCV 補正 + `bulk_predict_second_stage` 推論反映（ProxySQL オンデマンド起動対応） | 05:10 Stage 1 確定・キュー生成 / 07:00 ローカル画像保存 / 07:30 教師出力 |
 | **毎時 :00** | `0 * * * *` (UTC) | `realestate-safety-net-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job | 無稼働時の ProxySQL / NAT 自動停止 | 常時監視 |
 | **5分毎** | `*/5 * * * *` (Asia/Tokyo) | `realestate-api-healthcheck-prod` (`terraform/scheduler.tf`) | Cloud Run Service (`/health`) | `realestate-api` の OIDC 死活監視 | なし |
 
@@ -155,6 +155,27 @@ flowchart TD
 
 ---
 
+## 9. 健美家画像取得のクローラー共通化とボット認証画面検知（Issue #2862）
+
+- **健美家の取得経路共通化**: `fetch_stage2_property_images.py` の `_fetch_kenbiya_html_via_parser()` が `KenbiyaParserBase._getContent()` を直接共用する。
+  - プロキシルーティング（`KENBIYA_LIST_PROXY` / `KENBIYA_DETAIL_PROXY`）・PPPoE IP ローテーション・レート制御（`resolve_min_interval_sec` / `kenbiya_rate_limit.json`）・Playwright WAF Cookie 再利用・`curl_cffi` TLS インパーソネーション・429/503 リカバリーをクローリング側と同一コードで共有する。
+  - `ListingEndedException` → `404`、`RateLimitedException` → `429`、`ServerBusyException` → `503` にマッピングする。
+  - `_async_fetch_kenbiya_via_parser()` は 1 URL あたり `120s` のタイムアウト上限を設け、`finally:` で `KenbiyaParserBase.close_shared_cffi_sessions()` を呼び出して `curl_cffi` ソケットリークを防止する（Issue #2877）。
+- **ボット認証画面の誤完了防止**: `is_bot_challenge_html()` で `【アットホーム】認証中` / `Click to verify` 等を検知した場合、`no_images` 完了にせず `image_fetch_status='fetch_failed'`（`bot_challenge_detected`、`pending` 維持）とする。
+
+---
+
+## 10. `athome` / `homes` / `smtrc` のキャッシュ優先方針（Issue #2868）
+
+- **SSOT**: `crawl_jobs.py` の `CACHE_ONLY_IMAGE_FETCH_COMPANIES = frozenset({"athome", "homes", "smtrc"})`
+- **挙動**:
+  - `fetch_stage2_property_images.py` は上記 3 社について `PropertyImageSource` にキャッシュがあれば従来どおり画像を取得・512px JPEG 圧縮・GCS 保存する。
+  - キャッシュ未登録の場合は、ボット認証・JS 描画・503 回避のため直 HTTP HTML 取得を行わず、`image_fetch_status='awaiting_cache'` として `analysis_status='pending'` を維持する。
+  - `--playwright-fallback` を指定した場合のみ、キャッシュ未登録時に Playwright でオンデマンド HTML 取得 → `PropertyImageSource` 保存 → 画像保存を実行する。
+  - ローカル通常クロール（`api.py` の `_cache_property_image_urls`）で Playwright 等が詳細ページを開いた際に `PropertyImageSource` へキャッシュが保存され、次回 Stage 2 画像取得バッチで自動的に画像保存へ進む。
+
+---
+
 ## 8. Gemini v1 API 互換化・Batch Files API 化および Cloud Run 再クロール WAF 除外（Issue #2849, #2850）
 
 - **`realestate-stage2-image-batch-prod`（Issue #2849）**:
@@ -180,3 +201,35 @@ flowchart TD
   - ローカル Sidecar `daily-local-stage2-image-fetch` も `--use-queue` を指定して同キューを共有する。
 - **残 4 サイト実 HTML 確認状況（2027-01-02 時点）**:
   - `keio` / `smtrc` / `sumai1` / `mizuho` は 2027-01-02 時点でサイト側年末年始メンテナンス画面または 503 応答であることを Playwright 含め一次証跡で確認済み（メンテナンス解除後に実 URL 再検証対象）。
+
+---
+
+## 10. Stage 2 バッチ耐障害化・Gemini v1 統一・スケジュール衝突解消（Issue #2864）
+
+- **スケジュール再配置**:
+  - `realestate-teacher-sheet-export-daily-prod`: `06:00 JST` → **`07:30 JST`（`30 22 * * *` UTC）**（実測 〜07:13 JST 完了の `ml_pipeline_job` の後段に配置）。
+  - `realestate-stage2-image-batch-daily-prod`: `07:30 JST` → **`07:40 JST`（`40 22 * * *` UTC）**（ローカル 07:00 取得・07:30 教師出力の後段）。
+- **Terraform `ignore_changes` 補強**:
+  - `crawler_pipeline_job` / `resource_safety_net_job` / `recrawl_anomalies_job` / `stage2_image_batch_job` / `teacher_sheet_export_job` の `lifecycle.ignore_changes` に `template[0].template[0].containers[0].args` を追加し、デプロイ時の引数ドリフトを防止。
+- **Gemini v1 プライマリモデル統一**:
+  - `gemini_rate_limiter.py` / `image_labeler.py` の既定モデルを `gemini-3.5-flash-lite`（フォールバック: `gemini-3.1-flash-lite`, `gemini-3.8-flash`）へ統一し、v1 API で 404 となる `gemini-flash-lite-latest` / `gemini-flash-latest` を既定チェーンから除外。
+- **Stage 2 画像バッチ・取得の耐障害化**:
+  - `run_stage2_image_batch.py`: `JOB_STATE_FAILED` / `JOB_STATE_CANCELLED` / `JOB_STATE_EXPIRED` を終端失敗 (`status="FAILED"`) として状態更新し詰まりを解消。進行中 `SUBMITTED` バッチの `submitted_eval_ids` を除外し重複投入・状態上書きを防止。`_load_pending_evaluations_with_images()` を `Exists(OuterRef("pk"))` 化し、無料枠で取得済みの画像バイト列を `_apply_results_to_db()` へ再利用して二重ダウンロードを排除。
+  - `batch_image_pipeline.py`: `apply_stage2_combined_result()` で空/不正 JSON の誤完了を防止し `analyzed_at` を更新。`submit_gemini_batch_job()` で `submitted_eval_ids` を保存。
+  - `models/evaluation.py`: `PropertyEvaluation.update_from_gemini()` で非 NULL 文字列保証・Decimal 範囲クランプ・`visual_extended_attributes` 既存キーマージ保護を実装。
+  - `fetch_stage2_property_images.py`: 画像ダウンロード時に `Referer` ヘッダを付与。キャッシュ画像が全件 404/410 の場合は元詳細 URL の生存確認を行い、404/410 なら `delisted`（`is_published=False`）へ遷移。`mark_evaluation_no_images_completed()` は `analyzed_at` を更新する。
+
+---
+
+## 11. Safety-Net DB/バケット配線・異常再クロール種別不一致隔離・`scikit-learn 1.10.0` 統一（Issue #2883）
+
+- **Safety-Net (`realestate-safety-net-prod`) の VPC / DB / アーティファクトバケット配線**:
+  - `terraform/cloud_run_job.tf` の `resource_safety_net_job` に `vpc_access`（`PRIVATE_RANGES_ONLY`）、`DB_HOST`・`DB_NAME`・`DB_USER`・`DB_PORT=6033`・`CONN_MAX_AGE=0`・`DB_PASSWORD`（Secret Manager）・`STORAGE_BACKEND=gcs`・`STORAGE_BUCKET=google_storage_bucket.artifacts.name` および依存 `depends_on` を追加し、DB 接続数チェックおよび監視 JSON 読込を有効化する。
+  - `src/crawler/scripts/ensure_resources_stopped.py` の `DEFAULT_GCS_BUCKET` を旧バケット `realestate-images-sumifu-prod` から `realestate-artifacts-sumifu-prod` へ統一する。
+- **`recrawl_anomalies.py` の `IncompatiblePropertyTypeException` 隔離**:
+  - 通常クロール（`ParseDetailPageAsyncBase._classify_fetch_exception`）の挙動は維持したまま、`AnomalyDetailRunner` 内 `DirectDetailProc` で `IncompatiblePropertyTypeException` を捕捉して `incompatible_reason` を記録し `(None, True, None)` を返す。
+  - `_evaluate_post_recrawl_state()` は `incompatible_reason` が存在する場合、`_isolate_incompatible_evaluation()` により `is_published=False`・`delisted_at` 設定・`needs_parser_fix=False`・`needs_recrawl=False`・`heal_status="source_data_invalid"`・`last_recrawled_at` 更新を保存して `"delisted"` を返す（`Item is None` 誤報および無限 `sys.exit(1)` を防止）。
+- **`scikit-learn 1.10.0` 統一**:
+  - `src/crawler/pyproject.toml` を `requires-python = ">=3.12,<4.0"`・`scikit-learn (>=1.10.0)` へ更新し、`poetry.lock` / `requirements.txt` を同期する（Python 3.12〜3.14 間で RF モデルの ABI 整合を確保）。
+
+

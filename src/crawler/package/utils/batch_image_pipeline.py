@@ -48,6 +48,7 @@ DEFAULT_FREE_TIER_MIN_INTERVAL_SEC = 5.0
 DEFAULT_MAX_IMAGES_PER_PROPERTY = 10
 BATCH_STATE_GCS_KEY = "monitoring/stage2_image_batch_state.json"
 DELIVERABLE_ANALYSIS_STATUS = "completed"
+_JSON_MIME_TYPE = "application/json"
 
 _VALID_LABEL_SET: frozenset[str] = frozenset(VALID_IMAGE_AI_LABELS)
 _QUOTA_ERROR_MARKERS: tuple[str, ...] = (
@@ -201,7 +202,7 @@ def build_batch_request_entry(
         "key": f"eval-{int(evaluation_id)}",
         "request": {
             "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"responseMimeType": "application/json"},
+            "generationConfig": {"responseMimeType": _JSON_MIME_TYPE},
         },
     }
 
@@ -292,6 +293,17 @@ def _is_model_not_found_error(exc: Exception) -> bool:
     return "404" in msg or "not_found" in msg or "is not found" in msg
 
 
+def _call_generate_content_json(genai_client: Any, model: str, contents: list[Any]) -> Any:
+    try:
+        return genai_client.models.generate_content(
+            model=model,
+            contents=contents,
+            config={"response_mime_type": _JSON_MIME_TYPE},
+        )
+    except TypeError:
+        return genai_client.models.generate_content(model=model, contents=contents)
+
+
 def _invoke_free_tier_single_item(
     genai_client: Any,
     model: str,
@@ -306,9 +318,9 @@ def _invoke_free_tier_single_item(
     prompt = build_combined_stage2_prompt(len(pairs))
     contents: list[Any] = [prompt, *(img for _, img in pairs)]
     try:
-        response = genai_client.models.generate_content(model=model, contents=contents)
+        response = _call_generate_content_json(genai_client, model, contents)
         return str(getattr(response, "text", "") or "").strip(), True, False
-    except Exception as exc:  # noqa: BLE001  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
         if is_quota_exhausted_error(exc):
             return "", False, True
         if _is_model_not_found_error(exc) and model != DEFAULT_FREE_TIER_FALLBACK_MODEL:
@@ -319,9 +331,8 @@ def _invoke_free_tier_single_item(
                 DEFAULT_FREE_TIER_FALLBACK_MODEL,
             )
             try:
-                response = genai_client.models.generate_content(
-                    model=DEFAULT_FREE_TIER_FALLBACK_MODEL,
-                    contents=contents,
+                response = _call_generate_content_json(
+                    genai_client, DEFAULT_FREE_TIER_FALLBACK_MODEL, contents
                 )
                 return str(getattr(response, "text", "") or "").strip(), True, False
             except Exception as fb_exc:  # noqa: BLE001
@@ -476,6 +487,19 @@ def apply_stage2_combined_result(
     1 物件分の統合解析 JSON を PropertyImage（ai_label*）と PropertyEvaluation（全28項目＋analysis_status='completed'）
     へ反映する。plot_plan 画像がある場合は実土地面積スケール補正の OpenCV 幾何解析も融合する。
     """
+    raw_dict = _extract_json_object_dict(response_text or "")
+    if not raw_dict:
+        logger.warning(
+            "Skipping Stage 2 apply for eval_id=%s: empty or unparseable JSON response",
+            getattr(eval_record, "id", None),
+        )
+        return {
+            "evaluation_id": getattr(eval_record, "id", None),
+            "labeled_images": 0,
+            "analysis_status": getattr(eval_record, "analysis_status", "pending"),
+            "analysis": {},
+        }
+
     labels, gemini_analysis = parse_combined_stage2_response(response_text, len(property_images))
     timestamp = now_dt or datetime.datetime.now(datetime.UTC)
     labeled_count = _update_property_image_labels(
@@ -493,6 +517,8 @@ def apply_stage2_combined_result(
     if hasattr(eval_record, "apply_image_analysis"):
         eval_record.apply_image_analysis(merged_analysis)
     eval_record.analysis_status = DELIVERABLE_ANALYSIS_STATUS
+    if hasattr(eval_record, "analyzed_at"):
+        eval_record.analyzed_at = timestamp
     if hasattr(eval_record, "save"):
         eval_record.save()
 
@@ -578,19 +604,25 @@ def submit_gemini_batch_job(
         config={"display_name": f"estatescope-stage2-{tag}"},
     )
     job_name = str(getattr(batch_job, "name", "") or "")
+    submitted_eval_ids = [
+        eid
+        for entry in entries
+        if (eid := _parse_eval_id_from_key(entry.get("key"))) is not None
+    ]
     state_payload = {
         "job_name": job_name,
         "model": model,
         "input_gcs_uri": input_uri,
         "input_file_name": input_file_name,
         "request_count": len(entries),
+        "submitted_eval_ids": submitted_eval_ids,
         "submitted_at_utc": tag,
         "status": "SUBMITTED",
     }
     storage_manager.upload_bytes(
         json.dumps(state_payload, ensure_ascii=False, indent=2).encode("utf-8"),
         BATCH_STATE_GCS_KEY,
-        content_type="application/json",
+        content_type=_JSON_MIME_TYPE,
     )
     return {
         "submitted": True,
