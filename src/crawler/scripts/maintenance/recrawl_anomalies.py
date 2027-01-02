@@ -36,6 +36,7 @@ from django.utils import timezone
 from package.api.mitsui import DETAIL_PARARELL_LIMIT
 from package.models.evaluation import PropertyEvaluation
 from package.site_registry import SiteRegistry
+from package.utils.crawl_jobs import LOCAL_IMAGE_FETCH_COMPANIES
 from package.utils.git_version import get_current_git_sha
 from package.utils.task_distribution import get_task_config
 from package.utils.url_router import UrlRouter
@@ -45,6 +46,11 @@ logger = logging.getLogger(__name__)
 # サーキットブレイカー: 連続タイムアウトFast-Fail上限
 MAX_CONSECUTIVE_TIMEOUTS = 3
 SOURCE_INVALID_RECRAWL_THRESHOLD = 3
+CLOUD_RUN_EXCLUDED_WAF_COMPANIES: frozenset[str] = LOCAL_IMAGE_FETCH_COMPANIES
+
+
+def _is_cloud_run_environment() -> bool:
+    return bool(os.getenv("CLOUD_RUN_JOB") or os.getenv("CLOUD_RUN_EXECUTION"))
 
 
 class TargetPropertyRef:
@@ -105,6 +111,10 @@ def _fetch_assigned_targets_once(
     qs = PropertyEvaluation.objects.filter(flag_q, is_published=True).exclude(heal_status="source_data_invalid")
     if company:
         qs = qs.filter(company=company)
+    elif _is_cloud_run_environment():
+        excluded_sites = sorted(CLOUD_RUN_EXCLUDED_WAF_COMPANIES)
+        logger.info("Cloud Run recrawl excluding local-only WAF companies: %s", excluded_sites)
+        qs = qs.exclude(company__in=excluded_sites)
     if skip_same_sha:
         current_sha = get_current_git_sha()
         if current_sha:

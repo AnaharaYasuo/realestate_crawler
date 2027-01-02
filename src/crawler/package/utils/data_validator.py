@@ -1,5 +1,5 @@
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any, ClassVar
 from urllib.parse import urlparse
 
@@ -202,10 +202,11 @@ class PropertyDataValidator:
     def _is_aged_building(cls, item: Any, min_years: int = 30) -> bool:
         cutoff_year = datetime.now(UTC).year - min_years
         chikunengetsu = getattr(item, "chikunengetsu", None)
-        if chikunengetsu and isinstance(chikunengetsu, datetime):
+        if chikunengetsu and isinstance(chikunengetsu, (datetime, date)):
             return chikunengetsu.year <= cutoff_year
         chikunen_str = str(getattr(item, "chikunengetsuStr", "") or "")
-        m = re.search(r"(\d{4})年", chikunen_str)
+        norm_str = re.sub(r"[（(][^）)]+[）)]", "", chikunen_str)
+        m = re.search(r"(\d{4})年", norm_str)
         return bool(m and int(m.group(1)) <= cutoff_year)
 
     @classmethod
@@ -332,14 +333,14 @@ class PropertyDataValidator:
 
     @classmethod
     def _is_compact_mansion_allowed(cls, item: Any, ptype: str, area: float) -> bool:
-        """実在の狭小区分マンション（7.0㎡以上10.0㎡以下、低価格帯または㎡表記あり）を許容する"""
-        if ptype != "mansion" or area < 7.0 or area > 10.0:
+        """実在の狭小区分マンション（6.0㎡以上10.0㎡以下、低価格帯または㎡/m²/m2表記あり）を許容する"""
+        if ptype != "mansion" or area < 6.0 or area > 10.0:
             return False
         price_val = cls._parse_candidate_float(getattr(item, "price", None))
         if price_val is not None and 0.0 < price_val < 15_000_000.0:
             return True
         area_str = str(getattr(item, "senyuMensekiStr", "") or "")
-        return "㎡" in area_str or "m2" in area_str.lower()
+        return "㎡" in area_str or "m2" in area_str.lower() or "m²" in area_str.lower()
 
     @classmethod
     def _extract_and_validate_area(cls, item: Any, ptype: str, reasons: list[str]) -> float:
@@ -418,13 +419,14 @@ class PropertyDataValidator:
         # 戸建て・古民家（京町家等）・投資用物件は明治初期（1850年以降）を許容、一般マンション等は1900年以降
         min_year = 1850 if ("kodate" in ptype or "invest" in ptype or "apartment" in ptype) else 1900
         chikunengetsu = getattr(item, "chikunengetsu", None)
-        if chikunengetsu and isinstance(chikunengetsu, datetime):
+        if chikunengetsu and isinstance(chikunengetsu, (datetime, date)):
             cls._check_year_bounds(chikunengetsu.year, min_year, max_year, reasons)
             return
 
         chikunen_str = getattr(item, "chikunengetsuStr", None)
         if chikunen_str and isinstance(chikunen_str, str):
-            match = re.search(r"(\d{4})年", chikunen_str)
+            norm_str = re.sub(r"[（(][^）)]+[）)]", "", chikunen_str)
+            match = re.search(r"(\d{4})年", norm_str)
             if match:
                 cls._check_year_bounds(int(match.group(1)), min_year, max_year, reasons)
 

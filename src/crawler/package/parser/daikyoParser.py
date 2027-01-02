@@ -16,6 +16,8 @@ from package.parser.baseParser import (
     TochiParserBase,
 )
 from package.utils import converter
+from package.utils.crawler_diagnostics import record_thread_activity
+from package.utils.crawler_watchdog import touch_crawler_progress
 from package.utils.selector_loader import SelectorLoader
 
 def _first_spec(specs: dict, *keys: str) -> str:
@@ -148,7 +150,7 @@ class DaikyoParser(ParserBase):
             href = a.get("href")
             if not href:
                 continue
-            normalized = self._normalize_detail_url(href)
+            normalized = self._normalize_detail_url(str(href))
             if normalized not in detail_links:
                 detail_links.add(normalized)
                 logging.debug(f"[Daikyo] Additional detail link: {normalized}")
@@ -166,6 +168,8 @@ class DaikyoParser(ParserBase):
         return pref_urls
 
     async def _step_pref_page(self, s, curr_p_url: str, visited_p_urls: set, detail_links: set):
+        record_thread_activity("middle_page_fetch", current_url=curr_p_url)
+        touch_crawler_progress("daikyo", self.property_type or "mansion")
         try:
             p_html = await self._getContent(s, curr_p_url)
             if not p_html:

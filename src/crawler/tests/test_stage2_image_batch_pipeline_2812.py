@@ -15,6 +15,9 @@ from PIL import Image
 
 from package.utils.batch_image_pipeline import (
     BATCH_STATE_GCS_KEY,
+    DEFAULT_BATCH_MODEL,
+    DEFAULT_FREE_TIER_FALLBACK_MODEL,
+    DEFAULT_FREE_TIER_MODEL,
     DELIVERABLE_ANALYSIS_STATUS,
     apply_stage2_combined_result,
     build_batch_request_entry,
@@ -39,6 +42,7 @@ from scripts.ops.fetch_stage2_property_images import (
 def _make_png_bytes(width: int = 800, height: int = 600) -> bytes:
     img = Image.new("RGB", (width, height), (240, 240, 240))
     px = img.load()
+    assert px is not None
     for y in range(height):
         for x in range(width):
             px[x, y] = ((x * 255) // width, (y * 255) // height, ((x + y) * 127) // (width + height))
@@ -179,7 +183,7 @@ def test_apply_stage2_combined_result_marks_deliverable_and_updates_labels():
         def __init__(self) -> None:
             self.id = 555
             self.analysis_status = "pending"
-            self.applied_payload = None
+            self.applied_payload: dict | None = None
             self.saved = False
 
         def apply_image_analysis(self, payload: dict) -> None:
@@ -223,7 +227,11 @@ def test_apply_stage2_combined_result_marks_deliverable_and_updates_labels():
 
 
 def test_submit_gemini_batch_job_uploads_jsonl_and_state():
+    assert DEFAULT_FREE_TIER_MODEL == "gemini-3.5-flash-lite"
+    assert DEFAULT_BATCH_MODEL == "gemini-3.5-flash-lite"
+
     uploaded: dict[str, bytes] = {}
+    captured: dict[str, object] = {}
 
     class _FakeStorage:
         bucket_name = "realestate-artifacts-sumifu-prod"
@@ -232,19 +240,63 @@ def test_submit_gemini_batch_job_uploads_jsonl_and_state():
             uploaded[key] = data
             return True
 
+    class _FakeFiles:
+        def upload(self, *, file: str, config: dict):
+            captured["uploaded_file_exists"] = Path(file).exists()
+            captured["upload_config"] = config
+            return SimpleNamespace(name="files/stage2-batch-001")
+
     class _FakeBatches:
         def create(self, *, model: str, src: str, config: dict):
+            captured["batch_model"] = model
+            captured["batch_src"] = src
             return SimpleNamespace(name="batches/stage2-test-001")
 
-    fake_client = SimpleNamespace(batches=_FakeBatches())
-    entry = build_batch_request_entry(99, ["gs://realestate-property-images-sumifu-prod/p/1.jpg"])
+    fake_client = SimpleNamespace(vertexai=False, files=_FakeFiles(), batches=_FakeBatches())
+    raw_img = _make_png_bytes(400, 300)
+    entry = build_batch_request_entry(99, image_bytes_list=[raw_img])
+    parts = entry["request"]["contents"][0]["parts"]
+    assert "inlineData" in parts[1]
+    assert parts[1]["inlineData"]["mimeType"] == "image/jpeg"
+    assert len(parts[1]["inlineData"]["data"]) > 20
+
     res = submit_gemini_batch_job([entry], storage_manager=_FakeStorage(), client=fake_client, run_tag="20270101T000000Z")
     assert res["submitted"] is True
     assert res["job_name"] == "batches/stage2-test-001"
+    assert res["input_file_name"] == "files/stage2-batch-001"
+    assert captured["uploaded_file_exists"] is True
+    assert captured["batch_src"] == "files/stage2-batch-001"
+    assert captured["batch_model"] == "gemini-3.5-flash-lite"
     assert BATCH_STATE_GCS_KEY in uploaded
     state = json.loads(uploaded[BATCH_STATE_GCS_KEY].decode("utf-8"))
     assert state["request_count"] == 1
+    assert state["input_file_name"] == "files/stage2-batch-001"
     assert state["status"] == "SUBMITTED"
+
+
+def test_free_tier_404_model_falls_back_to_31_flash_lite():
+    img_bytes = _make_png_bytes(400, 300)
+    items = [{"evaluation_id": 201, "image_bytes_list": [img_bytes]}]
+    seen_models: list[str] = []
+
+    class _FakeModels:
+        def generate_content(self, *, model: str, contents: list):
+            seen_models.append(model)
+            if model == DEFAULT_FREE_TIER_MODEL:
+                raise RuntimeError("404 NOT_FOUND: model not found on v1")
+            return SimpleNamespace(text='{"maintenance_score": 3.5, "image_labels": []}')
+
+    fake_client = SimpleNamespace(models=_FakeModels())
+    completed, remaining, reason = run_free_tier_stage2_analysis(
+        items,
+        client=fake_client,
+        daily_limit=5,
+        min_interval_sec=0.0,
+    )
+    assert seen_models == [DEFAULT_FREE_TIER_MODEL, DEFAULT_FREE_TIER_FALLBACK_MODEL]
+    assert 201 in completed
+    assert remaining == []
+    assert reason == "completed_all"
 
 
 def test_export_pickups_to_sheet_defaults_to_200_total():
