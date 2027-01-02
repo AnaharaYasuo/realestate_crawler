@@ -439,3 +439,19 @@ Issue `#2864`（PR `#2865`）による有界クエリ化・`fallback_stage1_rows
    - `routes/evaluation_routes.py`: `_lookup_cached_evaluation()` で `second_stage_predicted_price <= 0` を未算出とみなし `first_pred` にフォールバックする。
    - `scripts/debug_tools/evaluate_all_properties.py`: 非正 `pred2`（`<= 0`）を `None` として保存する。
 
+---
+
+## 22. `tochi` の旧 `築20年` 残存抑止・建物 ML 過大暴走 (>2.0x) ガード・区分木造異常遮断仕様 (Issue #2927)
+
+Round 1〜4 反映後の教師フィードバック `PENDING` 142 件（2027-01-02 分）の実データ分析により、以下の 3 点が引き続き混入していたため根本抑止する：
+
+1. **`tochi` の旧 `age_years`（`築20年`）残存抑止 (`package/ml/viewer_active_sync.py`, `package/ml/teacher_feedback.py`)**:
+   - `viewer_active_sync.py`: `build_active_property_defaults()` で `property_type == "tochi"` の場合は `ev.age_years` の旧 DB 値をコピーせず常に `None` へ正規化する。
+   - `teacher_feedback.py`: `_collect_spec_parts()` で `property_type == "tochi"` の場合は `age_years` が非 `None` でも `築{age}年` を出力しない。
+2. **建物種別の極端な ML 過大暴走ガード (`package/ml/pickup_quality_guard.py`)**:
+   - `MAX_BUILDING_ML_TO_PRICE_RATIO = 2.0` を定義し、`detect_extreme_ml_overestimate_risk(row)` を追加する。
+   - 建物種別（`tochi` 以外）で `predicted_price_man > price_man * 2.0` の暴走予測を `extreme_ml_overestimate(X.XXx)` として `detect_pickup_quality_exclusion()` で共通遮断する。
+   - `tochi` は Golden Set の `WATCH`（`evaluation_id=510249`, `2.59x`）を保持するため本上限の対象外とする。
+   - 全 952 件の教師評価に対し、建物種別の暴走物件 **101 件**（うち `PENDING` 142 件中 **46 件**）を `WATCH` 誤遮断 **0 件（3/3 保持）** で遮断できることを確認済み。
+3. **区分マンション木造誤パース異常遮断 (`package/ml/pickup_quality_guard.py`)**:
+   - `has_anomalous_dscr_or_area()` で `property_type == "mansion"` かつ `structure` が `"W"` / `"木造"` の行を `anomalous_mansion_wood_structure` として遮断する（`PENDING` 142 件中 4 件、`WATCH` 誤遮断 0 件）。
