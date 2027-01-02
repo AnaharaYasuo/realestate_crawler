@@ -354,6 +354,23 @@ def _pick_site_round_robin(
     return picked
 
 
+def _append_unseen_rows(
+    selected: list[Any],
+    candidates: list[Any],
+    seen: set[int],
+    limit: int,
+) -> None:
+    remaining = max(0, limit)
+    for row in candidates:
+        if remaining <= 0:
+            break
+        eid = _to_int_or_none(_get_attr(row, "evaluation_id", None))
+        if eid is not None and eid not in seen:
+            seen.add(eid)
+            selected.append(row)
+            remaining -= 1
+
+
 def select_pickup_rows_for_export(
     rows: list[Any],
     *,
@@ -370,25 +387,11 @@ def select_pickup_rows_for_export(
     slack_rows, site_by_track, fallback_stage1_rows = _partition_pickup_candidates(rows, seen)
 
     selected: list[Any] = []
-    for row in slack_rows[: max(0, slack_limit)]:
-        eid = _to_int_or_none(_get_attr(row, "evaluation_id", None))
-        if eid is not None and eid not in seen:
-            seen.add(eid)
-            selected.append(row)
+    _append_unseen_rows(selected, slack_rows[: max(0, slack_limit)], seen, slack_limit)
 
     site_picked = _pick_site_round_robin(site_by_track, seen, site_limit)
     selected.extend(site_picked)
-
-    remaining = max(0, site_limit - len(site_picked))
-    if remaining > 0 and fallback_stage1_rows:
-        for row in fallback_stage1_rows:
-            if remaining <= 0:
-                break
-            eid = _to_int_or_none(_get_attr(row, "evaluation_id", None))
-            if eid is not None and eid not in seen:
-                seen.add(eid)
-                selected.append(row)
-                remaining -= 1
+    _append_unseen_rows(selected, fallback_stage1_rows, seen, site_limit - len(site_picked))
     return selected
 
 

@@ -220,6 +220,27 @@ def _extract_area_key(prop: Any) -> str:
     return f"{pref_s}_{city_s}" if (pref_s and city_s) else ""
 
 
+def _calibrate_single_prediction(
+    val: float,
+    prop: Any,
+    ptype: str,
+    reg: ModelRegistry,
+    has_residual: bool,
+    has_teacher: bool,
+    dampen_fn: Any,
+) -> float:
+    area_key = _extract_area_key(prop)
+    if has_residual:
+        bias_factor = float(reg.residual_bias_factor(ptype, area_key=area_key))
+        if not np.isclose(bias_factor, 1.0):
+            val *= bias_factor
+    if has_teacher:
+        teacher_factor = float(reg.teacher_bias_factor(ptype, area_key=area_key))
+        if 0.0 < teacher_factor < 1.0:
+            val = dampen_fn(val, _extract_asking_price_man(prop), teacher_factor)
+    return val
+
+
 def _apply_bias_and_teacher_calibration(
     preds_arr: np.ndarray,
     ptype: str,
@@ -236,25 +257,19 @@ def _apply_bias_and_teacher_calibration(
         return calibrated
 
     if sub_props is None or len(sub_props) != len(calibrated):
-        if has_residual:
-            bias_factor = float(reg.residual_bias_factor(ptype))
-            if not np.isclose(bias_factor, 1.0):
-                calibrated = calibrated * bias_factor
-        return calibrated
+        bias_factor = float(reg.residual_bias_factor(ptype)) if has_residual else 1.0
+        return calibrated * bias_factor if not np.isclose(bias_factor, 1.0) else calibrated
 
     for i, prop in enumerate(sub_props):
-        area_key = _extract_area_key(prop)
-        val = float(calibrated[i])
-        if has_residual:
-            bias_factor = float(reg.residual_bias_factor(ptype, area_key=area_key))
-            if not np.isclose(bias_factor, 1.0):
-                val *= bias_factor
-        if has_teacher:
-            teacher_factor = float(reg.teacher_bias_factor(ptype, area_key=area_key))
-            if 0.0 < teacher_factor < 1.0:
-                asking_man = _extract_asking_price_man(prop)
-                val = apply_teacher_overestimate_dampening(val, asking_man, teacher_factor)
-        calibrated[i] = val
+        calibrated[i] = _calibrate_single_prediction(
+            float(calibrated[i]),
+            prop,
+            ptype,
+            reg,
+            has_residual,
+            has_teacher,
+            apply_teacher_overestimate_dampening,
+        )
     return calibrated
 
 

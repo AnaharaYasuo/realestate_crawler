@@ -48,6 +48,7 @@ DEFAULT_FREE_TIER_MIN_INTERVAL_SEC = 5.0
 DEFAULT_MAX_IMAGES_PER_PROPERTY = 10
 BATCH_STATE_GCS_KEY = "monitoring/stage2_image_batch_state.json"
 DELIVERABLE_ANALYSIS_STATUS = "completed"
+_JSON_MIME_TYPE = "application/json"
 
 _VALID_LABEL_SET: frozenset[str] = frozenset(VALID_IMAGE_AI_LABELS)
 _QUOTA_ERROR_MARKERS: tuple[str, ...] = (
@@ -201,7 +202,7 @@ def build_batch_request_entry(
         "key": f"eval-{int(evaluation_id)}",
         "request": {
             "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"responseMimeType": "application/json"},
+            "generationConfig": {"responseMimeType": _JSON_MIME_TYPE},
         },
     }
 
@@ -297,7 +298,7 @@ def _call_generate_content_json(genai_client: Any, model: str, contents: list[An
         return genai_client.models.generate_content(
             model=model,
             contents=contents,
-            config={"response_mime_type": "application/json"},
+            config={"response_mime_type": _JSON_MIME_TYPE},
         )
     except TypeError:
         return genai_client.models.generate_content(model=model, contents=contents)
@@ -621,7 +622,7 @@ def submit_gemini_batch_job(
     storage_manager.upload_bytes(
         json.dumps(state_payload, ensure_ascii=False, indent=2).encode("utf-8"),
         BATCH_STATE_GCS_KEY,
-        content_type="application/json",
+        content_type=_JSON_MIME_TYPE,
     )
     return {
         "submitted": True,
