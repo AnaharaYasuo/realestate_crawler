@@ -39,6 +39,7 @@ resource "google_secret_manager_secret_iam_member" "secret_accessor" {
     new_relic_license_key    = google_secret_manager_secret.new_relic_license_key.secret_id
     gemini_api_key           = google_secret_manager_secret.gemini_api_key_secret.secret_id
     gemini_free_tier_api_key = google_secret_manager_secret.gemini_free_tier_api_key_secret.secret_id
+    teacher_feedback_sheet_id = google_secret_manager_secret.teacher_feedback_sheet_id_secret.secret_id
   }
 
   project   = var.project_id
@@ -148,6 +149,15 @@ resource "google_cloud_run_v2_job_iam_member" "stage2_image_batch_run_invoker" {
   project  = var.project_id
   location = var.region
   name     = google_cloud_run_v2_job.stage2_image_batch_job.name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${google_service_account.scheduler_invoker.email}"
+}
+
+# Grant Cloud Run Invoker to Scheduler Service Account (Teacher sheet export job, Issue #2856)
+resource "google_cloud_run_v2_job_iam_member" "teacher_sheet_export_run_invoker" {
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_job.teacher_sheet_export_job.name
   role     = "roles/run.invoker"
   member   = "serviceAccount:${google_service_account.scheduler_invoker.email}"
 }

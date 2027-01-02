@@ -218,4 +218,34 @@ import {
   to = google_secret_manager_secret_version.gemini_free_tier_api_key_version
 }
 
+# Secret for Teacher Feedback Spreadsheet ID (Issue #2856)
+resource "google_secret_manager_secret" "teacher_feedback_sheet_id_secret" {
+  secret_id = "realestate-teacher-feedback-sheet-id-${var.environment}"
+
+  replication {
+    auto {}
+  }
+
+  depends_on = [google_project_service.enabled_services]
+}
+
+resource "google_secret_manager_secret_version" "teacher_feedback_sheet_id_version" {
+  secret      = google_secret_manager_secret.teacher_feedback_sheet_id_secret.id
+  secret_data = "placeholder-teacher-feedback-sheet-id"
+
+  lifecycle {
+    ignore_changes = [secret_data]
+  }
+}
+
+import {
+  id = "projects/${var.project_id}/secrets/realestate-teacher-feedback-sheet-id-${var.environment}"
+  to = google_secret_manager_secret.teacher_feedback_sheet_id_secret
+}
+
+import {
+  id = "projects/${var.project_id}/secrets/realestate-teacher-feedback-sheet-id-${var.environment}/versions/1"
+  to = google_secret_manager_secret_version.teacher_feedback_sheet_id_version
+}
+
 

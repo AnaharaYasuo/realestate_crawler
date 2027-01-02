@@ -44,7 +44,6 @@ from package.utils.batch_image_pipeline import (
     DEFAULT_FREE_TIER_MIN_INTERVAL_SEC,
     DEFAULT_FREE_TIER_MODEL,
     DEFAULT_MAX_IMAGES_PER_PROPERTY,
-    DELIVERABLE_ANALYSIS_STATUS,
     apply_stage2_combined_result,
     build_batch_request_entry,
     build_gcs_uri,
@@ -52,12 +51,14 @@ from package.utils.batch_image_pipeline import (
     run_free_tier_stage2_analysis,
     submit_gemini_batch_job,
 )
+from package.utils.cloud_proxysql_ready import ensure_cloud_proxysql_ready
+from package.utils.stage2_candidate_queue import DEFAULT_STAGE2_CANDIDATE_QUEUE_KEY
 from package.utils.storage import get_image_storage_manager, get_storage_manager
 from scripts.ops.fetch_stage2_property_images import (
     DEFAULT_NORMAL_SAMPLE_LIMIT,
     DEFAULT_STAGE1_LIMIT,
     fetch_and_store_images_for_evaluation,
-    select_target_evaluations,
+    resolve_target_evaluations_with_queue,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s: %(message)s")
@@ -226,11 +227,19 @@ def run_collect_step(*, artifact_storage: Any, image_storage: Any, dry_run: bool
     return applied
 
 
-def run_fetch_step(args: argparse.Namespace, *, image_storage: Any) -> int:
-    targets = select_target_evaluations(
+def run_fetch_step(
+    args: argparse.Namespace,
+    *,
+    artifact_storage: Any = None,
+    image_storage: Any,
+) -> int:
+    targets = resolve_target_evaluations_with_queue(
         site_scope=args.site_scope,
         stage1_limit=args.fetch_limit,
         normal_sample_limit=args.normal_sample_limit,
+        use_queue=bool(getattr(args, "use_queue", True)),
+        storage=artifact_storage,
+        queue_gcs_key=str(getattr(args, "queue_gcs_key", DEFAULT_STAGE2_CANDIDATE_QUEUE_KEY)),
     )
     saved_images = 0
     for ev in targets:
@@ -325,19 +334,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--free-tier-daily-limit", type=int, default=DEFAULT_FREE_TIER_DAILY_LIMIT)
     parser.add_argument("--free-tier-min-interval-sec", type=float, default=DEFAULT_FREE_TIER_MIN_INTERVAL_SEC)
     parser.add_argument("--batch-limit", type=int, default=1000)
+    parser.add_argument(
+        "--use-queue",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="GCS JSON 候補キューを使用（未存在時は会社別分割クエリへ自動フォールバック）",
+    )
+    parser.add_argument("--queue-gcs-key", default=DEFAULT_STAGE2_CANDIDATE_QUEUE_KEY)
     parser.add_argument("--dry-run", action="store_true")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    ensure_cloud_proxysql_ready(dry_run=args.dry_run)
     artifact_storage = get_storage_manager()
     image_storage = get_image_storage_manager()
 
     if args.mode in ("pipeline", "collect"):
         run_collect_step(artifact_storage=artifact_storage, image_storage=image_storage, dry_run=args.dry_run)
     if args.mode in ("pipeline", "fetch"):
-        run_fetch_step(args, image_storage=image_storage)
+        run_fetch_step(args, artifact_storage=artifact_storage, image_storage=image_storage)
     if args.mode in ("pipeline", "free-tier", "submit"):
         run_free_tier_and_submit_step(args, artifact_storage=artifact_storage, image_storage=image_storage)
     return 0

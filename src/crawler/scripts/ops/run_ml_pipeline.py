@@ -496,6 +496,14 @@ def _build_potentials_sync_cmd(scripts_dir: str) -> list[str]:
     return cmd
 
 
+def _build_stage2_queue_cmd(ops_dir: str) -> list[str]:
+    return [
+        sys.executable,
+        os.path.join(ops_dir, "fetch_stage2_property_images.py"),
+        "--build-queue",
+    ]
+
+
 def _run_self_healing_recrawl_and_validation(
     maintenance_dir: str,
     debug_tools_dir: str,
@@ -877,6 +885,14 @@ def main(argv=None):
             logger.info(
                 "⏩ [SKIP] Step 4.5/5: ViewerActiveProperty sync skipped (--skip-viewer-index-sync)."
             )
+
+        # Step 4.6/5: Stage 2 画像取得・解析用 GCS 候補キューの日次生成 (Issue #2846, #2856)
+        _run_resilient_step(
+            _build_stage2_queue_cmd(ops_dir),
+            "Step 4.6/5: Build Stage 2 Candidate Queue (GCS JSON)",
+            pipeline_failed_steps,
+            recommendation_delivered=recommendation_succeeded,
+        )
 
         # 割安物件通知直後の材料探索・指示書更新・重複抑止付きIssue同期 (Issue #1498, #1849)
         try:

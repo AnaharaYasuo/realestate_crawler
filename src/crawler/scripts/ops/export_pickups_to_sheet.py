@@ -44,6 +44,7 @@ from package.ml.teacher_feedback import (
 from package.models.evaluation import PropertyEvaluation
 from package.models.viewer import ViewerActiveProperty
 from package.utils.batch_image_pipeline import is_deliverable_stage2_evaluation
+from package.utils.cloud_proxysql_ready import ensure_cloud_proxysql_ready
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -123,6 +124,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.sheet_id and not args.output and not args.dry_run:
         logger.error("--sheet-id または --output（あるいは --dry-run）を指定してください。")
         return 2
+
+    ensure_cloud_proxysql_ready(dry_run=args.dry_run)
 
     client = GoogleSheetsClient(args.sheet_id) if args.sheet_id else None
     existing_ids = _load_existing_eval_ids_from_sheet(client) if client else set()

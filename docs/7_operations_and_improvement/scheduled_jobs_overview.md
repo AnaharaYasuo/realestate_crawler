@@ -53,9 +53,9 @@ flowchart TD
 | 実行時刻 (JST) | Cron (UTC / TZ) | ジョブ名 / 定義箇所 | 実行環境 | 主な役割 | 前提・依存先 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **01:00** | `0 16 * * *` (UTC) | `realestate-crawler-daily-prod` (`terraform/scheduler.tf`) | Cloud Workflows → Cloud Run Job | 日次クロール（クラウド可能サイト） | ProxySQL 起動 |
-| **05:10** | `10 20 * * *` (UTC) | `realestate-ml-pipeline-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`ml_pipeline_job`) | 学習 (`train.py`)・Stage 1/2 バルク推論 (`bulk_predict_second_stage` 配線済)・Stage 2 完了ゲート付きリコメンド配信 | 01:00 クロール完了（最大4h上限） |
-| **06:00** | `0 21 * * *` (UTC) | `realestate-teacher-sheet-export-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`teacher_sheet_export_job`) | Stage 1 通過上位200件（Stage 2 完了優先）を `review_queue` へ出力 | 05:10 `ml_pipeline_job` 完了 |
-| **07:30** | `30 22 * * *` (UTC) | `realestate-stage2-image-batch-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`stage2_image_batch_job`) | Cloud サイト画像取得 + Gemini 無料枠優先 & Batch API (50% OFF) 解析 + 実土地面積 OpenCV 補正 + `bulk_predict_second_stage` 推論反映 | 05:10 Stage 1 確定 / 07:00 ローカル画像保存 |
+| **05:10** | `10 20 * * *` (UTC) | `realestate-ml-pipeline-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`ml_pipeline_job`) | 学習 (`train.py`)・Stage 1/2 バルク推論 (`bulk_predict_second_stage` 配線済)・Stage 2 完了ゲート付きリコメンド配信・Stage 2 GCS 候補キュー日次生成 (`--build-queue`) | 01:00 クロール完了（最大4h上限） |
+| **06:00** | `0 21 * * *` (UTC) | `realestate-teacher-sheet-export-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`teacher_sheet_export_job`) | Stage 1 通過上位200件（`--slack-limit 40 --site-limit 160`、Stage 2 完了優先）を `review_queue` へ出力（ProxySQL オンデマンド起動対応） | 05:10 `ml_pipeline_job` 完了 |
+| **07:30** | `30 22 * * *` (UTC) | `realestate-stage2-image-batch-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`stage2_image_batch_job`) | Cloud サイト画像取得（GCS 候補キュー＋会社別分割フォールバック）+ Gemini 無料枠優先 & Batch API (50% OFF) 解析 + 実土地面積 OpenCV 補正 + `bulk_predict_second_stage` 推論反映（ProxySQL オンデマンド起動対応） | 05:10 Stage 1 確定・キュー生成 / 07:00 ローカル画像保存 |
 | **毎時 :00** | `0 * * * *` (UTC) | `realestate-safety-net-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job | 無稼働時の ProxySQL / NAT 自動停止 | 常時監視 |
 | **5分毎** | `*/5 * * * *` (Asia/Tokyo) | `realestate-api-healthcheck-prod` (`terraform/scheduler.tf`) | Cloud Run Service (`/health`) | `realestate-api` の OIDC 死活監視 | なし |
 
@@ -162,3 +162,21 @@ flowchart TD
   - Gemini Developer API (`genai.Client(api_key=...)`) では `batches.create(src="gs://...")` および private GCS `fileData.fileUri` が非対応のため、Batch 用 JSONL はリサイズ済み JPEG の base64 `inlineData` 形式で生成し、GCS へアーカイブ保存した上で Gemini Files API (`client.files.upload`) へアップロードし、返却された `uploaded_file.name` を `batches.create(src=...)` へ渡す（Vertex AI 利用時のみ `gs://` URI を直接渡す）。
 - **`realestate-recrawl-anomalies-prod`（Issue #2850）**:
   - Cloud Run 実行時（`CLOUD_RUN_JOB` / `CLOUD_RUN_EXECUTION` 設定かつ `--company`・`--urls`・`--model` 未指定時）は、GCP IP から WAF ブロックとなるローカル専用サイト群（`LOCAL_IMAGE_FETCH_COMPANIES`: `PORTAL_COMPANIES | LOCAL_PHASE3_WAF_SITES | UNCRAWLED_COMPANIES`）を自動除外し、ローカル端末側の再クロールバッチに委譲する。
+
+---
+
+## 9. 教師シート出力ジョブ本番配線・ProxySQL オンデマンド起動・Stage 2 候補キュー日次自動生成（Issue #2856）
+
+- **`realestate-teacher-sheet-export-prod` 本番稼働要件の完全配線**:
+  - `.github/workflows/deploy-production.yml` に `realestate-teacher-sheet-export-prod` のイメージ・コマンド更新（`--slack-limit 40 --site-limit 160`）を追加。
+  - `terraform/cloud_run_job.tf` から未定義引数 `--limit 200` を排除し、`TEACHER_FEEDBACK_SHEET_ID`・`PROXYSQL_INSTANCE_NAME`・`PROXYSQL_ZONE` を設定。
+  - `terraform/iam.tf` / `terraform/scheduler.tf` に `google_cloud_run_v2_job_iam_member.teacher_sheet_export_run_invoker`（`roles/run.invoker`）を追加し、`terraform/main.tf` の `enabled_services` に `sheets.googleapis.com` を追加。
+  - 対象スプレッドシート（`EstateScope_Pickup_Teacher_Loop`）へ `crawler-runner-prod@sumifu.iam.gserviceaccount.com` の編集者（`writer`）権限を付与。
+- **06:00 / 07:30 JST ジョブの ProxySQL オンデマンド起動保証**:
+  - `package/utils/cloud_proxysql_ready.py` に `ensure_cloud_proxysql_ready()` を追加し、`export_pickups_to_sheet.py` および `run_stage2_image_batch.py` の Cloud Run 実行時に ProxySQL が停止していても自動で起動・疎通待機してから DB クエリを開始する。
+- **Stage 2 GCS 候補キュー（`monitoring/stage2_candidate_queue.json`）の日次自動生成・実ジョブ接続**:
+  - `run_ml_pipeline.py` の日次パイプライン内で `fetch_stage2_property_images.py --build-queue` を耐障害ステップとして自動実行する。
+  - `run_stage2_image_batch.py` の `run_fetch_step()` は既定で GCS 候補キューを読み込み、キュー未存在時も全社一括クエリではなく会社別分割クエリへフォールバックする。
+  - ローカル Sidecar `daily-local-stage2-image-fetch` も `--use-queue` を指定して同キューを共有する。
+- **残 4 サイト実 HTML 確認状況（2027-01-02 時点）**:
+  - `keio` / `smtrc` / `sumai1` / `mizuho` は 2027-01-02 時点でサイト側年末年始メンテナンス画面または 503 応答であることを Playwright 含め一次証跡で確認済み（メンテナンス解除後に実 URL 再検証対象）。
