@@ -16,25 +16,38 @@ class TestAdaptiveConcurrencySiteCaps(unittest.TestCase):
         base_concurrency = AdaptiveConcurrencyController.calculate_detail_concurrency(active_jobs=1)
         self.assertEqual(base_concurrency, 15)
 
-        # nomura and mitsui capped at 3, smtrc at 2
-        effective_nomura = AdaptiveConcurrencyController.get_effective_concurrency(company="nomura", active_jobs=1)
-        self.assertEqual(effective_nomura, 3)
+        expected_caps = {
+            "mitsui": 8,
+            "nomura": 8,
+            "sumifu": 8,
+            "century21": 8,
+            "mec": 6,
+            "daikyo": 6,
+            "tokyu": 4,
+            "fukuya": 4,
+            "totate": 4,
+            "smtrc": 2,
+            "kenbiya": 1,
+        }
+        for company, cap in expected_caps.items():
+            self.assertEqual(
+                AdaptiveConcurrencyController.get_effective_concurrency(company=company, active_jobs=1),
+                cap,
+                msg=f"Unexpected concurrency cap for {company}",
+            )
 
-        effective_mitsui = AdaptiveConcurrencyController.get_effective_concurrency(company="mitsui", active_jobs=1)
-        self.assertEqual(effective_mitsui, 3)
-
-        effective_smtrc = AdaptiveConcurrencyController.get_effective_concurrency(company="smtrc", active_jobs=1)
-        self.assertEqual(effective_smtrc, 2)
-
-        # Uncapped site (e.g. tokyu) should remain 15
-        effective_tokyu = AdaptiveConcurrencyController.get_effective_concurrency(company="tokyu", active_jobs=1)
-        self.assertEqual(effective_tokyu, 15)
+        # Uncapped site should remain 15
+        self.assertEqual(
+            AdaptiveConcurrencyController.get_effective_concurrency(company="seibu", active_jobs=1),
+            15,
+        )
 
     def test_site_concurrency_caps_under_throttling(self):
         with patch.object(AdaptiveConcurrencyController, "is_throttled", return_value=True):
-            # When throttled, normal is 2. Caps are also 2, so min(2, 2) is 2.
+            # When throttled, normal is 2. Higher caps are clamped to 2; kenbiya stays 1.
             self.assertEqual(AdaptiveConcurrencyController.get_effective_concurrency(company="nomura"), 2)
             self.assertEqual(AdaptiveConcurrencyController.get_effective_concurrency(company="tokyu"), 2)
+            self.assertEqual(AdaptiveConcurrencyController.get_effective_concurrency(company="kenbiya"), 1)
 
 
 if __name__ == "__main__":
