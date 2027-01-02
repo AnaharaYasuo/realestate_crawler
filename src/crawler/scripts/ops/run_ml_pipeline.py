@@ -504,6 +504,34 @@ def _build_stage2_queue_cmd(ops_dir: str) -> list[str]:
     ]
 
 
+def _build_teacher_import_cmd(ops_dir: str) -> list[str]:
+    return [
+        sys.executable,
+        os.path.join(ops_dir, "import_teacher_feedback.py"),
+        "--save-db",
+        "--include-imported",
+    ]
+
+
+def _maybe_run_teacher_feedback_import(
+    args: argparse.Namespace,
+    ops_dir: str,
+    pipeline_failed_steps: list[str],
+) -> bool:
+    if getattr(args, "skip_teacher_import", False):
+        logger.info("⏩ [SKIP] Step 1.9/5: Teacher feedback sheet import skipped (--skip-teacher-import).")
+        return False
+    if not os.getenv("TEACHER_FEEDBACK_SHEET_ID", "").strip():
+        logger.info("⏩ [SKIP] Step 1.9/5: TEACHER_FEEDBACK_SHEET_ID is not set; skipping teacher sheet sync.")
+        return False
+    return _run_resilient_step(
+        _build_teacher_import_cmd(ops_dir),
+        "Step 1.9/5: Teacher Feedback Sheet -> DB Synchronization",
+        pipeline_failed_steps,
+        recommendation_delivered=True,
+    )
+
+
 def _run_self_healing_recrawl_and_validation(
     maintenance_dir: str,
     debug_tools_dir: str,
@@ -688,6 +716,12 @@ def main(argv=None):
         default=False,
         help="Skip Step 1/5 data validation & recrawl step (Issue #2713)",
     )
+    parser.add_argument(
+        "--skip-teacher-import",
+        action="store_true",
+        default=False,
+        help="Skip Step 1.9/5 Google Sheet teacher feedback -> DB import before training (Issue #2904)",
+    )
     args = parser.parse_args(argv)
     init_new_relic()
 
@@ -805,6 +839,9 @@ def main(argv=None):
             logger.info(
                 "⏩ [SKIP] Step 1.8/5: Nationwide Potentials sync skipped (--skip-potentials-sync)."
             )
+
+        # Step 2.9: Google スプレッドシート教師フィードバックの DB 同期 (Issue #2904)
+        _maybe_run_teacher_feedback_import(args, ops_dir, pipeline_failed_steps)
 
         # Step 3: 最新データによるMLモデル再学習 (失敗時も既存モデルで推論・割安通知を継続, Issue #1849)
         if not skip_train:
