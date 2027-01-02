@@ -108,16 +108,14 @@ def _is_invalid_eval_row(
     )
 
 
-def _build_eval_cache_entry(
+def _build_stage2_eval_cache_entry(
     row: tuple[Any, ...],
     img_col_count: int,
     nan_image_features: dict[str, float],
-) -> tuple[Any, ...]:
+) -> tuple[float, float, dict[str, float]]:
     int_score, lay_score = row[2], row[3]
     int_val = float(int_score) if int_score is not None else float("nan")
     lay_val = float(lay_score) if lay_score is not None else float("nan")
-    if len(row) < 9 + img_col_count:
-        return (int_val, lay_val)
     img_raw = dict(zip(STAGE2_IMAGE_EVAL_DB_COLUMNS, row[9 : 9 + img_col_count]))
     analysis_status = row[9 + img_col_count] if len(row) > 9 + img_col_count else None
     if has_observed_stage2_image_analysis(analysis_status, img_raw.get("visual_extended_attributes")):
@@ -139,7 +137,12 @@ def _accumulate_eval_cache_rows(
         prop_url = row[1]
         if not prop_url:
             continue
-        eval_map[prop_url] = _build_eval_cache_entry(row, img_col_count, nan_image_features)
+        if len(row) >= 9 + img_col_count:
+            eval_map[prop_url] = _build_stage2_eval_cache_entry(row, img_col_count, nan_image_features)
+        else:
+            int_val = float(row[2]) if row[2] is not None else float("nan")
+            lay_val = float(row[3]) if row[3] is not None else float("nan")
+            eval_map[prop_url] = (int_val, lay_val)
         if row[4] is not None:
             duplicate_urls.add(prop_url)
         if _is_invalid_eval_row(row[5], row[6], row[7], row[8]):
