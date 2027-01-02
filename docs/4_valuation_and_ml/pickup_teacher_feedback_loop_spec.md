@@ -45,7 +45,7 @@
 | :--- | :--- | :--- |
 | A | `exported_date` | エクスポート日 (`YYYY-MM-DD`, JST) |
 | B | `evaluation_id` | `PropertyEvaluation.id`（重複追記防止の一意キー） |
-| C | `pickup_source` | `slack` / `site` / `both` |
+| C | `pickup_source` | `slack` / `site` / `both` / `stage1` |
 | D | `primary_track` | `asset_bargain` / `high_cf` / `sekisan_over` / `price_drop` |
 | E | `property_type` | `invest_apartment` / `invest_kodate` / `mansion` / `kodate` / `tochi` |
 | F | `property_name` | 物件名 |
@@ -349,3 +349,17 @@ E2E 本番点検で判明した両フローの根本不具合を解消し、教�
 ### 17.4 推薦クエリタイムアウト解消 (`send_recommendations.py`)
 - `_fetch_recommendation_candidates()` の `fallback` クエリで巨大な `exclude(id__in=seen_ids)`（`NOT IN` 肥大化）を廃止し、`exclude(property_type__in=all_types)` に変更して Error 2013 を防止する。
 - `TRACK_PRICE_DROP` の `PropertyPriceHistory` サブクエリに `recorded_at__gte=lookback_cutoff` を付与して走査範囲を有界化する。
+
+---
+
+## 18. Stage 1 補充枠の合計 200 件拡張・`pickup_source="stage1"`・SQL 既存 ID 除外 (Issue #2870)
+
+Issue `#2864`（PR `#2865`）による有界クエリ化・`fallback_stage1_rows` 保持・`_stage2_completed` 優先ソートを継承しつつ、残る 3 点を補強する：
+
+1. **合計上限（`slack_limit + site_limit = 200`）全体への Stage 1 補充 (`package/ml/teacher_feedback.py`)**:
+   - `select_pickup_rows_for_export(..., total_limit=None)` は `slack` 枠が不足した場合（未出力 Slack 通知済み 0 件等）でも、`fallback_stage1_rows` から合計上限 `max_total = total_limit or (slack_limit + site_limit)` まで補充する。
+   - `_is_stage2_completed()` は `_stage2_completed` / `is_stage2_completed` / `analysis_status == "completed"` を統一判定する。
+2. **純粋 Stage 1 通過物件の `pickup_source` 明確化**:
+   - `_resolve_pickup_source()` は `is_slack_notified=False` かつ `is_site_pickup=False`（`primary_pickup_track` 空）の行に `"stage1"` を付与する。
+3. **SQL レイヤーでの既存出力済み ID 除外 (`scripts/ops/export_pickups_to_sheet.py`)**:
+   - `_fetch_pickup_candidates(limit_scan=2000, existing_eval_ids=...)` は `primary_qs` と `extra_qs` の双方で `exclude(evaluation_id__in=existing_eval_ids)` を `[:limit_scan]` スライス前に適用し、`review_queue` が 2,000 行を超えても未出力上位物件を枯渇させない。
