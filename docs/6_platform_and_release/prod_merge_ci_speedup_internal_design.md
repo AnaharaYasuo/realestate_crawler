@@ -10,6 +10,9 @@
   - `pull-requests: write` (PR作成、Auto-merge設定、コメント)
   - `issues: read` (Issueタイトルの解決)
 * **ステップ構成**:
+  0. `verify-master-source` ジョブ（Issue #2899、ジョブ名 `Verify Source Branch is master`）:
+     - `github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'AnaharaYasuo/realestate_crawler'` の条件で `contents: read` のみで先行実行し、`master` の head SHA に `Verify Source Branch is master` の `success` チェックを記録する。
+     - `create-or-update-release-pr` は `needs: verify-master-source` を指定し、`if: github.event_name == 'push'` は維持する（`production-gate.yml` もそのまま維持し、非 `master` からの直接 PR 拒否・自動クローズを堅持）。
   1. `actions/checkout@v7.0.1` (fetch-depth: 0)
   2. `check-and-create-pr`:
      - GitHub CLI (`gh`) または GitHub Script を利用。
