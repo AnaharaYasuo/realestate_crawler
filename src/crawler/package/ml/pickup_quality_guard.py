@@ -204,6 +204,57 @@ def detect_extreme_below_sekisan_risk(row: Any) -> str | None:
     return None
 
 
+MIN_PICKUP_P10_DISCOUNT_PCT = -50.0
+MAX_PRICE_TO_ML_RATIO = 1.3
+_EARTH_RADIUS_M = 6_371_000.0
+
+
+def _haversine_distance_m(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    p1 = math.radians(lat1)
+    p2 = math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lng2 - lng1)
+    a = math.sin(dp / 2.0) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2.0) ** 2
+    return 2.0 * _EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(a)))
+
+
+def resolve_station_straight_distance_m(row: Any) -> float | None:
+    """明示距離が無ければ物件座標と最寄駅座標から Haversine 直線距離 (m) を算出する (Issue #2934)。"""
+    direct = _to_float(_get(row, "station_straight_distance_m", None))
+    if direct is not None and direct > 0:
+        return direct
+    lat = _to_float(_get(row, "latitude", None))
+    lng = _to_float(_get(row, "longitude", None))
+    st_lat = _to_float(_get(row, "station_lat", None))
+    st_lng = _to_float(_get(row, "station_lng", None))
+    if None in (lat, lng, st_lat, st_lng):
+        return None
+    if not (-90.0 <= lat <= 90.0 and -90.0 <= st_lat <= 90.0):
+        return None
+    if not (-180.0 <= lng <= 180.0 and -180.0 <= st_lng <= 180.0):
+        return None
+    return _haversine_distance_m(lat, lng, st_lat, st_lng)
+
+
+def detect_extreme_overpriced_pickup(row: Any) -> str | None:
+    """high_cf 以外のトラックで極端に割高 (P10 < -50% または 売出 > ML*1.3) な物件を遮断する (Issue #2934)。"""
+    track = str(_get(row, "primary_pickup_track", "") or "").strip().lower()
+    if track == "high_cf":
+        return None
+    p10_disc = _to_float(_get(row, "p10_discount_pct", None))
+    if p10_disc is not None and p10_disc < MIN_PICKUP_P10_DISCOUNT_PCT:
+        return f"extreme_overpriced_pickup(p10={p10_disc:.1f}%)"
+    price = _to_float(_get(row, "price_man", None))
+    pred = _to_float(_get(row, "predicted_price_man", None))
+    if pred is None:
+        pred = _to_float(_get(row, "ml_predicted_price_man", None))
+    if price is not None and pred is not None and price > 0 and pred > 0:
+        ratio = price / pred
+        if ratio > MAX_PRICE_TO_ML_RATIO:
+            return f"extreme_overpriced_pickup(ask/ml={ratio:.2f}x)"
+    return None
+
+
 def detect_extreme_ml_overestimate_risk(
     row: Any,
     *,
@@ -256,9 +307,13 @@ def detect_pickup_quality_exclusion(
     if ml_overestimate:
         return ml_overestimate
 
+    overpriced = detect_extreme_overpriced_pickup(row)
+    if overpriced:
+        return overpriced
+
     walk_mismatch = detect_walk_distance_mismatch(
         _to_float(_get(row, "walk_min", None)),
-        _to_float(_get(row, "station_straight_distance_m", None)),
+        resolve_station_straight_distance_m(row),
     )
     if walk_mismatch:
         return walk_mismatch
