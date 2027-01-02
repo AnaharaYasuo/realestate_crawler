@@ -720,7 +720,7 @@ class GoogleSheetsClient:
             try:
                 with urllib.request.urlopen(req, timeout=30) as resp:
                     return json.loads(resp.read().decode("utf-8"))
-            except (urllib.error.HTTPError, urllib.error.URLError) as exc:
+            except urllib.error.URLError as exc:
                 if not self._is_retryable_request_error(exc) or attempt == max_attempts - 1:
                     raise
                 wait_sec = 1.0 * (2**attempt)
