@@ -334,6 +334,10 @@ resource "google_cloud_run_v2_job" "resource_safety_net_job" {
 
   depends_on = [
     google_project_service.enabled_services,
+    google_sql_database_instance.mysql_instance,
+    google_compute_address.proxysql_ip,
+    google_compute_subnetwork.subnet,
+    google_secret_manager_secret_version.db_password_version,
     google_secret_manager_secret_version.slack_bot_token_version,
     google_secret_manager_secret_iam_member.secret_accessor
   ]
@@ -343,6 +347,14 @@ resource "google_cloud_run_v2_job" "resource_safety_net_job" {
       service_account = google_service_account.crawler_runner.email
       timeout         = "300s"
       max_retries     = 1
+
+      vpc_access {
+        network_interfaces {
+          network    = google_compute_network.vpc_network.name
+          subnetwork = google_compute_subnetwork.subnet.name
+        }
+        egress    = "PRIVATE_RANGES_ONLY"
+      }
 
       containers {
         image   = "python:3.11-slim"
@@ -366,6 +378,43 @@ resource "google_cloud_run_v2_job" "resource_safety_net_job" {
         env {
           name  = "PYTHONIOENCODING"
           value = "utf-8"
+        }
+        env {
+          name  = "DB_HOST"
+          value = google_compute_address.proxysql_ip.address
+        }
+        env {
+          name  = "DB_NAME"
+          value = var.db_name
+        }
+        env {
+          name  = "DB_USER"
+          value = var.db_user
+        }
+        env {
+          name  = "DB_PORT"
+          value = "6033"
+        }
+        env {
+          name  = "CONN_MAX_AGE"
+          value = "0"
+        }
+        env {
+          name = "DB_PASSWORD"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.db_password_secret.secret_id
+              version = "latest"
+            }
+          }
+        }
+        env {
+          name  = "STORAGE_BACKEND"
+          value = "gcs"
+        }
+        env {
+          name  = "STORAGE_BUCKET"
+          value = google_storage_bucket.artifacts.name
         }
         env {
           name = "SLACK_BOT_TOKEN"
