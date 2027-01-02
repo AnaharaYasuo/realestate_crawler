@@ -25,11 +25,14 @@ from package.ml.training.cleaning import clean_training_data
 from package.ml.training.daily_feedback import (
     append_daily_error_history,
     apply_error_feedback_weights,
+    build_teacher_hard_negative_error_map,
     compute_daily_error_summary,
     compute_residual_bias_table,
+    compute_teacher_price_bias_table,
     detect_error_drift,
     evaluate_champion_challenger,
     load_previous_evaluation_feedback,
+    load_teacher_feedback_records,
 )
 from package.ml.training.data_loader import (
     collect_model_classes_by_type,
@@ -185,9 +188,11 @@ def _collect_daily_feedback_for_ptype(
     ptype: str,
     existing_error_history: dict[str, Any],
     all_residual_bias: dict[str, Any],
+    all_teacher_bias: dict[str, Any] | None = None,
 ) -> dict[str, float]:
-    """種別の前日評価結果を読み込み、誤差履歴・ドリフト監視・残差バイアス補正テーブルを更新する。"""
+    """種別の前日評価結果および教師フィードバックを読み込み、誤差履歴・ドリフト監視・残差/教師バイアス補正テーブルを更新する。"""
     error_feedback_map, feedback_records = load_previous_evaluation_feedback(ptype)
+    merged_error_map = dict(error_feedback_map)
     if feedback_records:
         err_summary = compute_daily_error_summary(feedback_records, ptype=ptype)
         drift_res = detect_error_drift(err_summary, existing_error_history.get(ptype))
@@ -195,7 +200,18 @@ def _collect_daily_feedback_for_ptype(
             logger.warning("[%s] Daily error drift detected: %s", ptype, "; ".join(drift_res["reasons"]))
         append_daily_error_history(existing_error_history, ptype, err_summary)
         all_residual_bias[ptype] = compute_residual_bias_table(feedback_records)
-    return error_feedback_map
+
+    teacher_records = load_teacher_feedback_records(ptype=ptype)
+    if teacher_records:
+        teacher_hn_map = build_teacher_hard_negative_error_map(teacher_records)
+        for url, err_val in teacher_hn_map.items():
+            if err_val > merged_error_map.get(url, 0.0):
+                merged_error_map[url] = err_val
+        if all_teacher_bias is not None:
+            all_teacher_bias.update(
+                compute_teacher_price_bias_table(teacher_records, normalize_ptype=True)
+            )
+    return merged_error_map
 
 
 def train_property_type(
@@ -406,6 +422,7 @@ def run_training(
     all_p10_conformal: dict[str, Any] = {}
     updated_champion_metrics: dict[str, Any] = {}
     all_residual_bias: dict[str, Any] = {}
+    all_teacher_bias: dict[str, Any] = {}
     ptype_summaries = []
     any_dummy_used = False
     max_items = int(
@@ -422,7 +439,10 @@ def run_training(
 
     for idx, ptype in enumerate(types_to_train):
         error_feedback_map = _collect_daily_feedback_for_ptype(
-            ptype, existing_error_history, all_residual_bias
+            ptype,
+            existing_error_history,
+            all_residual_bias,
+            all_teacher_bias=all_teacher_bias,
         )
 
         stream = stream_training_feature_chunks(
@@ -467,6 +487,7 @@ def run_training(
         champion_metrics=updated_champion_metrics or None,
         residual_bias_corrections=all_residual_bias or None,
         daily_error_history=existing_error_history or None,
+        teacher_price_bias_corrections=all_teacher_bias or None,
     )
 
     if any_dummy_used:

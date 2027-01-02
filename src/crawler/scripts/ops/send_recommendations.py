@@ -2555,8 +2555,11 @@ def _build_high_cf_include_q(high_cf_cfg):
     return cf_q
 
 
-def _build_candidate_track_include_q(cfg: RecommendationFilterSettings):
-    """有効な戦略トラックのいずれかに該当する候補のみを DB 事前抽出する Q 条件を構築する (Issue #2653)。"""
+def _build_candidate_track_include_q(
+    cfg: RecommendationFilterSettings,
+    lookback_cutoff=None,
+):
+    """有効な戦略トラックのいずれかに該当する候補のみを DB 事前抽出する Q 条件を構築する (Issue #2653, #2864)。"""
     from django.db.models import Exists, F, OuterRef, Q
     from package.models.evaluation import PropertyPriceHistory
 
@@ -2578,10 +2581,13 @@ def _build_candidate_track_include_q(cfg: RecommendationFilterSettings):
 
     drop_cfg = cfg.get_track(TRACK_PRICE_DROP)
     if drop_cfg is not None and drop_cfg.enabled:
-        price_drop_subq = PropertyPriceHistory.objects.filter(
-            property_url=OuterRef("property_url"),
-            new_price__lt=F("old_price"),
-        )
+        drop_filters = {
+            "property_url": OuterRef("property_url"),
+            "new_price__lt": F("old_price"),
+        }
+        if lookback_cutoff is not None:
+            drop_filters["recorded_at__gte"] = lookback_cutoff
+        price_drop_subq = PropertyPriceHistory.objects.filter(**drop_filters)
         clauses.append(Q(Exists(price_drop_subq)))
 
     if not clauses:
@@ -2615,7 +2621,7 @@ def _fetch_recommendation_candidates(
     include_slack_notified: bool = False,
 ):
     """
-    全種別の候補をバランスよく取得する (Issue #1087, #1343, #1887, #2316, #2495, #2653, #2781)
+    全種別の候補をバランスよく取得する (Issue #1087, #1343, #1887, #2316, #2495, #2653, #2781, #2864)
     住居系（マンション、戸建て、土地）と投資系（区分、一棟、戸建て）のそれぞれについて
     有効な戦略トラックの事前条件・非重複・DB事前ハードフィルタ通過済みの最新公開物件をロードし、
     不適格レコードによる取得枠の圧迫を防ぐ。
@@ -2623,7 +2629,7 @@ def _fetch_recommendation_candidates(
     cfg = filter_config or get_default_recommendation_filter_config()
     lookback_cutoff = timezone.now() - datetime.timedelta(days=cfg.common.lookback_days)
     exclude_q = _build_candidate_exclude_q(cfg)
-    track_include_q = _build_candidate_track_include_q(cfg)
+    track_include_q = _build_candidate_track_include_q(cfg, lookback_cutoff=lookback_cutoff)
 
     def _build_base_qs():
         qs = PropertyEvaluation.objects.filter(
@@ -2677,10 +2683,13 @@ def _fetch_recommendation_candidates(
     if not include_slack_notified and len(combined_candidates) < limit:
         remaining_limit = limit - len(combined_candidates)
         fallback_rows = _execute_candidate_query_with_retry(
-            lambda: _build_base_qs().exclude(id__in=seen_ids).order_by('-analyzed_at', '-id')[:remaining_limit],
+            lambda: _build_base_qs().exclude(property_type__in=all_types).order_by('-analyzed_at', '-id')[:remaining_limit],
             label="fallback",
         )
-        combined_candidates.extend(fallback_rows)
+        for rec in fallback_rows:
+            if rec.id not in seen_ids:
+                seen_ids.add(rec.id)
+                combined_candidates.append(rec)
 
     return combined_candidates
 

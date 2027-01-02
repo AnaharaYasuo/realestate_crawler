@@ -22,6 +22,7 @@ DAILY_FEEDBACK_METADATA_FILES: tuple[str, ...] = (
     "champion_metrics.joblib",
     "residual_bias_corrections.joblib",
     "daily_error_history.joblib",
+    "teacher_price_bias_corrections.joblib",
 )
 
 
@@ -136,8 +137,9 @@ def save_metadata(
     champion_metrics: dict[str, Any] | None = None,
     residual_bias_corrections: dict[str, Any] | None = None,
     daily_error_history: dict[str, Any] | None = None,
+    teacher_price_bias_corrections: dict[str, Any] | None = None,
 ) -> None:
-    """アンサンブル重み、スミアリング補正係数、取引事例比較マスタ、空間ターゲットエンコーダ、P10較正オフセット、日次精度向上メタデータを保存 (既存マージ保護)"""
+    """アンサンブル重み、スミアリング補正係数、取引事例比較マスタ、空間ターゲットエンコーダ、P10較正オフセット、日次精度向上・教師バイアスメタデータを保存 (既存マージ保護)"""
     if mkt_master is not None:
         joblib.dump(mkt_master, os.path.join(model_dir, "mkt_comparison_master.joblib"))
 
@@ -182,6 +184,12 @@ def save_metadata(
         merged_hist = _load_existing_dict(hist_path)
         merged_hist.update(daily_error_history)
         joblib.dump(merged_hist, hist_path)
+
+    if teacher_price_bias_corrections is not None:
+        teacher_bias_path = os.path.join(model_dir, "teacher_price_bias_corrections.joblib")
+        merged_teacher_bias = _load_existing_dict(teacher_bias_path)
+        merged_teacher_bias.update(teacher_price_bias_corrections)
+        joblib.dump(merged_teacher_bias, teacher_bias_path)
 
 
 def upload_models_to_storage(model_dir: str) -> int:

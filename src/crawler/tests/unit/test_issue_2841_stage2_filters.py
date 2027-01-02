@@ -112,32 +112,23 @@ def test_select_target_evaluations_filters_published_non_duplicate_pending_and_u
 
 def test_load_pending_evaluations_with_images_filters_published_non_duplicate_pending():
     qs_evals = _RecordingQuerySet(rows=[])
-    qs_img_ids = _RecordingQuerySet(ids=[1, 2])
 
     class _FakeImgQS:
         def exclude(self, **kwargs):
-            return self
-
-        def values_list(self, *args, **kwargs):
-            return [1, 2]
+            return "IMG_SUBQ"
 
     with (
-        patch.object(batch_mod.PropertyImage.objects, "exclude", return_value=_FakeImgQS()),
-        patch.object(batch_mod.PropertyEvaluation.objects, "filter", return_value=qs_evals),
+        patch.object(batch_mod.PropertyImage.objects, "filter", return_value=_FakeImgQS()) as mock_img_filter,
+        patch.object(batch_mod.PropertyEvaluation.objects, "filter", return_value=qs_evals) as mock_filter,
+        patch.object(batch_mod, "Exists", side_effect=lambda q: ("EXISTS", q)) as mock_exists,
     ):
         assert batch_mod._load_pending_evaluations_with_images(limit=10) == []
 
-    assert qs_evals.filter_calls == []
-    # filter() kwargs check via patch call_args
-    with (
-        patch.object(batch_mod.PropertyImage.objects, "exclude", return_value=_FakeImgQS()),
-        patch.object(batch_mod.PropertyEvaluation.objects, "filter", return_value=qs_evals) as mock_filter,
-    ):
-        batch_mod._load_pending_evaluations_with_images(limit=10)
+    mock_img_filter.assert_called_once()
+    mock_exists.assert_called_once_with("IMG_SUBQ")
     mock_filter.assert_called_once_with(
-        id__in={1, 2},
         is_published=True,
         duplicate_of__isnull=True,
         analysis_status="pending",
     )
-    assert qs_img_ids is not None
+    assert {"_has_saved_image": True} in qs_evals.filter_calls

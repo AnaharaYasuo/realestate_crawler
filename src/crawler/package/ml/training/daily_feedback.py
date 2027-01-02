@@ -263,21 +263,46 @@ def resolve_residual_bias_factor(
     return global_val if global_val is not None else 1.0
 
 
+_ML_PTYPE_ALIASES: dict[str, tuple[str, ...]] = {
+    "mansion": ("mansion", "invest_mansion", "investmentmansion"),
+    "kodate": ("kodate", "invest_kodate", "investmentkodate"),
+    "apartment": (
+        "apartment",
+        "invest_apartment",
+        "investmentapartment",
+        "investment",
+        "investmentbuilding",
+    ),
+    "tochi": ("tochi", "land"),
+}
+_ALIAS_TO_ML_PTYPE: dict[str, str] = {
+    alias: base for base, aliases in _ML_PTYPE_ALIASES.items() for alias in aliases
+}
+
+
+def normalize_ml_property_type(raw_ptype: str | None) -> str:
+    """教師/DB の物件種別表記ゆれを 4 基底 ML モデル種別へ正規化する。"""
+    key = str(raw_ptype or "").strip().lower()
+    return _ALIAS_TO_ML_PTYPE.get(key, key)
+
+
 def compute_teacher_price_bias_table(
     teacher_records: list[dict[str, Any]],
     *,
     min_samples: int = 5,
     shrinkage: float = 15.0,
     clip_range: tuple[float, float] = (0.55, 1.10),
+    normalize_ptype: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """
     ブラウザ Gemini 教師フィードバック（teacher_fair_price_man / ml_predicted_price_man）から、
-    種別別の Empirical-Bayes 平滑化済み過大予測バイアス補正テーブルを算出する (Issue #2791)。
+    種別別の Empirical-Bayes 平滑化済み過大予測バイアス補正テーブルを算出する (Issue #2791, #2864)。
     """
     lo, hi = clip_range
     by_ptype: dict[str, list[float]] = {}
     for rec in teacher_records:
-        ptype = str(rec.get("property_type") or "").strip().lower()
+        raw_ptype = str(rec.get("property_type") or "").strip().lower()
+        ptype = normalize_ml_property_type(raw_ptype) if normalize_ptype else raw_ptype
         fair = _to_positive_float(rec.get("teacher_fair_price_man"))
         pred = _to_positive_float(rec.get("ml_predicted_price_man"))
         if not ptype or fair is None or pred is None:
@@ -301,6 +326,83 @@ def compute_teacher_price_bias_table(
             "raw_median_ratio": round(raw_med, 4),
         }
     return result
+
+
+def build_teacher_hard_negative_error_map(
+    teacher_records: list[dict[str, Any]],
+    *,
+    min_rel_error: float = 0.20,
+) -> dict[str, float]:
+    """教師妥当価格と ML 予測価格の乖離が大きい URL をハードネガティブ重み付けマップへ変換する。"""
+    error_map: dict[str, float] = {}
+    for rec in teacher_records:
+        url = str(rec.get("property_url") or "").strip()
+        fair = _to_positive_float(rec.get("teacher_fair_price_man"))
+        pred = _to_positive_float(rec.get("ml_predicted_price_man"))
+        if not url or fair is None or pred is None:
+            continue
+        rel_err = abs(pred - fair) / pred
+        if rel_err >= min_rel_error:
+            prev = error_map.get(url, 0.0)
+            if rel_err > prev:
+                error_map[url] = round(float(rel_err), 4)
+    return error_map
+
+
+def apply_teacher_overestimate_dampening(
+    predicted_price: float,
+    asking_price: float,
+    teacher_factor: float,
+) -> float:
+    """教師過大評価係数を pred > asking の上振れ幅にのみ適用し、選択バイアスを抑えつつ割安錯覚を抑制する。"""
+    if asking_price <= 0.0 or predicted_price <= asking_price:
+        return float(predicted_price)
+    if not (0.0 < teacher_factor < 1.0):
+        return float(predicted_price)
+    return float(asking_price + (predicted_price - asking_price) * teacher_factor)
+
+
+def load_teacher_feedback_records(
+    ptype: str | None = None,
+    lookback_days: int = 180,
+) -> list[dict[str, Any]]:
+    """DB の PickupTeacherFeedback から教師フィードバックレコードを読み込む（失敗時は警告して空配列）。"""
+    try:
+        from django.utils import timezone
+        from package.models.evaluation import PickupTeacherFeedback
+
+        qs = PickupTeacherFeedback.objects.all()
+        if lookback_days > 0:
+            since = timezone.now() - datetime.timedelta(days=lookback_days)
+            qs = qs.filter(updated_at__gte=since)
+        if ptype:
+            norm_ptype = normalize_ml_property_type(ptype)
+            aliases = _ML_PTYPE_ALIASES.get(norm_ptype, (norm_ptype,))
+            qs = qs.filter(property_type__in=aliases)
+        rows = qs.values_list(
+            "property_type",
+            "property_url",
+            "asking_price_man",
+            "ml_predicted_price_man",
+            "teacher_fair_price_man",
+            "teacher_verdict",
+            "failure_layer",
+        )
+        return [
+            {
+                "property_type": pt,
+                "property_url": url,
+                "asking_price_man": asking,
+                "ml_predicted_price_man": ml_pred,
+                "teacher_fair_price_man": fair,
+                "teacher_verdict": verdict,
+                "failure_layer": layer,
+            }
+            for pt, url, asking, ml_pred, fair, verdict, layer in rows
+        ]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to load teacher feedback records (ptype=%s): %s", ptype, exc)
+        return []
 
 
 def evaluate_champion_challenger(
@@ -356,32 +458,36 @@ def load_previous_evaluation_feedback(
     lookback_days: int = 7,
 ) -> tuple[dict[str, float], list[dict[str, Any]]]:
     """
-    DB の PropertyEvaluation（および直近の PropertyPriceHistory）から前日〜直近の評価結果を取得し、
+    DB の PropertyEvaluation から前日〜直近の評価結果を取得し、
     (url -> relative_error マップ, 誤差集計用レコードリスト) を返す。
-    DB未接続時やテスト環境では安全に空結果を返す。
+    DB未接続時やテスト環境では警告ログを出して安全に空結果を返す。
     """
     try:
         from django.utils import timezone
         from package.models.evaluation import PropertyEvaluation
 
         since = timezone.now() - datetime.timedelta(days=lookback_days)
+        norm_ptype = normalize_ml_property_type(ptype)
+        aliases = _ML_PTYPE_ALIASES.get(norm_ptype, (norm_ptype,))
         qs = (
             PropertyEvaluation.objects.filter(
-                property_type=ptype,
-                updated_at__gte=since,
-                actual_price__gt=0,
+                property_type__in=aliases,
+                analyzed_at__gte=since,
+                price_man__gt=0,
             )
             .exclude(duplicate_of__isnull=False)
             .values_list(
                 "property_url",
-                "actual_price",
+                "price_man",
                 "first_stage_predicted_price",
                 "second_stage_predicted_price",
+                "prefecture",
+                "city",
             )
         )
         error_map: dict[str, float] = {}
         records: list[dict[str, Any]] = []
-        for url, actual_p, first_p, second_p in qs:
+        for url, actual_p, first_p, second_p, pref, city in qs:
             actual = _to_positive_float(actual_p)
             pred = _to_positive_float(second_p) or _to_positive_float(first_p)
             if actual is None or pred is None:
@@ -389,15 +495,18 @@ def load_previous_evaluation_feedback(
             rel_err = abs(actual - pred) / actual
             if url:
                 error_map[str(url)] = rel_err
+            pref_s = str(pref or "").strip()
+            city_s = str(city or "").strip()
+            area_key = f"{pref_s}_{city_s}" if (pref_s and city_s) else ""
             records.append(
                 {
                     "property_url": str(url or ""),
                     "actual_price": actual,
                     "predicted_price": pred,
-                    "area_key": "",
+                    "area_key": area_key,
                 }
             )
         return error_map, records
     except Exception as e:  # noqa: BLE001
-        logger.debug("Skipping previous evaluation feedback load for %s: %s", ptype, e)
+        logger.warning("Skipping previous evaluation feedback load for %s: %s", ptype, e)
         return {}, []

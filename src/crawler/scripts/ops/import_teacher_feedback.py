@@ -43,6 +43,43 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s: %(mes
 logger = logging.getLogger(__name__)
 
 
+def save_teacher_feedback_records_to_db(records) -> int:
+    """正規化済み教師フィードバックを PickupTeacherFeedback テーブルへ upsert 保存する (Issue #2864)。"""
+    if not records:
+        return 0
+    import setup_env  # noqa: F401
+    from package.models.evaluation import PickupTeacherFeedback
+
+    saved = 0
+    for rec in records:
+        PickupTeacherFeedback.objects.update_or_create(
+            evaluation_id=int(rec.evaluation_id),
+            defaults={
+                "exported_date": str(rec.exported_date or "")[:16],
+                "pickup_source": str(rec.pickup_source or "")[:16],
+                "primary_track": str(rec.primary_track or "")[:32],
+                "property_type": str(rec.property_type or "")[:50],
+                "property_name": str(rec.property_name or "")[:255],
+                "address": str(rec.address or "")[:255],
+                "asking_price_man": rec.asking_price_man,
+                "ml_predicted_price_man": rec.ml_predicted_price_man,
+                "p10_discount_pct": rec.p10_discount_pct,
+                "property_url": str(rec.property_url or "")[:500],
+                "teacher_verdict": str(rec.teacher_verdict or "")[:16],
+                "teacher_score": rec.teacher_score,
+                "teacher_fair_price_man": rec.teacher_fair_price_man,
+                "failure_layer": str(rec.failure_layer or "")[:32],
+                "reason_tags": list(rec.reason_tags or []),
+                "teacher_summary": str(rec.teacher_summary or ""),
+                "suggested_rule": str(rec.suggested_rule or ""),
+                "sync_status": str(rec.sync_status or "IMPORTED")[:16],
+                "sheet_row_number": rec.sheet_row_number,
+            },
+        )
+        saved += 1
+    return saved
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="ブラウザ Gemini 教師評価を取り込み集計・改善提案を生成する")
     parser.add_argument(
@@ -60,6 +97,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--mark-imported",
         action="store_true",
         help="Google Sheets 上の今回取り込み行の sync_status を IMPORTED へ更新する",
+    )
+    parser.add_argument(
+        "--save-db",
+        action="store_true",
+        help="取り込んだ教師フィードバックを DB (pickup_teacher_feedback) へ upsert 保存する",
     )
     parser.add_argument("--report-md", default="", help="Markdown レポートの出力先パス")
     parser.add_argument("--report-json", default="", help="JSON 集計結果の出力先パス")
@@ -89,6 +131,10 @@ def main(argv: list[str] | None = None) -> int:
     summary = summarize_teacher_feedback(records)
     md_report = render_feedback_markdown_report(summary)
     print(md_report)
+
+    if args.save_db:
+        saved_count = save_teacher_feedback_records_to_db(records)
+        logger.info("Saved %d teacher feedback records to DB (pickup_teacher_feedback).", saved_count)
 
     if args.report_md:
         out_md = Path(args.report_md)

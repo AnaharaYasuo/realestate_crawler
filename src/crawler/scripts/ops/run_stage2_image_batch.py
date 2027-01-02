@@ -32,6 +32,7 @@ while True:
         break
     _cur = _parent
 
+from django.db.models import Exists, OuterRef
 from package.ml.evaluation.stage2_inference import (
     resolve_land_area_m2_for_evaluation,
     run_second_stage_prediction_for_evaluations,
@@ -65,28 +66,43 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s: %(mes
 logger = logging.getLogger(__name__)
 
 _COMPLETED_JOB_STATES: frozenset[str] = frozenset({"JOB_STATE_SUCCEEDED", "SUCCEEDED"})
+_FAILED_JOB_STATES: frozenset[str] = frozenset(
+    {
+        "JOB_STATE_FAILED",
+        "JOB_STATE_CANCELLED",
+        "JOB_STATE_EXPIRED",
+        "FAILED",
+        "CANCELLED",
+        "EXPIRED",
+    }
+)
 
 
 def _get_image_storage_path(img: Any) -> str:
     return str(getattr(img, "local_path", "") or getattr(img, "storage_path", "") or "").strip()
 
 
-def _load_pending_evaluations_with_images(limit: int) -> list[tuple[PropertyEvaluation, list[PropertyImage]]]:
-    """GCS 保存済み画像を持つ未完了 PropertyEvaluation 一覧を取得する。"""
-    downloaded_eval_ids = set(
-        PropertyImage.objects.exclude(local_path="").values_list("evaluation_id", flat=True)
+def _load_pending_evaluations_with_images(
+    limit: int,
+    *,
+    exclude_eval_ids: set[int] | None = None,
+) -> list[tuple[PropertyEvaluation, list[PropertyImage]]]:
+    """GCS 保存済み画像を持つ未完了 PropertyEvaluation 一覧を Exists サブクエリで取得する。"""
+    saved_image_exists = PropertyImage.objects.filter(evaluation_id=OuterRef("pk")).exclude(
+        local_path=""
     )
-    if not downloaded_eval_ids:
-        return []
-    evals = list(
+    qs = (
         PropertyEvaluation.objects.filter(
-            id__in=downloaded_eval_ids,
             is_published=True,
             duplicate_of__isnull=True,
             analysis_status="pending",
         )
-        .order_by("-is_first_stage_passed", "-p10_discount_pct", "-id")[:limit]
+        .annotate(_has_saved_image=Exists(saved_image_exists))
+        .filter(_has_saved_image=True)
     )
+    if exclude_eval_ids:
+        qs = qs.exclude(id__in=exclude_eval_ids)
+    evals = list(qs.order_by("-is_first_stage_passed", "-p10_discount_pct", "-id")[:limit])
     result: list[tuple[PropertyEvaluation, list[PropertyImage]]] = []
     for ev in evals:
         imgs = list(
@@ -127,6 +143,7 @@ def _apply_results_to_db(
     model_name: str,
     property_map: dict[str, Any] | None = None,
     stage2_predictor_fn: Any = None,
+    bytes_by_eval_id: dict[int, list[bytes]] | None = None,
 ) -> int:
     eval_objs = list(PropertyEvaluation.objects.filter(id__in=list(texts_by_eval_id.keys())))
     if not eval_objs:
@@ -149,8 +166,9 @@ def _apply_results_to_db(
             continue
         prop_obj = resolved_props.get(ev.property_url)
         land_area_m2 = resolve_land_area_m2_for_evaluation(ev, prop_obj)
-        img_bytes = _download_images_bytes(image_storage, imgs)
-        apply_stage2_combined_result(
+        cached_bytes = bytes_by_eval_id.get(eval_id) if bytes_by_eval_id else None
+        img_bytes = cached_bytes if cached_bytes is not None else _download_images_bytes(image_storage, imgs)
+        res = apply_stage2_combined_result(
             ev,
             imgs,
             resp_text,
@@ -158,6 +176,8 @@ def _apply_results_to_db(
             land_area_m2=land_area_m2,
             model_name=model_name,
         )
+        if res.get("analysis_status") != "completed":
+            continue
         if prop_obj is not None:
             stage2_pairs.append((ev, prop_obj))
         applied += 1
@@ -172,6 +192,23 @@ def _apply_results_to_db(
     return applied
 
 
+def _load_inflight_batch_state(artifact_storage: Any) -> tuple[bool, set[int]]:
+    raw_state = artifact_storage.download_bytes(BATCH_STATE_GCS_KEY)
+    if not raw_state:
+        return False, set()
+    try:
+        state = json.loads(raw_state.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False, set()
+    if str(state.get("status") or "").upper() != "SUBMITTED":
+        return False, set()
+    if not str(state.get("job_name") or "").strip():
+        return False, set()
+    raw_ids = state.get("submitted_eval_ids") or []
+    submitted_ids = {int(eid) for eid in raw_ids if str(eid).isdigit()}
+    return True, submitted_ids
+
+
 def run_collect_step(*, artifact_storage: Any, image_storage: Any, dry_run: bool = False) -> int:
     """前回の Gemini Batch API ジョブが完了していれば結果を回収し DB へ反映する。"""
     raw_state = artifact_storage.download_bytes(BATCH_STATE_GCS_KEY)
@@ -180,8 +217,8 @@ def run_collect_step(*, artifact_storage: Any, image_storage: Any, dry_run: bool
         return 0
     state = json.loads(raw_state.decode("utf-8"))
     job_name = str(state.get("job_name") or "").strip()
-    if not job_name or state.get("status") == "COLLECTED":
-        logger.info("Stage 2 batch state already collected or empty (job=%s).", job_name)
+    if not job_name or state.get("status") in ("COLLECTED", "FAILED"):
+        logger.info("Stage 2 batch state already terminal or empty (job=%s, status=%s).", job_name, state.get("status"))
         return 0
 
     from google import genai
@@ -194,6 +231,16 @@ def run_collect_step(*, artifact_storage: Any, image_storage: Any, dry_run: bool
     client = genai.Client(api_key=api_key)
     job = client.batches.get(name=job_name)
     job_state = str(getattr(job, "state", "") or "").upper()
+    if any(failed in job_state for failed in _FAILED_JOB_STATES):
+        state["status"] = "FAILED"
+        state["error"] = str(getattr(job, "error", "") or job_state)[:500]
+        artifact_storage.upload_bytes(
+            json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8"),
+            BATCH_STATE_GCS_KEY,
+            content_type="application/json",
+        )
+        logger.warning("Batch job %s reached terminal failure state (%s).", job_name, job_state)
+        return 0
     if not any(done in job_state for done in _COMPLETED_JOB_STATES):
         logger.info("Batch job %s is not finished yet (state=%s).", job_name, job_state)
         return 0
@@ -252,33 +299,76 @@ def run_fetch_step(
     return saved_images
 
 
+def _build_batch_entries(
+    remaining_items: list[dict[str, Any]],
+    *,
+    image_storage: Any,
+    dry_run: bool,
+) -> list[dict[str, Any]]:
+    bucket_name = getattr(image_storage, "bucket_name", "")
+    entries: list[dict[str, Any]] = []
+    for item in remaining_items:
+        if dry_run:
+            uris = [build_gcs_uri(bucket_name, _get_image_storage_path(img)) for img in item["images"]]
+            uris = [u for u in uris if u]
+            if uris:
+                entries.append(build_batch_request_entry(int(item["evaluation_id"]), uris))
+        else:
+            img_bytes = item.get("image_bytes_list") or _download_images_bytes(image_storage, item["images"])
+            valid_bytes = [b for b in img_bytes if b]
+            if valid_bytes:
+                entries.append(
+                    build_batch_request_entry(
+                        int(item["evaluation_id"]),
+                        image_bytes_list=valid_bytes,
+                    )
+                )
+    return entries
+
+
+def _to_stage2_item(ev: Any, imgs: list[Any], image_bytes_list: list[bytes]) -> dict[str, Any]:
+    return {
+        "evaluation_id": ev.id,
+        "eval_obj": ev,
+        "images": imgs,
+        "image_bytes_list": image_bytes_list,
+    }
+
+
 def run_free_tier_and_submit_step(
     args: argparse.Namespace,
     *,
     artifact_storage: Any,
     image_storage: Any,
 ) -> dict[str, Any]:
-    pending_pairs = _load_pending_evaluations_with_images(args.batch_limit)
+    is_inflight, inflight_ids = _load_inflight_batch_state(artifact_storage)
+    pending_pairs = _load_pending_evaluations_with_images(
+        args.batch_limit,
+        exclude_eval_ids=inflight_ids or None,
+    )
     if not pending_pairs:
         logger.info("No pending evaluations with downloaded images.")
         return {"free_tier_applied": 0, "batch_submitted": 0}
 
-    free_tier_items = [
-        {
-            "evaluation_id": ev.id,
-            "eval_obj": ev,
-            "images": imgs,
-            "image_bytes_list": _download_images_bytes(image_storage, imgs) if not args.dry_run else [],
-        }
-        for ev, imgs in pending_pairs
-    ]
-
+    free_tier_cap = max(0, int(args.free_tier_daily_limit))
+    should_download_for_free = args.mode in ("pipeline", "free-tier") and not args.dry_run
     free_applied = 0
-    remaining_items = free_tier_items
-    if args.mode in ("pipeline", "free-tier") and not args.dry_run:
-        completed_texts, remaining_items, reason = run_free_tier_stage2_analysis(
+    if should_download_for_free:
+        free_slice = pending_pairs[:free_tier_cap]
+        overflow_slice = pending_pairs[free_tier_cap:]
+        free_tier_items = [
+            _to_stage2_item(ev, imgs, _download_images_bytes(image_storage, imgs))
+            for ev, imgs in free_slice
+        ]
+        overflow_items = [_to_stage2_item(ev, imgs, []) for ev, imgs in overflow_slice]
+        bytes_by_eval_id = {
+            int(item["evaluation_id"]): item["image_bytes_list"]
+            for item in free_tier_items
+            if item["image_bytes_list"]
+        }
+        completed_texts, free_remaining, reason = run_free_tier_stage2_analysis(
             free_tier_items,
-            daily_limit=args.free_tier_daily_limit,
+            daily_limit=free_tier_cap,
             min_interval_sec=args.free_tier_min_interval_sec,
             model=DEFAULT_FREE_TIER_MODEL,
         )
@@ -286,29 +376,28 @@ def run_free_tier_and_submit_step(
             completed_texts,
             image_storage=image_storage,
             model_name=DEFAULT_FREE_TIER_MODEL,
+            bytes_by_eval_id=bytes_by_eval_id,
         )
-        logger.info("Free-tier step finished: applied=%d, remaining=%d, reason=%s", free_applied, len(remaining_items), reason)
+        remaining_items = list(free_remaining) + overflow_items
+        logger.info(
+            "Free-tier step finished: applied=%d, remaining=%d, reason=%s",
+            free_applied,
+            len(remaining_items),
+            reason,
+        )
+    else:
+        remaining_items = [_to_stage2_item(ev, imgs, []) for ev, imgs in pending_pairs]
 
     batch_submitted = 0
     if args.mode in ("pipeline", "submit") and remaining_items:
-        bucket_name = getattr(image_storage, "bucket_name", "")
-        entries = []
-        for item in remaining_items:
-            if args.dry_run:
-                uris = [build_gcs_uri(bucket_name, _get_image_storage_path(img)) for img in item["images"]]
-                uris = [u for u in uris if u]
-                if uris:
-                    entries.append(build_batch_request_entry(int(item["evaluation_id"]), uris))
-            else:
-                img_bytes = item.get("image_bytes_list") or _download_images_bytes(image_storage, item["images"])
-                valid_bytes = [b for b in img_bytes if b]
-                if valid_bytes:
-                    entries.append(
-                        build_batch_request_entry(
-                            int(item["evaluation_id"]),
-                            image_bytes_list=valid_bytes,
-                        )
-                    )
+        if is_inflight:
+            logger.info("Skipping batch submit: an existing SUBMITTED batch job is still in flight.")
+            return {"free_tier_applied": free_applied, "batch_submitted": 0}
+        entries = _build_batch_entries(
+            remaining_items,
+            image_storage=image_storage,
+            dry_run=args.dry_run,
+        )
         if args.dry_run:
             logger.info("[dry-run] Would submit %d requests to Gemini Batch API (50%% OFF).", len(entries))
             batch_submitted = len(entries)

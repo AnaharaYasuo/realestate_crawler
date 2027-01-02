@@ -61,6 +61,7 @@ class ModelRegistry:
         self._location_encoders: dict[str, Any] | None = None
         self._p10_conformal: dict[str, Any] | None = None
         self._residual_bias_corrections: dict[str, Any] | None = None
+        self._teacher_price_bias_corrections: dict[str, Any] | None = None
         self._incompatible_model_paths: set[str] = set()
 
     def _normalize_stage(self, stage: str) -> str:
@@ -302,6 +303,27 @@ class ModelRegistry:
                     self._residual_bias_corrections = {}
             return resolve_residual_bias_factor(self._residual_bias_corrections, ptype, area_key=area_key)
 
+    def teacher_bias_factor(self, ptype: str, area_key: str = "") -> float:
+        """教師フィードバックから算出された種別・エリア別過大評価ダンピング係数を取得（既定 1.0）"""
+        from package.ml.training.daily_feedback import resolve_residual_bias_factor
+
+        with self._lock:
+            if self._teacher_price_bias_corrections is None:
+                path = os.path.join(self.model_dir, "teacher_price_bias_corrections.joblib")
+                if os.path.exists(path):
+                    try:
+                        loaded = joblib.load(path)
+                        self._teacher_price_bias_corrections = loaded if isinstance(loaded, dict) else {}
+                        logger.info("ML: Loaded teacher price bias corrections.")
+                    except Exception:
+                        logger.exception("ML: Failed to load teacher price bias corrections")
+                        self._teacher_price_bias_corrections = {}
+                else:
+                    self._teacher_price_bias_corrections = {}
+            return resolve_residual_bias_factor(
+                self._teacher_price_bias_corrections, ptype, area_key=area_key
+            )
+
     def preload(self) -> None:
         """全モデルおよびマスタを事前ウォームアップ"""
         self.market_master()
@@ -330,6 +352,7 @@ class ModelRegistry:
             self._location_encoders = None
             self._p10_conformal = None
             self._residual_bias_corrections = None
+            self._teacher_price_bias_corrections = None
 
 
 _DEFAULT_REGISTRY: ModelRegistry | None = None

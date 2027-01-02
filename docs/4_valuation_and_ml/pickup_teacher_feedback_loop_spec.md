@@ -318,12 +318,34 @@ Stage 1 通過（日次上限 200 件/日）で保存される `PropertyImage`�
    - `kenbiya`: GL-MT3000 `wan_pp2`（`http://192.168.8.1:8882`）経由 `curl_cffi` で `HTTP 200`（64,993 bytes）取得。既存セレクタでは 0 件だったため実 DOM `#box_photo_gallery` および `/upload/p` に修正し、バナー・コラム・ニュース除外＋重複除去 1 枚抽出・先頭画像 `HTTP 200` & `verify_image_bytes == True` を検証（終了時 `disconnect_router_pppoe` 切断済み）。
    - `keio` / `mizuho` / `smtrc` / `sumai1`: 2027-01-02 深夜時点では全 4 社とも年末年始休業・予防的メンテナンス中（`keio`/`mizuho`/`smtrc`: HTTP 503、`sumai1`: HTTP 200 メンテ画面 0 img）。営業再開後に同一手順で再検証対象。
 
+---
 
+## 17. Flow 1 / Flow 2 根本不具合解消・教師フィードバック DB 永続化・閉ループ価格算定チューニング仕様 (Issue #2864)
 
+E2E 本番点検で判明した両フローの根本不具合を解消し、教師信号の DB 永続化から ML 再学習・推論補正までを完全に接続する：
 
+### 17.1 教師フィードバック DB 永続化 (`PickupTeacherFeedback`) & 閉ループ配線
+1. **モデル & マイグレーション**:
+   - `package/models/evaluation.py` に `PickupTeacherFeedback`（`db_table = "pickup_teacher_feedback"`）を定義し、`migrations/0091_add_pickup_teacher_feedback.py` を追加する。
+   - `scripts/ops/import_teacher_feedback.py` に `--save-db` オプションを追加し、`evaluation_id` 一意キーで `update_or_create` 永続化する（オフライン CSV 集計互換を維持するため Django 初期化は遅延インポート）。
+2. **日次誤差フィードバック実カラム修正 (`package/ml/training/daily_feedback.py`)**:
+   - `load_previous_evaluation_feedback()` が存在しない `updated_at` / `actual_price` を参照していた不具合を解消し、`PropertyEvaluation` の実カラム（`analyzed_at`, `price_man`, `first_stage_predicted_price`, `second_stage_predicted_price`, `prefecture`, `city`）を参照する。
+   - `normalize_ml_property_type()` で `invest_apartment`/`investment*` → `"apartment"`、`invest_kodate`/`investmentkodate` → `"kodate"` に統一し、エリアキー `f"{prefecture}_{city}"` を生成してエリア別残差補正を有効化する。
+3. **教師ハードネガティブ重み付け & 選択バイアス安全な過大予測減衰補正**:
+   - `load_teacher_feedback_records()` で `PickupTeacherFeedback` を読み込み、`build_teacher_hard_negative_error_map()` で `ML_OVERESTIMATE` / `REJECT` / `PASS` の乖離率を `error_feedback_map` へ統合し、`train.py` (`pipeline.py`) の `apply_error_feedback_weights()` で学習重みをブーストする。
+   - `compute_teacher_price_bias_table(..., normalize_ptype=True)` の結果を `teacher_price_bias_corrections.joblib` として `artifacts.py` (`DAILY_FEEDBACK_METADATA_FILES`) 経由で永続化する。
+   - `apply_teacher_overestimate_dampening(preds, asking_prices, teacher_factor)`: 選択バイアスによる全体歪みを防ぐため、`pred <= asking` は一切変更せず、`pred > asking` の割安予測テールのみ `asking + (pred - asking) * teacher_factor` へ平滑減衰する。
+   - `model_registry.py` (`teacher_bias_factor`) および `predictor.py` (`_apply_bias_and_teacher_calibration`) により、`bulk_predict` / `bulk_predict_with_p10` / `predict_both_stages` のすべてで市場全体の `residual_bias_factor` と教師過大予測減衰補正を一貫適用する（P10 下限値も比率スケールして `p10 <= pt` を維持）。
 
+### 17.2 Stage 2 画像特徴量 `NaN` 厳格維持（MySQL `NOT NULL` 既定値汚染防止）
+- `package/ml/features/image_features.py` に `has_observed_stage2_image_analysis(analysis_status, visual_ext)` を追加し、`analysis_status != "completed"`（未解析）および `image_fetch_status == "no_images"`（無画像完了）は実測値なしと判定する。
+- `package/ml/training/data_loader.py` の `_fetch_eval_cache_chunk()` 末尾に `analysis_status` を追加し、未解析・`no_images` 行の Stage 2 画像特徴量をすべて `NaN` に統一する（旧 9 列・24 列形式互換を維持）。
+- `package/ml/evaluation/stage2_inference.py` の `build_image_analysis_dict_from_eval()` でも未解析・`no_images` 行は `{}` を返し、DB デフォルト値（`none` / `medium` / `tier_medium`）の推論混入を遮断する。
 
+### 17.3 教師シート出力の有界化 & 優先順位修正
+- `scripts/ops/export_pickups_to_sheet.py` の `_fetch_pickup_candidates()` は全 57 万行の `evaluation_id__in` 構築を廃止し、`ViewerActiveProperty` 側で `is_slack_notified` / `is_site_pickup` を先行取得した上で高割安候補のみ有界 ID 照合（`<= limit_scan`）で補完する。
+- `package/ml/teacher_feedback.py` の `select_pickup_rows_for_export()` は Stage 2 完了済みフラグ（`_stage2_completed`）を各バケット最優先にソートし、純粋 Stage 1 通過候補（`is_slack_notified=False` かつ `is_site_pickup=False`）をフォールバックバケットとして保持する。
 
-
-
-
+### 17.4 推薦クエリタイムアウト解消 (`send_recommendations.py`)
+- `_fetch_recommendation_candidates()` の `fallback` クエリで巨大な `exclude(id__in=seen_ids)`（`NOT IN` 肥大化）を廃止し、`exclude(property_type__in=all_types)` に変更して Error 2013 を防止する。
+- `TRACK_PRICE_DROP` の `PropertyPriceHistory` サブクエリに `recorded_at__gte=lookback_cutoff` を付与して走査範囲を有界化する。

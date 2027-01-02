@@ -39,7 +39,7 @@ description: Google スプレッドシート（EstateScope_Pickup_Teacher_Loop /
 
 ### Step 1: スプレッドシートから未処理フィードバックを取得・集計
 1. `gsheets readonly export 1vxQ97IuvXC6u0dDyqrjnA9-UQuxphNvm8q99iwQFxhM <tmp_csv> --format csv --sheet review_queue` で最新シートを取得する。
-2. `python src/crawler/scripts/ops/import_teacher_feedback.py --input <tmp_csv> --report-json <tmp_json>` を実行し、未処理行（`teacher_verdict` 非空かつ `sync_status == PENDING`）の件数・合格率・`failure_layer` 構成比・頻出 `reason_tags`・`suggested_rule` を確認する。
+2. `python src/crawler/scripts/ops/import_teacher_feedback.py --input <tmp_csv> --report-json <tmp_json>`（本番 DB 接続時は `--save-db` を併用し、`PickupTeacherFeedback` テーブルへ永続化して次回 ML 再学習・価格補正ループへ自動反映する）を実行し、未処理行（`teacher_verdict` 非空かつ `sync_status == PENDING`）の件数・合格率・`failure_layer` 構成比・頻出 `reason_tags`・`suggested_rule` を確認する。
 3. **未処理行が 0 件の場合**: 「新規の未処理教師フィードバックは 0 件でした」と報告して即終了する。
 
 ### Step 2: 原因レイヤー別の根本原因調査と修正バッチ設計

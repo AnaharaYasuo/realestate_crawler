@@ -1,3 +1,5 @@
+import math
+
 from django.db import models
 
 _VERBOSE_PROPERTY_URL = "物件URL"
@@ -379,31 +381,80 @@ class PropertyEvaluation(models.Model):
         verbose_name = "物件評価データ"
         verbose_name_plural = "物件評価データ"
 
+    @staticmethod
+    def _coerce_non_null_str(value, default: str) -> str:
+        return default if value is None else str(value)
+
+    @staticmethod
+    def _clamp_decimal_float(value, lo: float, hi: float):
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(num):
+            return None
+        return round(max(lo, min(hi, num)), 2)
+
     def update_from_gemini(self, analysis_res: dict) -> None:
-        """Gemini画像解析結果辞書から土地幾何指標およびプロ目線リスクを反映する。"""
-        self.plot_shape_type = analysis_res.get('plot_shape_type', 'unknown')
-        self.plot_shape_description = analysis_res.get('plot_shape_description', '')
+        """Gemini画像解析結果辞書から土地幾何指標およびプロ目線リスクを安全に反映する。"""
+        self.plot_shape_type = self._coerce_non_null_str(
+            analysis_res.get('plot_shape_type'), 'unknown'
+        )[:30]
+        self.plot_shape_description = self._coerce_non_null_str(
+            analysis_res.get('plot_shape_description'), ''
+        )
         self.maintenance_score = analysis_res.get('maintenance_score')
-        self.maintenance_comment = analysis_res.get('maintenance_comment', '')
+        self.maintenance_comment = self._coerce_non_null_str(
+            analysis_res.get('maintenance_comment'), ''
+        )
         self.shadow_area_ratio = analysis_res.get('shadow_area_ratio')
-        self.frontage_length_est = analysis_res.get('frontage_length_est')
-        self.road_width_est = analysis_res.get('road_width_est')
-        self.passage_width = analysis_res.get('passage_width')
+        self.frontage_length_est = self._clamp_decimal_float(
+            analysis_res.get('frontage_length_est'), 0.0, 999.99
+        )
+        self.road_width_est = self._clamp_decimal_float(
+            analysis_res.get('road_width_est'), 0.0, 99.99
+        )
+        self.passage_width = self._clamp_decimal_float(
+            analysis_res.get('passage_width'), 0.0, 99.99
+        )
         self.shape_score_100 = analysis_res.get('shape_score_100')
         self.nta_irregular_discount = analysis_res.get('nta_irregular_discount')
-        self.retaining_wall_risk = analysis_res.get('retaining_wall_risk', 'none')
-        self.ground_elevation_diff_m = analysis_res.get('ground_elevation_diff_m')
-        self.demolition_difficulty = analysis_res.get('demolition_difficulty', 'medium')
-        self.utility_pole_risk = analysis_res.get('utility_pole_risk', 'none')
+        self.retaining_wall_risk = self._coerce_non_null_str(
+            analysis_res.get('retaining_wall_risk'), 'none'
+        )[:30]
+        self.ground_elevation_diff_m = self._clamp_decimal_float(
+            analysis_res.get('ground_elevation_diff_m'), -99.99, 99.99
+        )
+        self.demolition_difficulty = self._coerce_non_null_str(
+            analysis_res.get('demolition_difficulty'), 'medium'
+        )[:20]
+        self.utility_pole_risk = self._coerce_non_null_str(
+            analysis_res.get('utility_pole_risk'), 'none'
+        )[:20]
         self.foundation_crack_risk = analysis_res.get('foundation_crack_risk')
         self.water_leak_risk = analysis_res.get('water_leak_risk')
-        self.stair_steepness = analysis_res.get('stair_steepness', 'unknown')
-        self.indoor_washing_machine_space = analysis_res.get('indoor_washing_machine_space', 'unknown')
+        self.stair_steepness = self._coerce_non_null_str(
+            analysis_res.get('stair_steepness'), 'unknown'
+        )[:20]
+        self.indoor_washing_machine_space = self._coerce_non_null_str(
+            analysis_res.get('indoor_washing_machine_space'), 'unknown'
+        )[:20]
         self.exposed_pipes_risk = analysis_res.get('exposed_pipes_risk')
-        self.renovation_budget_tier = analysis_res.get('renovation_budget_tier') or 'unknown'
+        self.renovation_budget_tier = (
+            self._coerce_non_null_str(analysis_res.get('renovation_budget_tier'), 'unknown')
+            or 'unknown'
+        )[:30]
         ext_attrs = analysis_res.get('visual_extended_attributes')
         if isinstance(ext_attrs, dict):
-            self.visual_extended_attributes = ext_attrs
+            existing = (
+                dict(self.visual_extended_attributes)
+                if isinstance(self.visual_extended_attributes, dict)
+                else {}
+            )
+            existing.update(ext_attrs)
+            self.visual_extended_attributes = existing
 
     def apply_image_analysis(self, analysis_res: dict) -> None:
         """統合画像解析結果（interior/layout スコア＋14基本項目＋14拡張属性）を反映する。"""
@@ -817,4 +868,42 @@ class CapRateBenchmarkPotential(models.Model):
         loc = f"{self.prefecture}{self.city}"
         st = f"/{self.station_name}駅" if self.station_name else ""
         return f"{loc}{st} [{self.asset_type}] Gross:{self.expected_gross_yield}% Net:{self.expected_net_cap_rate}% ({self.source})"
+
+
+class PickupTeacherFeedback(models.Model):
+    """
+    Google Sheets (`review_queue`) から取り込んだブラウザ Gemini 教師フィードバック永続テーブル (Issue #2864)。
+    """
+
+    exported_date = models.CharField(max_length=16, blank=True, default="", db_index=True, verbose_name="出力日")
+    evaluation_id = models.IntegerField(unique=True, db_index=True, verbose_name="物件評価ID")
+    pickup_source = models.CharField(max_length=16, blank=True, default="", verbose_name="ピックアップ元")
+    primary_track = models.CharField(max_length=32, blank=True, default="", db_index=True, verbose_name="主トラック")
+    property_type = models.CharField(max_length=50, blank=True, default="", db_index=True, verbose_name="物件種別")
+    property_name = models.CharField(max_length=255, blank=True, default="", verbose_name="物件名")
+    address = models.CharField(max_length=255, blank=True, default="", verbose_name="所在地")
+    asking_price_man = models.FloatField(null=True, blank=True, verbose_name="売出価格(万円)")
+    ml_predicted_price_man = models.FloatField(null=True, blank=True, verbose_name="ML予測価格(万円)")
+    p10_discount_pct = models.FloatField(null=True, blank=True, verbose_name="P10割安率(%)")
+    property_url = models.CharField(max_length=500, blank=True, default="", db_index=True, verbose_name="物件URL")
+    teacher_verdict = models.CharField(max_length=16, db_index=True, verbose_name="教師判定")
+    teacher_score = models.IntegerField(null=True, blank=True, verbose_name="教師スコア(0-100)")
+    teacher_fair_price_man = models.FloatField(null=True, blank=True, verbose_name="教師妥当価格(万円)")
+    failure_layer = models.CharField(max_length=32, blank=True, default="", db_index=True, verbose_name="原因レイヤー")
+    reason_tags = models.JSONField(default=list, blank=True, verbose_name="理由タグ")
+    teacher_summary = models.TextField(blank=True, default="", verbose_name="教師総評")
+    suggested_rule = models.TextField(blank=True, default="", verbose_name="改善ルール案")
+    sync_status = models.CharField(max_length=16, blank=True, default="IMPORTED", db_index=True, verbose_name="同期状態")
+    sheet_row_number = models.IntegerField(null=True, blank=True, verbose_name="シート行番号")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="作成日時")
+    updated_at = models.DateTimeField(auto_now=True, db_index=True, verbose_name="更新日時")
+
+    class Meta:
+        db_table = "pickup_teacher_feedback"
+        verbose_name = "ピックアップ教師フィードバック"
+        verbose_name_plural = "ピックアップ教師フィードバック"
+
+    def __str__(self):
+        return f"eval={self.evaluation_id} [{self.teacher_verdict}/{self.failure_layer}] {self.property_type}"
+
 
