@@ -29,6 +29,7 @@ from package.ml.training.daily_feedback import (
     apply_error_feedback_weights,
     build_teacher_hard_negative_error_map,
     compute_daily_error_summary,
+    compute_feature_schema_hash,
     compute_residual_bias_table,
     compute_teacher_price_bias_table,
     detect_error_drift,
@@ -178,12 +179,16 @@ def _promote_or_reject_stage(
     all_p10_conformal: dict[str, Any] | None,
     champion_metrics: dict[str, Any] | None,
     updated_champion_metrics: dict[str, Any] | None,
+    feature_cols: list[str] | None = None,
 ) -> bool:
     """Champion/Challenger ゲート判定を行い、昇格時のみメタデータを更新する。"""
-    challenger = {
+    challenger: dict[str, Any] = {
         "oof_mape": getattr(ensemble, "oof_mape", None),
         "oof_mdape": getattr(ensemble, "oof_mdape", None),
     }
+    if feature_cols:
+        challenger["feature_schema_hash"] = compute_feature_schema_hash(feature_cols)
+        challenger["feature_count"] = len(feature_cols)
     gate = evaluate_champion_challenger(ptype, stage_key, challenger, champion_metrics)
     if not gate["promote"]:
         logger.warning("[%s][%s] Champion/Challenger gate rejected update: %s", ptype, stage_key, gate["reason"])
@@ -314,6 +319,7 @@ def train_property_type(
         all_p10_conformal,
         champion_metrics,
         updated_champion_metrics,
+        feature_cols=first_cols,
     )
     if first_promoted:
         save_stage_models(first_ensemble, model_dir, ptype, "first")
@@ -341,6 +347,7 @@ def train_property_type(
         all_p10_conformal,
         champion_metrics,
         updated_champion_metrics,
+        feature_cols=second_cols,
     )
     if second_promoted:
         save_stage_models(second_ensemble, model_dir, ptype, "second")

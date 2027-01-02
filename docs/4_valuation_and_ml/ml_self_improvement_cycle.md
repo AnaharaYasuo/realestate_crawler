@@ -40,9 +40,10 @@ graph TD
 2. **高誤差サンプル重み付け ＆ 残差バイアス補正**
    - 前日推定誤差が大きい物件（$20\% \le |e| < 150\%$）をハードネガティブとして抽出し、時間減衰重みに最大 `1.8x` のフィードバック重みを乗算（平均 1.0 正規化）して再学習に反映する。$|e| \ge 150\%$ の極端な外れ値はノイズ保護のためブーストしない。
    - 種別・エリア別のシステマティックな残差バイアスを Empirical-Bayes 平滑化で算出し、`[0.85, 1.15]` にクリップした乗算補正テーブル（`residual_bias_corrections.joblib`）を推論時に適用する。
-3. **日次モデル比較ゲート（Champion / Challenger）**
-   - `TrainedEnsemble` に OOF `MAPE` / `MdAPE` を記録し、`champion_metrics.joblib` に保持された前日 Champion モデルの精度と比較する。
-   - Challenger が Champion より劣化（許容劣化率超過）した場合は、モデルファイルおよびメタデータの上書きを抑止し、既存の Champion モデルを保護する。
+3. **日次モデル比較ゲート（Champion / Challenger、Issue #2914 スキーマ認識対応）**
+   - `TrainedEnsemble` に OOF `MAPE` / `MdAPE` に加えて特徴量スキーマ識別子（`feature_schema_hash`・`feature_count`）を記録し、`champion_metrics.joblib` に保持された前日 Champion モデルの精度と比較する。
+   - **同一スキーマ（ハッシュ一致）時**: Challenger が Champion より劣化（許容劣化率 `1.02x` 超過）した場合は、モデルファイルおよびメタデータの上書きを抑止し、既存の Champion モデルを保護する。
+   - **特徴量スキーマ変更（旧ハッシュ未保持を含む）時**: 比較不能な旧ベースラインによる永久更新ブロックを防ぐため、ガード付き移行判定（`schema_migration_max_ratio=1.35` かつ絶対上限 `60.0%`）で昇格判定を行う。緊急時の明示的上書きは環境変数 `ML_FORCE_PROMOTE_CHAMPION=1` で制御する。
 
 ---
 
