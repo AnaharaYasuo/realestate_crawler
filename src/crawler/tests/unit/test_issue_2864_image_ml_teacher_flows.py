@@ -550,11 +550,38 @@ def test_group9_flow2_db_model_import_save_and_ml_calibration(tmp_path):
         suggested_rule="係数補正",
         sync_status="PATCHED",
     )
-    with patch.object(PickupTeacherFeedback.objects, "update_or_create") as mock_uoc:
-        saved = import_teacher_feedback.save_teacher_feedback_records_to_db([rec])
+    rec_dup = TeacherFeedbackRecord(
+        exported_date="2027-01-01",
+        evaluation_id=999,
+        pickup_source="both",
+        primary_track="asset_bargain",
+        property_type="invest_apartment",
+        property_name="テスト一棟アパート更新",
+        address="東京都港区1-1-1",
+        asking_price_man=5000.0,
+        ml_predicted_price_man=8000.0,
+        p10_discount_pct=20.0,
+        property_url="https://example.com/ap/999",
+        teacher_verdict="REJECT",
+        teacher_score=25,
+        teacher_fair_price_man=4400.0,
+        failure_layer="ML_OVERESTIMATE",
+        reason_tags=["ml_too_high"],
+        teacher_summary="過大評価(更新)",
+        suggested_rule="係数補正",
+        sync_status="PATCHED",
+    )
+    with patch.object(PickupTeacherFeedback.objects, "bulk_create") as mock_bc:
+        saved = import_teacher_feedback.save_teacher_feedback_records_to_db([rec, rec_dup], batch_size=200)
     assert saved == 1
-    mock_uoc.assert_called_once()
-    assert mock_uoc.call_args.kwargs["evaluation_id"] == 999
+    mock_bc.assert_called_once()
+    created_objs = mock_bc.call_args.args[0]
+    assert len(created_objs) == 1
+    assert created_objs[0].evaluation_id == 999
+    assert created_objs[0].teacher_score == 25
+    assert mock_bc.call_args.kwargs["update_conflicts"] is True
+    assert mock_bc.call_args.kwargs["batch_size"] == 200
+    assert "teacher_fair_price_man" in mock_bc.call_args.kwargs["update_fields"]
 
     # normalize_ml_property_type & compute_teacher_price_bias_table(..., normalize_ptype=True)
     assert daily_feedback.normalize_ml_property_type("invest_apartment") == "apartment"
@@ -578,19 +605,67 @@ def test_group9_flow2_db_model_import_save_and_ml_calibration(tmp_path):
     hn_map = daily_feedback.build_teacher_hard_negative_error_map(teacher_rows)
     assert hn_map["https://example.com/ap/999"] == pytest.approx(0.4, abs=0.01)
 
-    # load_previous_evaluation_feedback uses real PropertyEvaluation columns
-    mock_qs = MagicMock()
-    mock_qs.exclude.return_value.values_list.return_value = [
-        ("https://example.com/m/1", 5000, 6000, 5500, "東京都", "港区")
+    # load_previous_evaluation_feedback prefers ViewerActiveProperty PK-chunked paging
+    from package.models.viewer import ViewerActiveProperty
+
+    vap_chunks = [
+        [(10, "https://example.com/m/1", 5000, 5500, "東京都", "港区")],
+        [(20, "https://example.com/m/2", 4000, 4400, "東京都", "渋谷区")],
     ]
-    with patch.object(PropertyEvaluation.objects, "filter", return_value=mock_qs) as mock_filter:
+    vap_calls: list[int] = []
+
+    def _fake_vap_filter(**kwargs):
+        vap_calls.append(kwargs["evaluation_id__gt"])
+        idx = len(vap_calls) - 1
+        chunk = vap_chunks[idx] if idx < len(vap_chunks) else []
+        mock_vqs = MagicMock()
+        mock_vqs.order_by.return_value.values_list.return_value.__getitem__.return_value = chunk
+        return mock_vqs
+
+    orig_load_vap = daily_feedback._load_feedback_from_viewer_active
+    with (
+        patch.object(ViewerActiveProperty.objects, "filter", side_effect=_fake_vap_filter),
+        patch.object(PropertyEvaluation.objects, "filter") as mock_pe_filter,
+        patch.object(
+            daily_feedback,
+            "_load_feedback_from_viewer_active",
+            side_effect=lambda aliases: orig_load_vap(aliases, chunk_size=1),
+        ),
+    ):
         err_map, records = daily_feedback.load_previous_evaluation_feedback("mansion")
-    assert "analyzed_at__gte" in mock_filter.call_args.kwargs
-    assert "price_man__gt" in mock_filter.call_args.kwargs
-    assert "updated_at__gte" not in mock_filter.call_args.kwargs
-    assert "actual_price__gt" not in mock_filter.call_args.kwargs
+    assert vap_calls == [0, 10, 20]
+    mock_pe_filter.assert_not_called()
+    assert len(records) == 2
     assert records[0]["area_key"] == "東京都_港区"
     assert err_map["https://example.com/m/1"] == pytest.approx(0.1, abs=0.01)
+    assert err_map["https://example.com/m/2"] == pytest.approx(0.1, abs=0.01)
+
+    # Fallback: when ViewerActiveProperty returns empty, use bounded 2-step PropertyEvaluation PK chunks
+    mock_id_qs = MagicMock()
+    mock_id_qs.order_by.return_value.values_list.return_value.__getitem__.return_value = [101, 102]
+    mock_chunk_qs = MagicMock()
+    mock_chunk_qs.values_list.return_value = [
+        ("https://example.com/m/fb", 5000, 6000, 5500, "神奈川県", "横浜市")
+    ]
+    pe_filter_calls: list[dict] = []
+
+    def _fake_pe_filter(**kwargs):
+        pe_filter_calls.append(kwargs)
+        return mock_id_qs if "analyzed_at__gte" in kwargs else mock_chunk_qs
+
+    with (
+        patch.object(daily_feedback, "_load_feedback_from_viewer_active", return_value=({}, [])),
+        patch.object(PropertyEvaluation.objects, "filter", side_effect=_fake_pe_filter),
+    ):
+        fb_err_map, fb_records = daily_feedback.load_previous_evaluation_feedback("mansion")
+    assert "analyzed_at__gte" in pe_filter_calls[0]
+    assert pe_filter_calls[1]["id__in"] == [101, 102]
+    assert pe_filter_calls[1]["price_man__gt"] == 0
+    assert pe_filter_calls[1]["duplicate_of__isnull"] is True
+    assert "updated_at__gte" not in pe_filter_calls[0]
+    assert "actual_price__gt" not in pe_filter_calls[1]
+    assert fb_records[0]["area_key"] == "神奈川県_横浜市"
+    assert fb_err_map["https://example.com/m/fb"] == pytest.approx(0.1, abs=0.01)
 
     # apply_teacher_overestimate_dampening only dampens when pred > asking
     assert daily_feedback.apply_teacher_overestimate_dampening(4000.0, 5000.0, 0.7) == pytest.approx(4000.0)
