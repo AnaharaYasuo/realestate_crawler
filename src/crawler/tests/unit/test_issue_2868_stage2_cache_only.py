@@ -77,3 +77,30 @@ def test_cache_only_company_uses_cached_urls_when_present():
         cands, status, _err = fetch_mod._resolve_image_candidates_with_status(ev, max_images=10)
     assert status == "ok"
     assert cands == [{"url": "https://img.example.com/1.jpg", "category": "exterior"}]
+
+
+def test_cache_only_company_uses_playwright_fallback_when_enabled():
+    class _EmptySourceQS:
+        def first(self):
+            return None
+
+    ev = _FakeEval("homes", "https://toushi.homes.co.jp/bukkendetail/index/99/")
+    fake_html = fetch_mod.FetchResult(data=b"<html></html>", status_code=200)
+    fake_cands = [{"url": "https://img.example.com/p1.jpg", "category": "exterior"}]
+
+    with (
+        patch.object(fetch_mod.PropertyImageSource.objects, "filter", return_value=_EmptySourceQS()),
+        patch.object(fetch_mod, "_fetch_html_with_playwright", return_value=fake_html) as mock_pw,
+        patch.object(fetch_mod, "extract_clean_image_candidates", return_value=fake_cands),
+        patch.object(fetch_mod, "save_property_image_source") as mock_save,
+    ):
+        cands, status, _err = fetch_mod._resolve_image_candidates_with_status(
+            ev,
+            max_images=10,
+            allow_playwright_fallback=True,
+        )
+
+    mock_pw.assert_called_once_with("https://toushi.homes.co.jp/bukkendetail/index/99/")
+    mock_save.assert_called_once()
+    assert status == "ok"
+    assert cands == fake_cands
