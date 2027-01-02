@@ -256,6 +256,12 @@ class KenbiyaParserBase(ParserBase):
                     timestamps = [
                         float(t) for t in raw_ts if isinstance(t, (int, float))
                     ]
+                    raw_banned = data.get("banned_ips", {})
+                    banned_ips: dict[str, float] = {}
+                    if isinstance(raw_banned, dict):
+                        for k, v in raw_banned.items():
+                            if isinstance(k, str) and isinstance(v, (int, float)):
+                                banned_ips[k] = float(v)
                     return {
                         "last_request_time": float(data.get("last_request_time", 0.0)),
                         "circuit_open_until": float(data.get("circuit_open_until", 0.0)),
@@ -265,6 +271,7 @@ class KenbiyaParserBase(ParserBase):
                         ),
                         "request_timestamps": timestamps,
                         "total_requests": int(data.get("total_requests", 0)),
+                        "banned_ips": banned_ips,
                     }
         except (OSError, ValueError, TypeError):
             pass
@@ -275,6 +282,7 @@ class KenbiyaParserBase(ParserBase):
             "cooldown_window_start": 0.0,
             "request_timestamps": [],
             "total_requests": 0,
+            "banned_ips": {},
         }
 
     @classmethod
@@ -433,6 +441,64 @@ class KenbiyaParserBase(ParserBase):
         cls._extend_rotation_lock(lock_path, state_path, wait_sec)
         return False
 
+    DEFAULT_BANNED_IP_TTL_SEC = 14400.0
+
+    @classmethod
+    def _record_and_get_banned_ips(
+        cls, state_path: str, lock_path: str, ip: str | None
+    ) -> set[str]:
+        """503を受けたIPを共有状態にTTL付きで記録し、現在有効なBAN済みIP集合を返す。"""
+        ttl_sec = env_float("KENBIYA_BANNED_IP_TTL_SEC", cls.DEFAULT_BANNED_IP_TTL_SEC)
+        if ttl_sec <= 0:
+            return set()
+        with KenbiyaParserBase._request_lock, cls._acquire_file_lock(lock_path):
+            now_wall = time.time()
+            state = cls._read_shared_state(state_path)
+            raw_banned = state.get("banned_ips", {})
+            banned: dict[str, float] = {
+                k: float(v)
+                for k, v in (raw_banned.items() if isinstance(raw_banned, dict) else ())
+                if isinstance(k, str)
+                and isinstance(v, (int, float))
+                and (now_wall - float(v)) < ttl_sec
+            }
+            if ip:
+                banned[ip] = now_wall
+            state["banned_ips"] = banned
+            cls._write_shared_state(state_path, state)
+            return set(banned.keys())
+
+    @classmethod
+    def _evaluate_pppoe_rotation_ip(
+        cls,
+        iface: str,
+        old_ip: str | None,
+        new_ip: str | None,
+        banned_ips: set[str],
+        attempt: int,
+        max_attempts: int,
+        wait_sec: float,
+    ) -> bool:
+        """PPPoE再接続後のIPを評価し、再開可能ならTrue、再ローテーションが必要ならFalseを返す。"""
+        attempt_suffix = f"on attempt {attempt}/{max_attempts}"
+        if not old_ip or not new_ip:
+            logging.info(
+                f"[Kenbiya503Recovery] IP check unavailable (iface={iface}, old_ip={old_ip}, new_ip={new_ip}); resuming."
+            )
+            return True
+        if new_ip != old_ip and new_ip not in banned_ips:
+            logging.info(
+                f"[Kenbiya503Recovery] IP address changed ({iface}: {old_ip} -> {new_ip}) "
+                f"{attempt_suffix}; resuming."
+            )
+            return True
+        reason = "Reassigned recently banned IP" if new_ip != old_ip else "IP address unchanged"
+        logging.warning(
+            f"[Kenbiya503Recovery] {reason} ({iface}: {new_ip}) "
+            f"{attempt_suffix}; disconnecting again for {wait_sec:.0f}s..."
+        )
+        return False
+
     @classmethod
     async def _rotate_pppoe_ip(
         cls,
@@ -444,7 +510,7 @@ class KenbiyaParserBase(ParserBase):
         interface: str | None = None,
     ) -> None:
         """503検知時のIPローテーション: 対象URLのPPPoEインターフェースを切断し wait_sec 待機後に再接続してIP確認。
-        IPが変わるまで切断→待機→再接続→IP確認を繰り返す（プロセスは維持）。
+        IPが変わるまで（かつBAN済みIPでないことを確認するまで）切断→待機→再接続→IP確認を繰り返す（プロセスは維持）。
         """
         try:
             from package.api.kenbiya import (
@@ -464,6 +530,7 @@ class KenbiyaParserBase(ParserBase):
 
             iface = interface or cls._resolve_pppoe_interface_for_url(trigger_url)
             old_ip = _get_wan_pppoe_ip(interface=iface)
+            banned_ips = cls._record_and_get_banned_ips(state_path, lock_path, old_ip)
             for attempt in range(1, max_attempts + 1):
                 if cls._prepare_retry_attempt(
                     attempt, trigger_url, iface, interface, lock_path, state_path, wait_sec
@@ -486,21 +553,10 @@ class KenbiyaParserBase(ParserBase):
                 )
                 reconnect_wan_pppoe(interface=iface)
                 new_ip = _get_wan_pppoe_ip(interface=iface)
-                if not old_ip or not new_ip:
-                    logging.info(
-                        f"[Kenbiya503Recovery] IP check unavailable (iface={iface}, old_ip={old_ip}, new_ip={new_ip}); resuming."
-                    )
+                if cls._evaluate_pppoe_rotation_ip(
+                    iface, old_ip, new_ip, banned_ips, attempt, max_attempts, wait_sec
+                ):
                     break
-                if new_ip != old_ip:
-                    logging.info(
-                        f"[Kenbiya503Recovery] IP address changed ({iface}: {old_ip} -> {new_ip}) "
-                        f"on attempt {attempt}/{max_attempts}; resuming."
-                    )
-                    break
-                logging.warning(
-                    f"[Kenbiya503Recovery] IP address unchanged ({iface}: {new_ip}) "
-                    f"on attempt {attempt}/{max_attempts}; disconnecting again for {wait_sec:.0f}s..."
-                )
             _ensure_proxysql_tunnel_ready()
             KenbiyaParserBase._waf_cookies = {}
         except Exception as exc:
@@ -1663,7 +1719,9 @@ class KenbiyaParserBase(ParserBase):
                 await self._handle_transport_error(e, url, max_timeouts)
         if last_status == 429:
             raise RateLimitedException(f"{RATE_LIMITED_KENBIYA_PREFIX}{url}")
-        raise LoadPropertyPageException(f"Exceeded max retries for {url}")
+        raise LoadPropertyPageException(
+            f"Exceeded max retries for {url} (last_status={last_status})"
+        )
 
     BASE_URL = "https://www.kenbiya.com"
     TOCHI_CATEGORY_PATH = "/pp5/"

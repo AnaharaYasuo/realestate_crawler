@@ -657,3 +657,122 @@ def test_detail_cffi_session_resets_on_waf_cookie_version_change():
             KenbiyaParserBase._detail_waf_cookies = {}
 
     asyncio.run(_run())
+
+
+@pytest.mark.asyncio
+async def test_rotate_pppoe_ip_skips_recently_banned_ip(tmp_path, monkeypatch):
+    import time
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from package.api import kenbiya as kenbiya_api
+    from package.parser.kenbiyaParser import KenbiyaParserBase
+
+    state_file = tmp_path / "kenbiya_banned_state.json"
+    lock_file = f"{state_file}.lock"
+    monkeypatch.setenv("KENBIYA_BANNED_IP_TTL_SEC", "14400")
+    KenbiyaParserBase._write_shared_state(
+        str(state_file),
+        {
+            "last_request_time": 0.0,
+            "circuit_open_until": 0.0,
+            "rotating_until": 0.0,
+            "cooldown_window_start": 0.0,
+            "request_timestamps": [],
+            "total_requests": 0,
+            "banned_ips": {"2.2.2.2": time.time() - 60.0},
+        },
+    )
+
+    ips = iter(["1.1.1.1", "2.2.2.2", "3.3.3.3"])
+    disconnect_mock = MagicMock()
+    reconnect_mock = MagicMock()
+    with (
+        patch.object(kenbiya_api, "_get_wan_pppoe_ip", side_effect=lambda *a, **kw: next(ips)),
+        patch.object(kenbiya_api, "disconnect_wan_pppoe", disconnect_mock),
+        patch.object(kenbiya_api, "reconnect_wan_pppoe", reconnect_mock),
+        patch.object(kenbiya_api, "_ensure_proxysql_tunnel_ready", return_value=True),
+        patch("package.parser.kenbiyaParser.asyncio.sleep", new_callable=AsyncMock),
+    ):
+        await KenbiyaParserBase._rotate_pppoe_ip(
+            "https://www.kenbiya.com/pp1/s/tokyo/",
+            1.0,
+            str(state_file),
+            lock_file,
+            interface="wan_pp2",
+        )
+
+    assert disconnect_mock.call_count == 2
+    assert reconnect_mock.call_count == 2
+    saved = KenbiyaParserBase._read_shared_state(str(state_file))
+    assert "1.1.1.1" in saved["banned_ips"]
+    assert "2.2.2.2" in saved["banned_ips"]
+    assert "3.3.3.3" not in saved["banned_ips"]
+
+
+@pytest.mark.asyncio
+async def test_rotate_pppoe_ip_allows_expired_banned_ip(tmp_path, monkeypatch):
+    import time
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from package.api import kenbiya as kenbiya_api
+    from package.parser.kenbiyaParser import KenbiyaParserBase
+
+    state_file = tmp_path / "kenbiya_banned_expired.json"
+    lock_file = f"{state_file}.lock"
+    monkeypatch.setenv("KENBIYA_BANNED_IP_TTL_SEC", "300")
+    KenbiyaParserBase._write_shared_state(
+        str(state_file),
+        {
+            "last_request_time": 0.0,
+            "circuit_open_until": 0.0,
+            "rotating_until": 0.0,
+            "cooldown_window_start": 0.0,
+            "request_timestamps": [],
+            "total_requests": 0,
+            "banned_ips": {"2.2.2.2": time.time() - 600.0},
+        },
+    )
+
+    ips = iter(["1.1.1.1", "2.2.2.2"])
+    disconnect_mock = MagicMock()
+    reconnect_mock = MagicMock()
+    with (
+        patch.object(kenbiya_api, "_get_wan_pppoe_ip", side_effect=lambda *a, **kw: next(ips)),
+        patch.object(kenbiya_api, "disconnect_wan_pppoe", disconnect_mock),
+        patch.object(kenbiya_api, "reconnect_wan_pppoe", reconnect_mock),
+        patch.object(kenbiya_api, "_ensure_proxysql_tunnel_ready", return_value=True),
+        patch("package.parser.kenbiyaParser.asyncio.sleep", new_callable=AsyncMock),
+    ):
+        await KenbiyaParserBase._rotate_pppoe_ip(
+            "https://www.kenbiya.com/pp1/s/tokyo/",
+            1.0,
+            str(state_file),
+            lock_file,
+            interface="wan_pp2",
+        )
+
+    assert disconnect_mock.call_count == 1
+    assert reconnect_mock.call_count == 1
+    saved = KenbiyaParserBase._read_shared_state(str(state_file))
+    assert "1.1.1.1" in saved["banned_ips"]
+    assert "2.2.2.2" not in saved["banned_ips"]
+
+
+@pytest.mark.asyncio
+async def test_get_content_exceeded_max_retries_includes_last_status(monkeypatch):
+    from unittest.mock import AsyncMock, patch
+    import aiohttp
+    from package.parser.baseParser import LoadPropertyPageException
+    from package.parser.kenbiyaParser import KenbiyaMansionParser
+
+    monkeypatch.setenv("KENBIYA_USE_CURL_CFFI", "true")
+    monkeypatch.setenv("KENBIYA_THROTTLE_DISABLED", "true")
+    parser = KenbiyaMansionParser()
+    url = "https://www.kenbiya.com/pp1/s/tokyo/re_12345/"
+
+    async with aiohttp.ClientSession() as session:
+        with (
+            patch.object(parser, "_get_with_curl_cffi", new_callable=AsyncMock, return_value=(503, b"Server is busy.")),
+            patch.object(parser, "_handle_curl_cffi_response", new_callable=AsyncMock, return_value=None),
+            patch("package.parser.kenbiyaParser.asyncio.sleep", new_callable=AsyncMock),
+        ):
+            with pytest.raises(LoadPropertyPageException, match=r"last_status=503"):
+                await parser._getContent(session, url)
