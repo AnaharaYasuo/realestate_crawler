@@ -327,9 +327,10 @@ E2E 本番点検で判明した両フローの根本不具合を解消し、教�
 ### 17.1 教師フィードバック DB 永続化 (`PickupTeacherFeedback`) & 閉ループ配線
 1. **モデル & マイグレーション**:
    - `package/models/evaluation.py` に `PickupTeacherFeedback`（`db_table = "pickup_teacher_feedback"`）を定義し、`migrations/0091_add_pickup_teacher_feedback.py` を追加する。
-   - `scripts/ops/import_teacher_feedback.py` に `--save-db` オプションを追加し、`evaluation_id` 一意キーで `update_or_create` 永続化する（オフライン CSV 集計互換を維持するため Django 初期化は遅延インポート）。
-2. **日次誤差フィードバック実カラム修正 (`package/ml/training/daily_feedback.py`)**:
-   - `load_previous_evaluation_feedback()` が存在しない `updated_at` / `actual_price` を参照していた不具合を解消し、`PropertyEvaluation` の実カラム（`analyzed_at`, `price_man`, `first_stage_predicted_price`, `second_stage_predicted_price`, `prefecture`, `city`）を参照する。
+   - `scripts/ops/import_teacher_feedback.py` に `--save-db` オプションを追加し、`evaluation_id` で重複排除（後勝ち）した上で `bulk_create(batch_size=200, update_conflicts=True)` により一括 upsert 永続化する（MySQL / SQLite 両互換、オフライン CSV 集計互換を維持するため Django 初期化は遅延インポート、Issue #2875）。
+2. **日次誤差フィードバック実カラム修正 & 有界 PK チャンク読込 (`package/ml/training/daily_feedback.py`)**:
+   - `load_previous_evaluation_feedback()` が存在しない `updated_at` / `actual_price` を参照していた不具合および `property_evaluation` フルスキャンによる MySQL Error 2013 を解消し、第一経路として `ViewerActiveProperty` の `evaluation_id` PK キーセットチャンク読込（5,000 件単位）を使用する（Issue #2875）。
+   - `ViewerActiveProperty` が空・未同期の場合のみ、`PropertyEvaluation` の実カラム（`analyzed_at`, `price_man`, `first_stage_predicted_price`, `second_stage_predicted_price`, `prefecture`, `city`）に対して「`analyzed_at >= since` 有界 ID 取得（最大 20,000 件）→ `id__in` PK チャンク取得（2,000 件単位）」の 2 段階フォールバックを行う。
    - `normalize_ml_property_type()` で `invest_apartment`/`investment*` → `"apartment"`、`invest_kodate`/`investmentkodate` → `"kodate"` に統一し、エリアキー `f"{prefecture}_{city}"` を生成してエリア別残差補正を有効化する。
 3. **教師ハードネガティブ重み付け & 選択バイアス安全な過大予測減衰補正**:
    - `load_teacher_feedback_records()` で `PickupTeacherFeedback` を読み込み、`build_teacher_hard_negative_error_map()` で `ML_OVERESTIMATE` / `REJECT` / `PASS` の乖離率を `error_feedback_map` へ統合し、`train.py` (`pipeline.py`) の `apply_error_feedback_weights()` で学習重みをブーストする。
