@@ -392,3 +392,29 @@ Issue `#2864`（PR `#2865`）による有界クエリ化・`fallback_stage1_rows
 7. **`api.py` インライン `tochi` 疑似スコア汚染防止 (`package/api/api.py`)**:
    - `_resolve_stage2_analysis_inputs()` の `tochi` 応答に `_deterministic_skip_image_ai: True` を付与し、`_apply_inline_stage2_analysis_result()` で疑似 `3.0` スコアの DB 保存および `analysis_status="completed"` 上書きを抑止する（Batch 側での実土地画像解析対象を維持）。
 
+---
+
+## 20. Stage 2 有効 P10 下限予測価格 SSOT 同期・差分自動修復仕様 (Issue #2917)
+
+`PropertyEvaluation` は一次スクリーニング記録として `first_stage_p10_price` を保持しつつ、`stage2_inference.py` で `second_stage_predicted_price` / `prediction_uncertainty_ratio` / `p10_discount_pct` を更新する。下流参照が Stage 1 の `first_stage_p10_price` を無条件に読むことによる不整合（例: `predicted_price_man` は Stage 2 なのに `p10_price_man` や `p10_discount_pct` が Stage 1 のまま残存する問題）を、DDL マイグレーション不要の SSOT 解決関数と差分検知フィンガープリント拡張で根本解消する。
+
+1. **有効 P10 算出 SSOT ヘルパー (`package/ml/viewer_field_helpers.py`)**:
+   - `compute_effective_p10_price_man(first_stage_p10, second_stage_pred, uncertainty_ratio, first_stage_pred=None)` および `resolve_effective_p10_price_man(eval_rec)` を定義する：
+     - **Stage 1 のみ**（`second_stage_predicted_price` が未設定または `<= 0`）: `first_stage_p10_price` をそのまま返す。
+     - **Stage 2 完了**（`second_stage_predicted_price > 0`）:
+       1. `prediction_uncertainty_ratio` が有効範囲（`0.0 <= unc <= 0.9999`）の場合: `clamped_unc = min(0.95, max(0.0, unc))` を用い、`raw = pred2 * (1.0 - clamped_unc)` を算出する（`raw >= 1.0` なら `float(round(raw))`、未満なら `round(raw, 1)`）。
+       2. `prediction_uncertainty_ratio` が未設定/無効で、`first_stage_predicted_price > 0` かつ `0 < first_stage_p10_price <= first_stage_predicted_price` の場合: Stage 1 の不確実性比率 `(pred1 - p10_s1) / pred1` を `pred2` に適用する。
+       3. それ以外で `first_stage_p10_price > 0` の場合: `min(p10_s1, pred2)` に上限クランプし、P10 が `second_stage_predicted_price` を上回らないことを保証する。
+   - `_build_index_defaults()` は `resolve_effective_p10_price_man(eval_rec)` を使用し、`evaluation_ssot.py:populate_evaluation_ssot_fields()` 実行時も Stage 2 の `p10_discount_pct` を保持する。
+
+2. **`ViewerActiveProperty` 同期 & フィンガープリント差分自動修復 (`package/ml/viewer_active_sync.py`)**:
+   - `build_active_property_defaults()` は `p10_man = resolve_effective_p10_price_man(ev)` を格納し、Stage 2 完了行では `p10_discount_pct` も有効 P10 基準で整合算出する（`_resolve_active_p10_discount_pct()`）。
+   - `_ActiveRowFingerprint` に `predicted_price_rounded` / `p10_price_rounded` / `p10_discount_rounded` を追加し、`_load_existing_active_fingerprints()` / `_scan_active_and_dirty_ids()` / `_has_valuation_drift()` を通じて `analyzed_at` 未更新の Stage 2 変化や既存不整合行を日次同期で自動検知・修復する。
+   - `routes/viewer_api_routes.py:_serialize_evaluation()` は生の Stage 1 / Stage 2 個別フィールド契約を維持するため変更しない（本番 EstateScope は `ViewerActiveProperty` 経由のため自動修正される）。
+
+3. **推奨通知・優先度スコア (`scripts/ops/send_recommendations.py`)**:
+   - `_compute_p10_priority_bonus()` および `_build_recommendation_msg()` は `resolve_effective_p10_price_man(eval_rec)` を参照し、Stage 2 予測価格と同一基準の P10 下限価格で判定・通知する。
+
+4. **Stage 2 推論時 P10 上限クランプ (`package/ml/evaluation/stage2_inference.py`)**:
+   - `_apply_stage2_p10_fields()` で `p10_val > pred2` の推論結果を受け取った場合は Stage 1 不確実性へフォールバックせず `bounded_p10 = min(p10_val, pred2)` にクランプし、`prediction_uncertainty_ratio = 0.0` と整合 `p10_discount_pct` を保存する。
+
