@@ -163,7 +163,9 @@ def _resolve_pickup_source(row: Any) -> str:
         return "both"
     if is_slack:
         return "slack"
-    return "site"
+    if is_site:
+        return "site"
+    return "stage1"
 
 
 def _format_access_summary(row: Any) -> str:
@@ -283,7 +285,11 @@ def _row_sort_score(row: Any) -> float:
 
 
 def _is_stage2_completed(row: Any) -> int:
-    return 1 if bool(_get_attr(row, "_stage2_completed", False)) else 0
+    if bool(_get_attr(row, "_stage2_completed", False)) or bool(
+        _get_attr(row, "is_stage2_completed", False)
+    ):
+        return 1
+    return 1 if str(_get_attr(row, "analysis_status", "") or "").strip().lower() == "completed" else 0
 
 
 def _row_sort_key(row: Any) -> tuple[int, float]:
@@ -377,11 +383,12 @@ def select_pickup_rows_for_export(
     existing_eval_ids: set[int] | None = None,
     slack_limit: int = 10,
     site_limit: int = 15,
+    total_limit: int | None = None,
 ) -> list[Any]:
     """
     未エクスポートのピックアップ物件から、Slack 通知済みを優先しつつ
     サイトピックアップ上位をトラック別ラウンドロビンでバランス選抜する。
-    件数が site_limit 未満の場合は純粋 Stage 1 通過候補で補完する。
+    合計件数が上限（既定 slack_limit + site_limit）未満の場合は純粋 Stage 1 通過候補で補完する。
     """
     seen: set[int] = set(existing_eval_ids or ())
     slack_rows, site_by_track, fallback_stage1_rows = _partition_pickup_candidates(rows, seen)
@@ -391,7 +398,13 @@ def select_pickup_rows_for_export(
 
     site_picked = _pick_site_round_robin(site_by_track, seen, site_limit)
     selected.extend(site_picked)
-    _append_unseen_rows(selected, fallback_stage1_rows, seen, site_limit - len(site_picked))
+    max_total = (
+        total_limit
+        if total_limit is not None
+        else max(0, slack_limit) + max(0, site_limit)
+    )
+    if fallback_stage1_rows and len(selected) < max_total:
+        _append_unseen_rows(selected, fallback_stage1_rows, seen, max_total - len(selected))
     return selected
 
 
