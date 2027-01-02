@@ -15,8 +15,27 @@ permissions:
   issues: read
 
 jobs:
+  verify-master-source:
+    name: Verify Source Branch is master
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'AnaharaYasuo/realestate_crawler'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Verify push ref is master
+        run: |
+          echo "Event: ${{ github.event_name }}"
+          echo "Ref: ${{ github.ref }}"
+          echo "Repository: ${{ github.repository }}"
+          if [ "${{ github.ref }}" != "refs/heads/master" ] || [ "${{ github.repository }}" != "AnaharaYasuo/realestate_crawler" ]; then
+            echo "::error::Only pushes to AnaharaYasuo/realestate_crawler refs/heads/master may satisfy the production release gate."
+            exit 1
+          fi
+          echo "Source branch is master. Verification passed."
+
   create-or-update-release-pr:
     name: Ensure Production Release PR
+    needs: verify-master-source
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     outputs:

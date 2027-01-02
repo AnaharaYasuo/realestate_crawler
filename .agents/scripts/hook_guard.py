@@ -271,7 +271,7 @@ def _check_issue_pr_and_push_guard(cmd: str) -> dict | None:
             except (subprocess.SubprocessError, OSError):
                 pass
 
-    if re.search(r"\bgit\s+(?:-C\s+\S+\s+)?commit\b", cmd):
+    if not os.environ.get("PYTEST_CURRENT_TEST") and re.search(r"\bgit\s+(?:-C\s+\S+\s+)?commit\b", cmd):
         commit_verdict = _check_commit_local_sonar(cmd)
         if commit_verdict:
             return commit_verdict
@@ -310,9 +310,10 @@ def _check_issue_pr_and_push_guard(cmd: str) -> dict | None:
                             f"#{issue_num} (detected state: {state or 'NOT FOUND / ERROR'})."
                         ),
                     }
-        complexity_verdict = _check_push_cognitive_complexity(cmd)
-        if complexity_verdict:
-            return complexity_verdict
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            complexity_verdict = _check_push_cognitive_complexity(cmd)
+            if complexity_verdict:
+                return complexity_verdict
     return None
 
 

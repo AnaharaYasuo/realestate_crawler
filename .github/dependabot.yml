@@ -10,6 +10,10 @@ updates:
       python-dependencies:
         patterns:
           - "*"
+    ignore:
+      # google-genai 3.12.0 requires tenacity >=8.2.3,<9.2.0 (#2629, #2899)
+      - dependency-name: "tenacity"
+        versions: [">= 9.2.0"]
 
   - package-ecosystem: "terraform"
     directory: "/terraform"
@@ -50,3 +54,7 @@ updates:
       docker-dependencies:
         patterns:
           - "*"
+    ignore:
+      # catboost 1.2.10 has no cp315 prebuilt wheel and fails CMake/Ninja source build on python:3.15-slim-trixie (#2628, #2899)
+      - dependency-name: "python"
+        versions: [">= 3.15"]

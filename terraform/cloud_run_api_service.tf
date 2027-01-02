@@ -59,7 +59,7 @@ resource "google_cloud_run_v2_service" "estimation_api_service" {
         value = "utf-8"
       }
 
-      # データベース接続設定: Gmailチェッカー等常時API呼び出しのため、ProxySQLではなくCloud SQLへ直接接続 (ポート3306)
+      # データベース接続設定: 常時API呼び出しのため、ProxySQLではなくCloud SQLへ直接接続 (ポート3306)
       env {
         name  = "DB_HOST"
         value = google_sql_database_instance.mysql_instance.private_ip_address

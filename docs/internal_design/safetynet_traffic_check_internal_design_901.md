@@ -5,7 +5,7 @@
 - 定数追加:
   - `DEFAULT_TRAFFIC_WINDOW_SEC: float = 600.0` (10分)
   - `DEFAULT_TRAFFIC_THRESHOLD_BYTES: int = 1_048_576` (1 MB)
-  - `DEFAULT_MAX_UPTIME_SEC: float = 72_000.0` (20時間: 日次フルクロール窓 `--stop-time=21:30` JST をカバー、#2216)
+  - `DEFAULT_MAX_UPTIME_SEC: float = 172_800.0` (48時間: 複数日跨ぎのクロール/バッチ窓をカバー、#2216, #2899)
 - CLI / 環境変数設定:
   - `--max-uptime-sec` 引数（デフォルト: 環境変数 `PROXYSQL_MAX_UPTIME_SEC` または `DEFAULT_MAX_UPTIME_SEC`）
   - `check_and_stop_proxysql_instance` および `check_and_stop_proxysql_mig` フォールバック経路へ `max_uptime_sec` を伝播。
@@ -30,12 +30,12 @@
 - `test_active_traffic_skips_stop`:
   - Cloud Run Job 0件、受信トラフィック 2 MB ➔ `was_leaked=False`, `skipped_reason="active_traffic"`, 停止なし。
 - `test_long_running_crawl_over_8h_with_active_traffic_skips_stop` (#2216 リグレッション):
-  - 稼働時間 9時間（32400s）、受信トラフィック 2 MB ➔ 20時間上限内のため `active_traffic` で停止スキップ。
+  - 稼働時間 9時間（32400s）、受信トラフィック 2 MB ➔ 48時間上限内のため `active_traffic` で停止スキップ。
 - `test_long_running_crawl_over_8h_with_low_traffic_triggers_stop` (#2216):
   - 稼働時間 9時間（32400s）、受信トラフィック 50 KB ➔ アイドル判定により即時停止（ゾンビ課金防止）。
 - `test_low_traffic_triggers_stop`:
   - Cloud Run Job 0件、受信トラフィック 50 KB ➔ `was_leaked=True`, `forced_stop=True`, `_stop_instance` 実行。
 - `test_max_uptime_exceeded_forces_stop`:
-  - 稼働時間 20時間超（`DEFAULT_MAX_UPTIME_SEC + 100.0`）➔ 上限超過により `forced_stop=True`, `skipped_reason="max_uptime_exceeded"`, `_stop_instance` 実行。
+  - 稼働時間 48時間超（`DEFAULT_MAX_UPTIME_SEC + 100.0`）➔ 上限超過により `forced_stop=True`, `skipped_reason="max_uptime_exceeded"`, `_stop_instance` 実行。
 - `test_traffic_api_error_defers_stop`:
   - モニタリングAPIエラー時 ➔ `skipped_reason="traffic_unknown"` で停止保留。
