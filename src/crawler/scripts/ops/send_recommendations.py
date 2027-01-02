@@ -59,6 +59,7 @@ from package.ml.report_generator import (
     generate_professional_and_danchou_report,
 )
 from package.ml.features.reference_data import query_station_volume, ensure_station_cache, _init_global_caches
+from package.ml.viewer_field_helpers import resolve_effective_p10_price_man
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s: %(message)s')
 logger = logging.getLogger(__name__)
@@ -629,11 +630,8 @@ def _compute_p10_priority_bonus(eval_rec, asking_price_man: int, pred_price: flo
     """P10コンフォーマル下限予測値に基づくリスク調整後優先度ボーナスとP10割安率を算出する (Issue #1380)"""
     if eval_rec is None or asking_price_man <= 0 or pred_price <= 0:
         return 0.0, 0.0
-    raw_p10 = getattr(eval_rec, "first_stage_p10_price", None)
-    if not (isinstance(raw_p10, (int, float, Decimal)) and not isinstance(raw_p10, bool)):
-        return 0.0, 0.0
-    p10_val = float(raw_p10)
-    if p10_val <= 0:
+    p10_val = resolve_effective_p10_price_man(eval_rec)
+    if p10_val is None or p10_val <= 0:
         return 0.0, 0.0
     ra_score = compute_risk_adjusted_bargain_score(asking_price_man, pred_price, p10_val)
     p10_disc_pct = (p10_val - asking_price_man) / p10_val * 100.0
@@ -2308,9 +2306,9 @@ def _build_recommendation_msg(eval_rec, prop, reason: str, p_name: str, report_d
         f"・売出価格: {asking_price_man}万円\n"
         f"・理論予測価格: {int(pred_price) if pred_price > 0 else '-'}万円\n"
     )
-    raw_p10 = getattr(eval_rec, "first_stage_p10_price", None)
-    if isinstance(raw_p10, (int, float, Decimal)) and not isinstance(raw_p10, bool) and int(raw_p10) > 0:
-        p10_int = int(raw_p10)
+    eff_p10 = resolve_effective_p10_price_man(eval_rec)
+    if eff_p10 is not None and round(eff_p10) > 0:
+        p10_int = round(eff_p10)
         p10_gap = ""
         if asking_price_man > 0:
             p10_disc = (p10_int - asking_price_man) / p10_int * 100.0

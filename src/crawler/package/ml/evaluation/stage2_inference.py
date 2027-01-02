@@ -155,11 +155,12 @@ def _apply_stage2_p10_fields(
     update_fields: list[str],
 ) -> None:
     p10_val = _to_optional_float(p10_raw)
-    if p10_val is not None and 0.0 < p10_val <= pred2:
-        unc_ratio = round(min(0.95, max(0.0, (pred2 - p10_val) / pred2)), 4)
+    if p10_val is not None and p10_val > 0.0:
+        bounded_p10 = min(p10_val, pred2)
+        unc_ratio = round(min(0.95, max(0.0, (pred2 - bounded_p10) / pred2)), 4)
         ev.prediction_uncertainty_ratio = unc_ratio
         update_fields.append("prediction_uncertainty_ratio")
-        new_disc = _compute_p10_discount_from_p10(p10_val, ev)
+        new_disc = _compute_p10_discount_from_p10(bounded_p10, ev)
     else:
         new_disc = _compute_p10_discount_pct(pred2, ev)
     if new_disc is not None:
