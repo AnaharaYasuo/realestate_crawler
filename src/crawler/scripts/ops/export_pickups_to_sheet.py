@@ -30,8 +30,11 @@ while True:
         break
     _cur = _parent
 
+import random
+
 from django.db.models import Q
 
+from package.ml.pickup_quality_guard import detect_pickup_quality_exclusion
 from package.ml.teacher_feedback import (
     JST,
     REVIEW_QUEUE_HEADERS,
@@ -50,6 +53,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s: %(mes
 logger = logging.getLogger(__name__)
 
 DEFAULT_STAGE1_TEACHER_LIMIT = 200
+NEAR_MISS_MIN_P10_PCT = -15.0
+NEAR_MISS_MAX_P10_PCT = 10.0
 
 
 def _load_existing_eval_ids_from_sheet(client: GoogleSheetsClient) -> set[int]:
@@ -77,8 +82,8 @@ def _fetch_pickup_candidates(
     existing_eval_ids: set[int] | None = None,
 ) -> list[ViewerActiveProperty]:
     """
-    ViewerActiveProperty 起点の有界クエリでピックアップ候補を取得し、
-    Stage 2 精緻推論完了済み (analysis_status='completed') を最優先に並べる (Issue #2812, #2864, #2870)。
+    ViewerActiveProperty 起点の有界クエリで本番ピックアップ監査候補 (Lane A) を取得し、
+    Stage 2 精緻推論完了済み (analysis_status='completed') を最優先・品質ガード適用済みにする (Issue #2812, #2864, #2934)。
     """
     primary_qs = ViewerActiveProperty.objects.filter(is_anomaly=False).filter(
         Q(is_slack_notified=True) | Q(is_site_pickup=True)
@@ -86,31 +91,7 @@ def _fetch_pickup_candidates(
     if existing_eval_ids:
         primary_qs = primary_qs.exclude(evaluation_id__in=existing_eval_ids)
     primary_rows = list(primary_qs.order_by("-is_slack_notified", "-p10_discount_pct")[:limit_scan])
-    rows = list(primary_rows)
-    seen_ids = {int(r.evaluation_id) for r in rows if getattr(r, "evaluation_id", None) is not None}
-
-    if len(rows) < limit_scan:
-        extra_needed = limit_scan - len(rows)
-        extra_qs = ViewerActiveProperty.objects.filter(is_anomaly=False)
-        excluded_ids = set(existing_eval_ids or ()) | seen_ids
-        if excluded_ids:
-            extra_qs = extra_qs.exclude(evaluation_id__in=excluded_ids)
-        extra_candidates = list(extra_qs.order_by("-p10_discount_pct")[:extra_needed])
-        candidate_ids = [
-            int(r.evaluation_id)
-            for r in extra_candidates
-            if getattr(r, "evaluation_id", None) is not None
-        ]
-        stage1_passed_ids = set(
-            PropertyEvaluation.objects.filter(
-                id__in=candidate_ids,
-                is_first_stage_passed=True,
-            ).values_list("id", flat=True)
-        ) if candidate_ids else set()
-        for r in extra_candidates:
-            eid = getattr(r, "evaluation_id", None)
-            if eid is not None and int(eid) in stage1_passed_ids:
-                rows.append(r)
+    rows = [r for r in primary_rows if detect_pickup_quality_exclusion(r) is None]
 
     bounded_ids = [
         int(r.evaluation_id)
@@ -133,8 +114,59 @@ def _fetch_pickup_candidates(
     return rows
 
 
+def _fetch_near_miss_candidates(
+    limit: int,
+    exclude_ids: set[int],
+) -> list[ViewerActiveProperty]:
+    """Lane B: 非ピックアップの境界付近 (p10_discount_pct in [-15, 10)) 物件を取得する (Issue #2934)。"""
+    if limit <= 0:
+        return []
+    qs = (
+        ViewerActiveProperty.objects.filter(
+            is_anomaly=False,
+            is_slack_notified=False,
+            is_site_pickup=False,
+            p10_discount_pct__gte=NEAR_MISS_MIN_P10_PCT,
+            p10_discount_pct__lt=NEAR_MISS_MAX_P10_PCT,
+        )
+        .exclude(evaluation_id__in=exclude_ids)
+        .order_by("-p10_discount_pct")[: max(limit * 3, 100)]
+    )
+    picked: list[ViewerActiveProperty] = []
+    for row in qs:
+        if len(picked) >= limit:
+            break
+        if detect_pickup_quality_exclusion(row) is not None:
+            continue
+        row._teacher_lane = "stage1_near_miss"
+        picked.append(row)
+    return picked
+
+
+def _fetch_random_sample_candidates(
+    limit: int,
+    exclude_ids: set[int],
+) -> list[ViewerActiveProperty]:
+    """Lane C: 選択バイアス防止用の少量ランダムサンプルを取得する (Issue #2934)。"""
+    if limit <= 0:
+        return []
+    pool = list(
+        ViewerActiveProperty.objects.filter(is_anomaly=False)
+        .exclude(evaluation_id__in=exclude_ids)
+        .order_by("-id")[: max(limit * 20, 400)]
+    )
+    random.shuffle(pool)
+    picked: list[ViewerActiveProperty] = []
+    for row in pool:
+        if len(picked) >= limit:
+            break
+        row._teacher_lane = "random_sample"
+        picked.append(row)
+    return picked
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="ピックアップ物件（Stage 1 通過上位200件）を教師評価シートへエクスポートする")
+    parser = argparse.ArgumentParser(description="3 レーン分離 (本番監査 / ニアミス / ランダム) で教師評価シートへエクスポートする")
     parser.add_argument(
         "--sheet-id",
         default=os.getenv("TEACHER_FEEDBACK_SHEET_ID", ""),
@@ -145,12 +177,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="",
         help="ローカル出力ファイルパス（.tsv または .csv）",
     )
-    parser.add_argument("--slack-limit", type=int, default=40, help="Slack通知済み物件の最大出力件数")
+    parser.add_argument("--slack-limit", type=int, default=40, help="Lane A: Slack通知済み物件の最大出力件数")
     parser.add_argument(
         "--site-limit",
         type=int,
-        default=160,
-        help="サイトピックアップ・Stage 1 通過上位の最大出力件数（合計デフォルト 200 件）",
+        default=60,
+        help="Lane A: サイトピックアップ上位の最大出力件数",
+    )
+    parser.add_argument(
+        "--near-miss-limit",
+        type=int,
+        default=70,
+        help="Lane B: Stage 1 ニアミス落ちの最大出力件数",
+    )
+    parser.add_argument(
+        "--random-limit",
+        type=int,
+        default=30,
+        help="Lane C: 少量ランダムサンプルの最大出力件数",
     )
     parser.add_argument("--dry-run", action="store_true", help="書き込みを行わず件数のみ表示")
     return parser.parse_args(argv)
@@ -168,16 +212,37 @@ def main(argv: list[str] | None = None) -> int:
     existing_ids = _load_existing_eval_ids_from_sheet(client) if client else set()
     logger.info("Existing evaluation_ids in sheet: %d", len(existing_ids))
 
-    candidates = _fetch_pickup_candidates(existing_eval_ids=existing_ids)
-    selected = select_pickup_rows_for_export(
-        candidates,
+    # Lane A: 本番ピックアップ監査
+    audit_candidates = _fetch_pickup_candidates(existing_eval_ids=existing_ids)
+    selected_audit = select_pickup_rows_for_export(
+        audit_candidates,
         existing_eval_ids=existing_ids,
         slack_limit=args.slack_limit,
         site_limit=args.site_limit,
     )
+    used_ids = set(existing_ids) | {
+        int(r.evaluation_id) for r in selected_audit if getattr(r, "evaluation_id", None) is not None
+    }
+
+    # Lane B: Stage 1 ニアミス落ち
+    selected_near_miss = _fetch_near_miss_candidates(args.near_miss_limit, used_ids)
+    used_ids |= {
+        int(r.evaluation_id) for r in selected_near_miss if getattr(r, "evaluation_id", None) is not None
+    }
+
+    # Lane C: 少量ランダム
+    selected_random = _fetch_random_sample_candidates(args.random_limit, used_ids)
+
+    selected = [*selected_audit, *selected_near_miss, *selected_random]
     today_jst = datetime.datetime.now(JST).date().isoformat()
     export_rows = [build_review_queue_row(row, exported_date=today_jst) for row in selected]
-    logger.info("Selected %d pickup rows for teacher review (candidates=%d)", len(export_rows), len(candidates))
+    logger.info(
+        "Selected %d rows for teacher review (Lane A audit=%d, Lane B near_miss=%d, Lane C random=%d)",
+        len(export_rows),
+        len(selected_audit),
+        len(selected_near_miss),
+        len(selected_random),
+    )
 
     if args.dry_run:
         for r in export_rows[:5]:
