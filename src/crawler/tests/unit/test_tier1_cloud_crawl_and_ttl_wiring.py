@@ -69,7 +69,11 @@ def test_tier1_sites_included_in_ttl_recrawl_and_safe_concurrency():
         assert company in all_sites
         assert company not in ttl.DEFAULT_LOCAL_ONLY_COMPANIES
         assert company not in ttl.DEFAULT_WAF_BLOCKED_COMPANIES
-        assert ttl.resolve_company_domain_concurrency(company) <= 2
+        expected_cap = ttl.AdaptiveConcurrencyController.SITE_CONCURRENCY_CAPS.get(company)
+        if expected_cap is not None:
+            assert ttl.resolve_company_domain_concurrency(company) == expected_cap
+        else:
+            assert ttl.resolve_company_domain_concurrency(company) <= 2
 
     model_entries = SiteRegistry.get_all_property_model_entries()
     entry_companies = {entry[1] for entry in model_entries}

@@ -33,6 +33,7 @@ from django.db import (
 )
 from django.db.models import F, Q
 from django.utils import timezone
+from package.api.adaptive_concurrency import AdaptiveConcurrencyController
 from package.api.mitsui import DETAIL_PARARELL_LIMIT
 from package.models.evaluation import PropertyEvaluation
 from package.site_registry import SiteRegistry
@@ -514,8 +515,7 @@ def main():
     task_index = args.task_index if args.task_index is not None else env_index
     task_count = args.task_count if args.task_count is not None else (env_count if env_count > 1 else 8)
 
-    cloud_concurrency_env = os.getenv("CLOUD_DETAIL_CONCURRENCY")
-    default_concurrency = int(cloud_concurrency_env) if cloud_concurrency_env and cloud_concurrency_env.isdigit() else DETAIL_PARARELL_LIMIT
+    default_concurrency = AdaptiveConcurrencyController.get_effective_concurrency(company=args.company)
     concurrency = args.concurrency if args.concurrency is not None else default_concurrency
 
     url_list = [u.strip() for u in args.urls.split(",") if u.strip()] if args.urls else None

@@ -127,18 +127,22 @@ def resolve_company_domain_concurrency(
     weak_domain_concurrency: int = DEFAULT_WEAK_DOMAIN_CONCURRENCY,
     playwright_concurrency: int = DEFAULT_PLAYWRIGHT_CONCURRENCY,
 ) -> int:
-    """Resolve per-company concurrency cap (strong: 3, weak/Playwright: 2, fragile/ietan: 1)."""
+    """Resolve per-company concurrency cap using AdaptiveConcurrencyController SSOT with legacy fallbacks."""
     strong_limit = max(1, domain_concurrency)
     weak_limit = max(1, min(strong_limit, max(1, weak_domain_concurrency)))
     pw_limit = max(1, min(strong_limit, max(1, playwright_concurrency)))
     comp = (company or "").strip().lower()
+    throttled = AdaptiveConcurrencyController.is_throttled()
+    ssot_cap = AdaptiveConcurrencyController.SITE_CONCURRENCY_CAPS.get(comp)
+    if ssot_cap is not None:
+        return min(ssot_cap, AdaptiveConcurrencyController.THROTTLED_CONCURRENCY) if throttled else ssot_cap
     if comp in SINGLE_CONCURRENCY_COMPANIES:
         return 1
     if comp in PLAYWRIGHT_HEAVY_COMPANIES:
-        return pw_limit
+        return min(pw_limit, AdaptiveConcurrencyController.THROTTLED_CONCURRENCY) if throttled else pw_limit
     if comp in STRONG_STATIC_COMPANIES:
-        return strong_limit
-    return weak_limit
+        return min(strong_limit, AdaptiveConcurrencyController.THROTTLED_CONCURRENCY) if throttled else strong_limit
+    return min(weak_limit, AdaptiveConcurrencyController.THROTTLED_CONCURRENCY) if throttled else weak_limit
 _TRANSIENT_DB_ERROR_TOKENS = (
     "2002",
     "2003",
