@@ -19,9 +19,43 @@ realestateSettings.configure()
 
 from package.models.evaluation import PropertyEvaluation
 from package.ml.constants import EVAL_DB_WRITE_BATCH_SIZE
-from package.ml.predict import bulk_predict_first_stage
+from package.ml.evaluation.record_builder import apply_stage1_prediction_fields
+from package.ml.predict import bulk_predict_first_stage, bulk_predict_first_stage_with_p10
+
+_DEFAULT_BULK_PREDICT = bulk_predict_first_stage
+_REEVAL_UPDATE_FIELDS = [
+    "first_stage_predicted_price",
+    "first_stage_p10_price",
+    "prediction_uncertainty_ratio",
+    "p10_discount_pct",
+    "is_anomaly",
+    "anomaly_reason",
+    "is_first_stage_passed",
+]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
+
+
+def _reevaluate_chunk(chunk, batch_size: int = EVAL_DB_WRITE_BATCH_SIZE) -> int:
+    chunk_evs = [p[0] for p in chunk]
+    chunk_items = [p[1] for p in chunk]
+    if bulk_predict_first_stage is _DEFAULT_BULK_PREDICT:
+        pred_prices, p10_prices = bulk_predict_first_stage_with_p10(chunk_items)
+    else:
+        pred_prices = bulk_predict_first_stage(chunk_items)
+        p10_prices = [None] * len(pred_prices)
+
+    for ev, item, pred_p, p10_p in zip(chunk_evs, chunk_items, pred_prices, p10_prices):
+        ask_p = float(item.price) / 10000.0 if getattr(item, "price", None) else 0.0
+        apply_stage1_prediction_fields(ev, ask_p, pred_p, p10_p, prop=item)
+
+    PropertyEvaluation.objects.bulk_update(
+        chunk_evs,
+        _REEVAL_UPDATE_FIELDS,
+        batch_size=batch_size,
+    )
+    return len(chunk)
+
 
 def fast_reevaluate():
     logging.info("🚀 Starting Fast Vectorized Re-evaluation on PropertyEvaluation records...")
@@ -84,20 +118,7 @@ def fast_reevaluate():
                 
         # 500件単位で一括推論 & 一括更新
         for i in range(0, len(paired), BATCH_SIZE):
-            chunk = paired[i:i + BATCH_SIZE]
-            chunk_evs = [p[0] for p in chunk]
-            chunk_items = [p[1] for p in chunk]
-            
-            # ベクトル化高速推論
-            pred_prices = bulk_predict_first_stage(chunk_items)
-            
-            for ev, item, pred_p in zip(chunk_evs, chunk_items, pred_prices):
-                ev.first_stage_predicted_price = pred_p
-                ask_p = float(item.price) / 10000.0 if getattr(item, "price", None) else 0.0
-                ev.is_first_stage_passed = (pred_p > 0 and ask_p > 0 and pred_p >= ask_p)
-                
-            PropertyEvaluation.objects.bulk_update(chunk_evs, ["first_stage_predicted_price", "is_first_stage_passed"], batch_size=BATCH_SIZE)
-            total_updated += len(chunk)
+            total_updated += _reevaluate_chunk(paired[i:i + BATCH_SIZE], batch_size=BATCH_SIZE)
             
         logging.info(f"  Updated {model_class.__name__}: {len(paired):,} records. (Total updated: {total_updated:,}/{total_evals:,})")
         sys.stdout.flush()

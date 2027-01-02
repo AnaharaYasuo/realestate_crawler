@@ -473,3 +473,24 @@ Precision（本番ピックアップ品質）と Recall（Stage 1 境界・取�
    - `resolve_station_straight_distance_m(row)` を追加し、`station_straight_distance_m` 未設定時でも `latitude` / `longitude` と `station_lat` / `station_lng` が存在すれば Haversine 直線距離（m）を算出して `detect_walk_distance_mismatch()` を実効化する。
 3. **極端割高ピックアップ遮断 (`package/ml/pickup_quality_guard.py`)**:
    - `detect_extreme_overpriced_pickup(row)` を追加し、`primary_pickup_track == "high_cf"` を除く物件で `p10_discount_pct < -50.0` または `price_man > predicted_price_man * 1.3` を `extreme_overpriced_pickup` として遮断する（Golden Set `WATCH` 3/3 保持）。
+
+---
+
+## 24. 補助一次評価経路の P10 基準・異常値除外 SSOT 統一仕様 (Issue #2933)
+
+通常スケジュール外・既定無効の以下 3 経路に残存していた旧一次合否ルール（点予測 `pred >= ask`・異常値未除外）を共通ヘルパー `apply_stage1_prediction_fields()` へ統一し、全評価経路で 100% 同一の P10 基準・異常値除外 SSOT を強制する：
+
+1. **共通ヘルパー (`package/ml/evaluation/record_builder.py`)**:
+   - `_evaluate_anomaly_for_eval(ev, prop)` および `apply_stage1_prediction_fields(ev, asking_price_man, price_stage1, p10_stage1=None, prop=None)` を定義する。
+   - `first_stage_predicted_price` / `first_stage_p10_price` / `prediction_uncertainty_ratio` / `p10_discount_pct` を設定し、`prop` 指定時は `evaluate_property_anomaly(prop, ev)` の結果（`is_anomaly` / `anomaly_reason`）を反映したうえで、`is_anomaly=True` なら `is_first_stage_passed = False` を強制し、非異常なら `_check_first_stage_passed(asking_price_man, price_stage1, p10_dec)` で判定する。
+
+2. **インライン一次評価 (`package/api/api.py:_run_stage1_eval`)**:
+   - `_predict_inline_stage1_with_p10()` を追加し、既定 `predict_first_stage` 利用時は `bulk_predict_first_stage_with_p10([item])` を呼び出して `first_stage_p10_price` / `prediction_uncertainty_ratio` を永続化する（カスタム `predict_first_stage` 注入互換を維持）。
+   - `populate_evaluation_ssot_fields()` 実行後に `is_anomaly=True` の場合は `is_first_stage_passed = False` を強制保存し、返り値も `bool(eval_record.is_first_stage_passed)` を返す。
+
+3. **手動再評価スクリプト (`scripts/ops/fast_reevaluate_evaluations.py`)**:
+   - チャンク処理ヘルパー `_reevaluate_chunk()` を抽出し、`bulk_predict_first_stage_with_p10` と `apply_stage1_prediction_fields()` を用いて `first_stage_predicted_price` / `first_stage_p10_price` / `prediction_uncertainty_ratio` / `p10_discount_pct` / `is_anomaly` / `anomaly_reason` / `is_first_stage_passed` を一括更新する（`EVAL_DB_WRITE_BATCH_SIZE` と既存モック互換を維持）。
+
+4. **異常予測修復スクリプト (`scripts/maintenance/repair_anomalous_predictions.py`)**:
+   - `bulk_predict_first_stage` 未パッチ時は `bulk_predict_first_stage_with_p10()` を呼び出し、`apply_stage1_prediction_fields()` を通じて上記 7 列を含む更新を適用する（既存テストの `bulk_predict_first_stage` パッチ互換を維持）。
+

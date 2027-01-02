@@ -17,14 +17,20 @@ import realestateSettings
 realestateSettings.configure()
 
 from package.ml.constants import EVAL_DB_WRITE_BATCH_SIZE
+from package.ml.evaluation.record_builder import apply_stage1_prediction_fields
 from package.ml.investment_evaluator import evaluate_investment_property
-from package.ml.predict import bulk_predict_first_stage
+from package.ml.predict import (
+    bulk_predict_first_stage,
+    bulk_predict_first_stage_with_p10,
+)
 from package.models.evaluation import PropertyEvaluation
 from scripts.ops.send_recommendations import (
     batch_resolve_properties,
     is_investment_type,
     normalize_asking_price_man,
 )
+
+_DEFAULT_BULK_PREDICT = bulk_predict_first_stage
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -59,6 +65,14 @@ def find_all_anomalous_evaluation_records() -> list[tuple[Any, Any]]:
     logger.info(f"Found {len(anomalous):,} anomalous evaluation records across all companies.")
     return anomalous
 
+def _predict_repair_chunk_with_p10(chunk_props: list[Any]) -> tuple[list[Any], list[Any]]:
+    if bulk_predict_first_stage is _DEFAULT_BULK_PREDICT:
+        preds, p10s = bulk_predict_first_stage_with_p10(chunk_props)
+        return list(preds), list(p10s)
+    preds = list(bulk_predict_first_stage(chunk_props))
+    return preds, [None] * len(preds)
+
+
 def repair_anomalous_records(anomalous_pairs: list[tuple[Any, Any]]) -> int:
     """異常レコードを最新モデルで一括再推論・更新"""
     if not anomalous_pairs:
@@ -73,18 +87,22 @@ def repair_anomalous_records(anomalous_pairs: list[tuple[Any, Any]]) -> int:
         chunk_evs = [pair[0] for pair in chunk]
         chunk_props = [pair[1] for pair in chunk]
         
-        preds = bulk_predict_first_stage(chunk_props)
+        preds, p10s = _predict_repair_chunk_with_p10(chunk_props)
         
-        for ev, prop, pred_price in zip(chunk_evs, chunk_props, preds):
-            ev.first_stage_predicted_price = pred_price
+        for ev, prop, pred_price, p10_price in zip(chunk_evs, chunk_props, preds, p10s):
             ask_man = normalize_asking_price_man(prop.price)
-            ev.is_first_stage_passed = bool(pred_price > 0 and ask_man > 0 and pred_price >= ask_man)
+            apply_stage1_prediction_fields(ev, ask_man, pred_price, p10_price, prop=prop)
             
             if is_investment_type(ev.property_type):
                 evaluate_investment_property(prop, ev)
                 
         update_fields = [
             "first_stage_predicted_price",
+            "first_stage_p10_price",
+            "prediction_uncertainty_ratio",
+            "p10_discount_pct",
+            "is_anomaly",
+            "anomaly_reason",
             "is_first_stage_passed",
             "total_investment_score",
             "investment_score",
