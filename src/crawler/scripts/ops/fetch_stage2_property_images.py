@@ -547,37 +547,60 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _resolve_targets_for_main(args: argparse.Namespace) -> list[PropertyEvaluation]:
-    if args.use_queue:
-        storage = get_storage_manager()
+def resolve_target_evaluations_with_queue(
+    *,
+    site_scope: str = "all",
+    stage1_limit: int = DEFAULT_STAGE1_LIMIT,
+    normal_sample_limit: int = DEFAULT_NORMAL_SAMPLE_LIMIT,
+    use_queue: bool = True,
+    storage: Any = None,
+    queue_gcs_key: str = DEFAULT_STAGE2_CANDIDATE_QUEUE_KEY,
+) -> list[PropertyEvaluation]:
+    """GCS 候補キューから対象評価レコードを取得し、未存在時は会社別分割クエリへフォールバックする。"""
+    if use_queue:
+        queue_storage = storage or get_storage_manager()
         queued = load_target_evaluations_from_queue(
-            storage,
-            site_scope=args.site_scope,
-            stage1_limit=args.limit,
-            normal_sample_limit=args.normal_sample_limit,
-            gcs_key=args.queue_gcs_key,
+            queue_storage,
+            site_scope=site_scope,
+            stage1_limit=stage1_limit,
+            normal_sample_limit=normal_sample_limit,
+            gcs_key=queue_gcs_key,
         )
         if queued is not None:
-            logger.info("Loaded %d target evaluations from GCS queue (%s)", len(queued), args.queue_gcs_key)
+            logger.info("Loaded %d target evaluations from GCS queue (%s)", len(queued), queue_gcs_key)
             return queued
-        logger.warning("GCS queue not found (%s); falling back to per-company split query", args.queue_gcs_key)
-        companies = sorted(LOCAL_IMAGE_FETCH_COMPANIES) if args.site_scope == "local" else sorted(
-            {
-                str(co).strip().lower()
-                for co in PropertyEvaluation.objects.values_list("company", flat=True).distinct()
-                if co and matches_site_scope(co, args.site_scope)
-            }
+        logger.warning("GCS queue not found (%s); falling back to per-company split query", queue_gcs_key)
+        companies = (
+            sorted(LOCAL_IMAGE_FETCH_COMPANIES)
+            if site_scope == "local"
+            else sorted(
+                {
+                    str(co).strip().lower()
+                    for co in PropertyEvaluation.objects.values_list("company", flat=True).distinct()
+                    if co and matches_site_scope(co, site_scope)
+                }
+            )
         )
         s1_ids, norm_ids = select_target_ids_by_company(
             companies,
-            stage1_limit=args.limit,
-            normal_sample_limit=args.normal_sample_limit,
+            stage1_limit=stage1_limit,
+            normal_sample_limit=normal_sample_limit,
         )
         return _fetch_evaluations_by_ids(s1_ids + norm_ids)
     return select_target_evaluations(
+        site_scope=site_scope,
+        stage1_limit=stage1_limit,
+        normal_sample_limit=normal_sample_limit,
+    )
+
+
+def _resolve_targets_for_main(args: argparse.Namespace) -> list[PropertyEvaluation]:
+    return resolve_target_evaluations_with_queue(
         site_scope=args.site_scope,
         stage1_limit=args.limit,
         normal_sample_limit=args.normal_sample_limit,
+        use_queue=bool(args.use_queue),
+        queue_gcs_key=args.queue_gcs_key,
     )
 
 

@@ -163,6 +163,7 @@ resource "google_cloud_scheduler_job" "teacher_sheet_export_daily_trigger" {
 
   depends_on = [
     google_project_service.enabled_services,
-    google_cloud_run_v2_job.teacher_sheet_export_job
+    google_cloud_run_v2_job.teacher_sheet_export_job,
+    google_cloud_run_v2_job_iam_member.teacher_sheet_export_run_invoker
   ]
 }
