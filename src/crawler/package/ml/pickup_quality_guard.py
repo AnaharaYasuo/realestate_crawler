@@ -21,8 +21,10 @@ MIN_MANSION_PICKUP_NET_YIELD_PCT = 5.0
 MIN_INVEST_PICKUP_NET_YIELD_PCT = 6.5
 MIN_HIGH_CF_STATION_VOLUME = 5000
 MIN_PRICE_TO_SEKISAN_RATIO = 0.25
+MAX_BUILDING_ML_TO_PRICE_RATIO = 2.0
 WALK_METERS_PER_MIN = 80.0
 WALK_DISTANCE_MISMATCH_FACTOR = 1.4
+_WOOD_STRUCTURES: frozenset[str] = frozenset({"W", "木造"})
 
 _HIDDEN_LEASEHOLD_KEYWORDS: tuple[str, ...] = (
     "定期借地",
@@ -103,6 +105,11 @@ def has_anomalous_dscr_or_area(row: Any) -> str | None:
         return f"anomalous_dscr({dscr:.2f})"
 
     ptype = str(_get(row, "property_type", "") or "").lower()
+    if ptype == "mansion":
+        structure = str(_get(row, "structure", "") or "").strip().upper()
+        if structure in _WOOD_STRUCTURES:
+            return "anomalous_mansion_wood_structure"
+
     if ptype in _INVEST_APARTMENT_TYPES:
         land_m2 = _to_float(_get(row, "land_area_m2", None))
         bldg_m2 = _to_float(_get(row, "building_area_m2", None))
@@ -197,6 +204,26 @@ def detect_extreme_below_sekisan_risk(row: Any) -> str | None:
     return None
 
 
+def detect_extreme_ml_overestimate_risk(
+    row: Any,
+    *,
+    max_ml_to_price_ratio: float = MAX_BUILDING_ML_TO_PRICE_RATIO,
+) -> str | None:
+    """建物種別 (tochi 以外) で ML 予測価格が売出価格の 2.0 倍を超える暴走予測を検知する (Issue #2927)。"""
+    ptype = str(_get(row, "property_type", "") or "").strip().lower()
+    if ptype == "tochi":
+        return None
+    price = _to_float(_get(row, "price_man", None))
+    pred = _to_float(_get(row, "predicted_price_man", None))
+    if pred is None:
+        pred = _to_float(_get(row, "ml_predicted_price_man", None))
+    if price is not None and pred is not None and price > 0 and pred > 0:
+        ratio = pred / price
+        if ratio > max_ml_to_price_ratio:
+            return f"extreme_ml_overestimate({ratio:.2f}x)"
+    return None
+
+
 def detect_pickup_quality_exclusion(
     row: Any,
     *,
@@ -224,6 +251,10 @@ def detect_pickup_quality_exclusion(
     below_sekisan = detect_extreme_below_sekisan_risk(row)
     if below_sekisan:
         return below_sekisan
+
+    ml_overestimate = detect_extreme_ml_overestimate_risk(row)
+    if ml_overestimate:
+        return ml_overestimate
 
     walk_mismatch = detect_walk_distance_mismatch(
         _to_float(_get(row, "walk_min", None)),

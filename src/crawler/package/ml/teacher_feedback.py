@@ -185,6 +185,7 @@ def _format_access_summary(row: Any) -> str:
 
 def _collect_spec_parts(row: Any) -> list[str]:
     parts: list[str] = []
+    ptype = str(_get_attr(row, "property_type", "") or "").strip().lower()
     structure = str(_get_attr(row, "structure", "") or "").strip()
     age = _to_int_or_none(_get_attr(row, "age_years", None))
     units = _to_int_or_none(_get_attr(row, "units", None))
@@ -194,7 +195,7 @@ def _collect_spec_parts(row: Any) -> list[str]:
 
     if structure:
         parts.append(f"構造:{structure}")
-    if age is not None:
+    if age is not None and ptype != "tochi":
         parts.append(f"築{age}年")
     if units is not None and units > 0:
         parts.append(f"総戸数{units}戸")
