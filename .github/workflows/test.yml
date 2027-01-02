@@ -185,26 +185,47 @@ jobs:
       matrix:
         include:
           - group: unit
-            name: Unit Tests (1/3)
+            name: Unit Tests (1/6)
             category: unit
             needs_db: false
             direct_runner: true
             write_cache: true
-            command: python src/crawler/scripts/ops/run_unit_shard.py --shard 1/3
+            command: python src/crawler/scripts/ops/run_unit_shard.py --shard 1/6
           - group: unit-2
-            name: Unit Tests (2/3)
+            name: Unit Tests (2/6)
             category: unit
             needs_db: false
             direct_runner: true
             write_cache: false
-            command: python src/crawler/scripts/ops/run_unit_shard.py --shard 2/3
+            command: python src/crawler/scripts/ops/run_unit_shard.py --shard 2/6
           - group: unit-3
-            name: Unit Tests (3/3)
+            name: Unit Tests (3/6)
             category: unit
             needs_db: false
             direct_runner: true
             write_cache: false
-            command: python src/crawler/scripts/ops/run_unit_shard.py --shard 3/3
+            command: python src/crawler/scripts/ops/run_unit_shard.py --shard 3/6
+          - group: unit-4
+            name: Unit Tests (4/6)
+            category: unit
+            needs_db: false
+            direct_runner: true
+            write_cache: false
+            command: python src/crawler/scripts/ops/run_unit_shard.py --shard 4/6
+          - group: unit-5
+            name: Unit Tests (5/6)
+            category: unit
+            needs_db: false
+            direct_runner: true
+            write_cache: false
+            command: python src/crawler/scripts/ops/run_unit_shard.py --shard 5/6
+          - group: unit-6
+            name: Unit Tests (6/6)
+            category: unit
+            needs_db: false
+            direct_runner: true
+            write_cache: false
+            command: python src/crawler/scripts/ops/run_unit_shard.py --shard 6/6
           - group: integration
             name: Integration Tests
             category: integration
@@ -280,7 +301,7 @@ jobs:
 
       - name: Set up Python (direct runner)
         if: ${{ steps.gate.outputs.run == 'true' && matrix.direct_runner }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.14'
           cache: 'pip'
@@ -289,9 +310,10 @@ jobs:
       - name: Install system and Python dependencies (direct runner)
         if: ${{ steps.gate.outputs.run == 'true' && matrix.direct_runner }}
         run: |
+          sudo ln -sf /bin/bash /bin/sh
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends pkg-config default-libmysqlclient-dev libgomp1 libglib2.0-0 libatomic1
-          pip install --prefer-binary -r src/crawler/requirements.txt
+          pip install --prefer-binary -r src/crawler/requirements.txt filelock
 
       - name: Set up Docker Buildx
         if: ${{ steps.gate.outputs.run == 'true' && !matrix.direct_runner }}
@@ -328,6 +350,11 @@ jobs:
           PYTHONPATH: src/crawler
           PYTHONDONTWRITEBYTECODE: '1'
           PYTHONUNBUFFERED: '1'
+          STORAGE_BACKEND: minio
+          STORAGE_ENDPOINT: http://minio:9000
+          STORAGE_ACCESS_KEY: minioadmin
+          STORAGE_SECRET_KEY: minioadmin
+          STORAGE_BUCKET: realestate-images
         run: ${{ matrix.command }}
 
       - name: Stop containers

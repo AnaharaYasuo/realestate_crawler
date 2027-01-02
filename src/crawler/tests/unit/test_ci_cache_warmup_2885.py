@@ -25,7 +25,7 @@ def test_test_yml_unit_shards_use_direct_runner_and_push_only_cache_to():
     wf = yaml.safe_load(path.read_text(encoding="utf-8"))
     includes = wf["jobs"]["test-matrix"]["strategy"]["matrix"]["include"]
     unit_jobs = [item for item in includes if item.get("category") == "unit"]
-    assert len(unit_jobs) == 3
+    assert len(unit_jobs) == 6
     for item in unit_jobs:
         assert item.get("direct_runner") is True
         assert "docker compose exec" not in item["command"]
@@ -36,5 +36,6 @@ def test_test_yml_unit_shards_use_direct_runner_and_push_only_cache_to():
     assert "!matrix.direct_runner" in build_step["if"]
 
     setup_py = next(s for s in steps if str(s.get("uses", "")).startswith("actions/setup-python@"))
+    assert setup_py["uses"] == "actions/setup-python@v7"
     assert setup_py["with"]["python-version"] == "3.14"
     assert setup_py["with"]["cache"] == "pip"

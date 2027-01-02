@@ -166,6 +166,6 @@
 - **対策**:
   1. **`.github/workflows/cache-warmup.yml` の追加**: `push: branches: [master]`（`Dockerfile` / `src/crawler/pyproject.toml` / `src/crawler/poetry.lock` / 自身の変更時）および `workflow_dispatch` で `refs/heads/master` 上に `scope=app` の GHA キャッシュを保存する。
   2. **PR からの `cache-to` 書き込み抑止**: `test.yml` の `cache-to` は `matrix.write_cache && github.event_name == 'push'` 時のみに限定する。
-  3. **ユニットテストのランナー直接実行化**: `Unit Tests (1/3〜3/3)` に `direct_runner: true` を設定し、`actions/setup-python@v5`（Python 3.14, `cache: 'pip'`）を用いてランナー上で直接 `run_unit_shard.py` を実行する（Docker Buildx・イメージビルド・コンテナ起動/停止をスキップ）。
+  3. **ユニットテストのランナー直接実行化・6シャード細分化**: `Unit Tests (1/6〜6/6)` に `direct_runner: true` を設定し、`actions/setup-python@v7`（Python 3.14, `cache: 'pip'`）を用いてランナー上で直接 `run_unit_shard.py` を実行する（Docker Buildx・イメージビルド・コンテナ起動/停止をスキップ）。Dockerfile/docker-compose 互換のため、`ln -sf /bin/bash /bin/sh`、`filelock` の導入、`STORAGE_BACKEND=minio` 等のデフォルト環境変数を揃える。
 - **検証**: `src/crawler/tests/unit/test_ci_cache_warmup_2885.py` にて上記構成を機械的に検証する。
 
