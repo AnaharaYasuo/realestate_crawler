@@ -118,6 +118,7 @@ class AdaptiveConcurrencyController:
         "totate": 4,
         "smtrc": 2,
         "kenbiya": 1,
+        "ietan": 1,
     }
 
     @classmethod

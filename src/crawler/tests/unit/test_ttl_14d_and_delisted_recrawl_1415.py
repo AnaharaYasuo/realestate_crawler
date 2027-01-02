@@ -1166,8 +1166,9 @@ class TestIssue1430SiteSpecificConcurrencyLimits:
         args = parser.parse_args([])
         assert args.weak_domain_concurrency == 2
 
-        # High-capacity portal / top-4 major brokers -> 3
-        for strong in ("homes", "mitsui", "sumifu", "tokyu", "nomura"):
+        # High-capacity sites use AdaptiveConcurrencyController.SITE_CONCURRENCY_CAPS SSOT (Issue #2906)
+        expected_strong = {"homes": 3, "mitsui": 8, "sumifu": 8, "tokyu": 4, "nomura": 8}
+        for strong, expected in expected_strong.items():
             assert (
                 ttl_recrawl.resolve_company_domain_concurrency(
                     strong,
@@ -1175,7 +1176,7 @@ class TestIssue1430SiteSpecificConcurrencyLimits:
                     weak_domain_concurrency=2,
                     playwright_concurrency=2,
                 )
-                == 3
+                == expected
             )
 
         # Weak / slower servers -> 2
@@ -1201,8 +1202,9 @@ class TestIssue1430SiteSpecificConcurrencyLimits:
             == 1
         )
 
-        # Playwright sites -> capped by playwright_concurrency (2)
-        for pw in ("athome", "mizuho", "sekisui", "smtrc", "kenbiya"):
+        # Playwright sites -> capped by SITE_CONCURRENCY_CAPS (kenbiya=1, smtrc=2) or playwright_concurrency (2)
+        expected_pw = {"athome": 2, "mizuho": 2, "sekisui": 2, "smtrc": 2, "kenbiya": 1}
+        for pw, expected in expected_pw.items():
             assert (
                 ttl_recrawl.resolve_company_domain_concurrency(
                     pw,
@@ -1210,7 +1212,7 @@ class TestIssue1430SiteSpecificConcurrencyLimits:
                     weak_domain_concurrency=2,
                     playwright_concurrency=2,
                 )
-                == 2
+                == expected
             )
 
     @pytest.mark.asyncio
