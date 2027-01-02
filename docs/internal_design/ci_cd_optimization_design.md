@@ -157,3 +157,15 @@
   - `build_live_parallel_plan()` はバケット構築後、`CRAWL_LIVE_STATIC_SHARD=k/n` があれば静的ジョブを `index % n == k - 1` で絞り込み（空なら静的バケットを生成しない）、`CRAWL_LIVE_BUCKETS` があればラベル一致のバケットのみ残す。
   - 不正値（未知ラベル、`k/n` 形式違反、`k` が範囲外）は `ValueError` を送出し、CI の設定ミスを即時 FAIL させる（無言で 0 件実行・成功にしない）。
   - 検証: `tests/unit/test_live_parallel.py` で、CI 4 分割の対象ジョブ和集合が `CRAWL_JOBS` 全件と重複なく一致することを検証する。
+
+## 4. ユニットテストのランナー直接実行化と master キャッシュウォームアップ (Issue #2885)
+- **課題**:
+  - `test.yml` は `pull_request: [main, master]` と `push: [production]` のみをトリガーとしていたため、デフォルトブランチ (`refs/heads/master`) 上に `index-app` Docker キャッシュが 0 件となり、新規 PR でキャッシュヒットしていなかった。
+  - さらに PR ごとに `cache-to: type=gha,mode=max,scope=app` が実行され、リポジトリ上限 10GB 付近（9.48 GB）を圧迫していた。
+  - `Unit Tests (1/3〜3/3)` の約 55%（143〜279秒/シャード）が Docker ビルドに消費されていた。
+- **対策**:
+  1. **`.github/workflows/cache-warmup.yml` の追加**: `push: branches: [master]`（`Dockerfile` / `src/crawler/pyproject.toml` / `src/crawler/poetry.lock` / 自身の変更時）および `workflow_dispatch` で `refs/heads/master` 上に `scope=app` の GHA キャッシュを保存する。
+  2. **PR からの `cache-to` 書き込み抑止**: `test.yml` の `cache-to` は `matrix.write_cache && github.event_name == 'push'` 時のみに限定する。
+  3. **ユニットテストのランナー直接実行化**: `Unit Tests (1/3〜3/3)` に `direct_runner: true` を設定し、`actions/setup-python@v5`（Python 3.14, `cache: 'pip'`）を用いてランナー上で直接 `run_unit_shard.py` を実行する（Docker Buildx・イメージビルド・コンテナ起動/停止をスキップ）。
+- **検証**: `src/crawler/tests/unit/test_ci_cache_warmup_2885.py` にて上記構成を機械的に検証する。
+
