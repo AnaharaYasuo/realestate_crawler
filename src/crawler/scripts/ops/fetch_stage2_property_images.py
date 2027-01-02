@@ -115,10 +115,18 @@ def compress_image_to_jpeg(
         return None
 
 
-def _http_get_result(url: str, *, timeout: int = _HTTP_TIMEOUT_SEC) -> FetchResult:
+def _http_get_result(
+    url: str,
+    *,
+    timeout: int = _HTTP_TIMEOUT_SEC,
+    referer: str | None = None,
+) -> FetchResult:
     if not url or not url.startswith(("http://", "https://")):
         return FetchResult(data=None, error="invalid_url")
-    req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+    headers = {"User-Agent": _USER_AGENT}
+    if referer:
+        headers["Referer"] = referer
+    req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
             return FetchResult(data=resp.read(), status_code=getattr(resp, "status", 200))
@@ -130,8 +138,13 @@ def _http_get_result(url: str, *, timeout: int = _HTTP_TIMEOUT_SEC) -> FetchResu
         return FetchResult(data=None, error=f"{type(exc).__name__}: {exc}")
 
 
-def _http_get_bytes(url: str, *, timeout: int = _HTTP_TIMEOUT_SEC) -> bytes | None:
-    return _http_get_result(url, timeout=timeout).data
+def _http_get_bytes(
+    url: str,
+    *,
+    timeout: int = _HTTP_TIMEOUT_SEC,
+    referer: str | None = None,
+) -> bytes | None:
+    return _http_get_result(url, timeout=timeout, referer=referer).data
 
 
 def _coerce_fetch_result(raw: Any) -> FetchResult:
@@ -194,9 +207,9 @@ def _fetch_kenbiya_html_via_parser(url: str) -> FetchResult:
         return FetchResult(data=None, error=f"{type(exc).__name__}: {exc}")
 
 
-def _call_fetcher(fetcher: Any, url: str) -> FetchResult:
+def _call_fetcher(fetcher: Any, url: str, *, referer: str | None = None) -> FetchResult:
     if fetcher is _http_get_bytes:
-        return _http_get_result(url)
+        return _http_get_result(url, referer=referer)
     return _coerce_fetch_result(fetcher(url))
 
 
@@ -268,7 +281,7 @@ def build_image_storage_path(eval_obj: PropertyEvaluation, index: int, image_url
     return f"properties/{company}/eval_{eval_obj.id}/{index:02d}_{url_hash}.jpg"
 
 
-def _save_candidate_images(
+def _save_candidate_images_with_status(
     eval_obj: PropertyEvaluation,
     candidates: list[dict[str, str]],
     *,
@@ -276,14 +289,18 @@ def _save_candidate_images(
     max_side: int,
     quality: int,
     http_fetcher: Any,
-) -> tuple[int, str]:
+) -> tuple[int, str, bool]:
     saved = 0
     last_fetch_error = ""
+    not_found_count = 0
+    referer = (eval_obj.property_url or "").strip() or None
     for idx, entry in enumerate(candidates):
         img_url = str(entry.get("url") or "").strip()
-        fetch_res = _call_fetcher(http_fetcher, img_url)
+        fetch_res = _call_fetcher(http_fetcher, img_url, referer=referer)
         if not fetch_res.data:
             last_fetch_error = fetch_res.error or "empty_image"
+            if fetch_res.status_code in _DELISTED_HTTP_STATUSES:
+                not_found_count += 1
             continue
         compressed = compress_image_to_jpeg(fetch_res.data, max_side=max_side, quality=quality)
         if not compressed:
@@ -303,7 +320,47 @@ def _save_candidate_images(
             },
         )
         saved += 1
+    all_not_found = bool(candidates) and not_found_count == len(candidates)
+    return saved, last_fetch_error, all_not_found
+
+
+def _save_candidate_images(
+    eval_obj: PropertyEvaluation,
+    candidates: list[dict[str, str]],
+    *,
+    image_storage: Any,
+    max_side: int,
+    quality: int,
+    http_fetcher: Any,
+) -> tuple[int, str]:
+    saved, last_fetch_error, _all_not_found = _save_candidate_images_with_status(
+        eval_obj,
+        candidates,
+        image_storage=image_storage,
+        max_side=max_side,
+        quality=quality,
+        http_fetcher=http_fetcher,
+    )
     return saved, last_fetch_error
+
+
+def _handle_zero_saved_images(
+    eval_obj: PropertyEvaluation,
+    *,
+    http_fetcher: Any,
+    last_fetch_error: str,
+    all_not_found: bool,
+) -> None:
+    prop_url = (eval_obj.property_url or "").strip()
+    if all_not_found and prop_url:
+        probe = _call_html_fetcher(http_fetcher, prop_url)
+        if probe.status_code in _DELISTED_HTTP_STATUSES:
+            mark_evaluation_delisted(eval_obj, reason=probe.error or f"http_{probe.status_code}")
+            return
+    if last_fetch_error:
+        mark_evaluation_fetch_failed(eval_obj, reason=last_fetch_error)
+    else:
+        mark_evaluation_no_images_completed(eval_obj)
 
 
 def fetch_and_store_images_for_evaluation(
@@ -332,7 +389,7 @@ def fetch_and_store_images_for_evaluation(
     if dry_run:
         return len(candidates)
 
-    saved, last_fetch_error = _save_candidate_images(
+    saved, last_fetch_error, all_not_found = _save_candidate_images_with_status(
         eval_obj,
         candidates,
         image_storage=image_storage,
@@ -341,10 +398,12 @@ def fetch_and_store_images_for_evaluation(
         http_fetcher=http_fetcher,
     )
     if saved == 0:
-        if last_fetch_error:
-            mark_evaluation_fetch_failed(eval_obj, reason=last_fetch_error)
-        else:
-            mark_evaluation_no_images_completed(eval_obj)
+        _handle_zero_saved_images(
+            eval_obj,
+            http_fetcher=http_fetcher,
+            last_fetch_error=last_fetch_error,
+            all_not_found=all_not_found,
+        )
     return saved
 
 
@@ -381,8 +440,12 @@ def mark_evaluation_no_images_completed(eval_obj: PropertyEvaluation) -> None:
     """正常応答（200）で元サイトに取得可能な写真が 0 枚と確定した物件を無画像完了状態へ遷移させる。"""
     _update_visual_ext(eval_obj, {"image_fetch_status": "no_images"})
     eval_obj.analysis_status = DELIVERABLE_ANALYSIS_STATUS
+    update_fields = ["visual_extended_attributes", "analysis_status"]
+    if hasattr(eval_obj, "analyzed_at"):
+        eval_obj.analyzed_at = timezone.now()
+        update_fields.append("analyzed_at")
     if hasattr(eval_obj, "save"):
-        eval_obj.save(update_fields=["visual_extended_attributes", "analysis_status"])
+        eval_obj.save(update_fields=update_fields)
 
 
 def _apply_site_scope_filter(queryset: Any, site_scope: str) -> Any:

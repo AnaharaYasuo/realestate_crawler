@@ -34,12 +34,14 @@ def _bad_response():
 
 
 def test_default_recommend_model_is_gemini_flash_lite_latest(monkeypatch):
-    # Issue #1782: gemini-flash-lite-latest をプライマリとし、廃止モデルを除外した段階的フォールバックへ統一
+    # Issue #1782 / #2864: v1 安定の gemini-3.5-flash-lite をプライマリとし、廃止/v1非対応エイリアスを除外
     monkeypatch.delenv("GEMINI_RECOMMEND_MODEL", raising=False)
-    assert rg.DEFAULT_RECOMMEND_MODEL == "gemini-flash-lite-latest"
+    assert rg.DEFAULT_RECOMMEND_MODEL == "gemini-3.5-flash-lite"
     assert "gemini-2.5-flash" not in rg.FALLBACK_MODELS
     assert "gemini-2.5-flash-lite" not in rg.FALLBACK_MODELS
     assert "gemini-3.5-flash" not in rg.FALLBACK_MODELS
+    assert "gemini-flash-lite-latest" not in rg.FALLBACK_MODELS
+    assert "gemini-flash-latest" not in rg.FALLBACK_MODELS
     assert rg.DEFAULT_RECOMMEND_MODEL not in rg.FALLBACK_MODELS
 
 

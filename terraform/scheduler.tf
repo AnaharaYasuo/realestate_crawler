@@ -63,11 +63,11 @@ resource "google_cloud_scheduler_job" "ml_pipeline_daily_trigger" {
   ]
 }
 
-# Cloud Scheduler Job for Stage 2 Image Fetch (Cloud Sites) & Gemini Batch API Pipeline (Issue #2812)
-# Runs daily at 07:30 JST (22:30 UTC), after local 07:00 JST fetch and 05:10 JST ML pipeline
+# Cloud Scheduler Job for Stage 2 Image Fetch (Cloud Sites) & Gemini Batch API Pipeline (Issue #2812, #2864)
+# Runs daily at 07:40 JST (22:40 UTC), after 07:30 JST teacher export and 05:10 JST ML pipeline
 resource "google_cloud_scheduler_job" "stage2_image_batch_daily_trigger" {
   name             = "realestate-stage2-image-batch-daily-${var.environment}"
-  description      = "Triggers Stage 2 cloud image fetch + Free-Tier & Gemini Batch API (50% OFF) pipeline daily at 07:30 JST (22:30 UTC)"
+  description      = "Triggers Stage 2 cloud image fetch + Free-Tier & Gemini Batch API (50% OFF) pipeline daily at 07:40 JST (22:40 UTC)"
   schedule         = var.stage2_image_batch_schedule_cron
   time_zone        = "Etc/UTC"
   attempt_deadline = "300s"
@@ -142,11 +142,11 @@ resource "google_cloud_scheduler_job" "estimation_api_healthcheck" {
 
 
 
-# Cloud Scheduler Job for Daily Teacher Sheet Export (06:00 JST / 21:00 UTC)
+# Cloud Scheduler Job for Daily Teacher Sheet Export (07:30 JST / 22:30 UTC, after ML pipeline completion)
 resource "google_cloud_scheduler_job" "teacher_sheet_export_daily_trigger" {
   name             = "realestate-teacher-sheet-export-daily-${var.environment}"
-  description      = "Exports top 200 Stage 1 passed pickups to EstateScope_Pickup_Teacher_Loop daily at 06:00 JST (21:00 UTC)"
-  schedule         = "0 21 * * *"
+  description      = "Exports top 200 Stage 1 passed pickups to EstateScope_Pickup_Teacher_Loop daily at 07:30 JST (22:30 UTC)"
+  schedule         = "30 22 * * *"
   time_zone        = "Etc/UTC"
   attempt_deadline = "300s"
   paused           = false
