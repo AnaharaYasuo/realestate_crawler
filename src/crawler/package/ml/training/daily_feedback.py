@@ -298,8 +298,67 @@ def _extract_record_area_key(rec: dict[str, Any]) -> str:
     return f"{pref}_{city}" if (pref and city) else ""
 
 
+def _weighted_median(values: Sequence[float], weights: Sequence[float] | None = None) -> float:
+    arr = np.asarray(values, dtype=np.float64)
+    if len(arr) == 0:
+        return 1.0
+    if weights is None or len(weights) != len(arr):
+        return float(np.median(arr))
+    w = np.clip(np.asarray(weights, dtype=np.float64), 0.0, None)
+    total_w = float(np.sum(w))
+    if total_w <= 1e-12:
+        return float(np.median(arr))
+    order = np.argsort(arr)
+    sorted_vals = arr[order]
+    cum_w = np.cumsum(w[order]) / total_w
+    idx = int(np.searchsorted(cum_w, 0.5, side="left"))
+    return float(sorted_vals[min(idx, len(sorted_vals) - 1)])
+
+
+def _compute_teacher_record_weight(
+    rec: dict[str, Any],
+    *,
+    use_time_decay: bool,
+    half_life_days: float,
+    reference_date: datetime.date,
+    use_clean_ml_weight: bool,
+) -> float:
+    weight = 1.0
+    if use_clean_ml_weight:
+        if rec.get("clean_ml_weight") is not None:
+            weight *= float(np.clip(float(rec["clean_ml_weight"]), 0.05, 1.0))
+        elif rec.get("failure_layer") or rec.get("reason_tags"):
+            from package.ml.teacher_residual_vector import (
+                compute_clean_ml_weight,
+                compute_teacher_reason_axis_weights,
+            )
+
+            is_s2 = str(rec.get("latest_eval_stage") or "").strip().lower() == "stage2"
+            shares = compute_teacher_reason_axis_weights(
+                rec.get("reason_tags"),
+                failure_layer=str(rec.get("failure_layer") or ""),
+                teacher_summary=str(rec.get("teacher_summary") or ""),
+                is_stage2_completed=is_s2,
+            )
+            weight *= compute_clean_ml_weight(
+                shares,
+                failure_layer=str(rec.get("failure_layer") or ""),
+                reason_tags=rec.get("reason_tags") or (),
+                is_stage2_completed=is_s2,
+            )
+    if use_time_decay and half_life_days > 0.0:
+        raw_date = str(rec.get("exported_date") or "").strip()[:10]
+        try:
+            rec_date = datetime.date.fromisoformat(raw_date)
+            age_days = max(0, (reference_date - rec_date).days)
+            weight *= 0.5 ** (age_days / float(half_life_days))
+        except ValueError:
+            pass
+    return weight
+
+
 def _compute_teacher_area_bias(
-    area_ratios: dict[str, list[float]],
+    area_entries: dict[str, list[tuple[float, float]]],
     global_factor: float,
     min_area_samples: int,
     area_shrinkage: float,
@@ -307,14 +366,53 @@ def _compute_teacher_area_bias(
     hi: float,
 ) -> dict[str, float]:
     areas: dict[str, float] = {}
-    for area_key, vals in area_ratios.items():
-        if len(vals) < min_area_samples:
+    for area_key, pairs in area_entries.items():
+        if len(pairs) < min_area_samples:
             continue
-        raw_area = float(np.median(vals))
-        n_area = float(len(vals))
-        smoothed_area = (n_area * raw_area + area_shrinkage * global_factor) / (n_area + area_shrinkage)
+        vals = [p[0] for p in pairs]
+        ws = [p[1] for p in pairs]
+        raw_area = _weighted_median(vals, ws)
+        eff_n = float(sum(ws))
+        smoothed_area = (eff_n * raw_area + area_shrinkage * global_factor) / (eff_n + area_shrinkage)
         areas[area_key] = round(float(np.clip(smoothed_area, lo, hi)), 4)
     return areas
+
+
+def _collect_teacher_bias_buckets(
+    teacher_records: list[dict[str, Any]],
+    *,
+    normalize_ptype: bool,
+    use_time_decay: bool,
+    half_life_days: float,
+    ref_date: datetime.date,
+    use_clean_ml_weight: bool,
+) -> tuple[dict[str, list[tuple[float, float]]], dict[str, dict[str, list[tuple[float, float]]]]]:
+    by_ptype: dict[str, list[tuple[float, float]]] = {}
+    by_ptype_area: dict[str, dict[str, list[tuple[float, float]]]] = {}
+    for rec in teacher_records:
+        raw_ptype = str(rec.get("property_type") or "").strip().lower()
+        ptype = normalize_ml_property_type(raw_ptype) if normalize_ptype else raw_ptype
+        fair = _to_positive_float(rec.get("teacher_fair_price_man"))
+        pred = _to_positive_float(rec.get("raw_oof_predicted_price_man")) or _to_positive_float(
+            rec.get("ml_predicted_price_man")
+        )
+        if not ptype or fair is None or pred is None:
+            continue
+        ratio = fair / pred
+        if not (0.15 <= ratio <= 3.0):
+            continue
+        w = _compute_teacher_record_weight(
+            rec,
+            use_time_decay=use_time_decay,
+            half_life_days=half_life_days,
+            reference_date=ref_date,
+            use_clean_ml_weight=use_clean_ml_weight,
+        )
+        by_ptype.setdefault(ptype, []).append((ratio, w))
+        area_key = _extract_record_area_key(rec)
+        if area_key:
+            by_ptype_area.setdefault(ptype, {}).setdefault(area_key, []).append((ratio, w))
+    return by_ptype, by_ptype_area
 
 
 def compute_teacher_price_bias_table(
@@ -326,36 +424,35 @@ def compute_teacher_price_bias_table(
     normalize_ptype: bool = False,
     min_area_samples: int = 5,
     area_shrinkage: float = 10.0,
+    use_time_decay: bool = False,
+    half_life_days: float = 90.0,
+    reference_date: datetime.date | None = None,
+    use_clean_ml_weight: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """
-    ブラウザ Gemini 教師フィードバック（teacher_fair_price_man / ml_predicted_price_man）から、
-    種別別・エリア別の Empirical-Bayes 平滑化済み過大予測バイアス補正テーブルを算出する (Issue #2791, #2864, #2904)。
+    ブラウザ Gemini 教師フィードバック（teacher_fair_price_man / raw_oof or ml_predicted_price_man）から、
+    種別別・エリア別の Empirical-Bayes 平滑化済み過大予測バイアス補正テーブルを算出する (Issue #2791, #2864, #2904, #2940)。
     """
     lo, hi = clip_range
-    by_ptype: dict[str, list[float]] = {}
-    by_ptype_area: dict[str, dict[str, list[float]]] = {}
-    for rec in teacher_records:
-        raw_ptype = str(rec.get("property_type") or "").strip().lower()
-        ptype = normalize_ml_property_type(raw_ptype) if normalize_ptype else raw_ptype
-        fair = _to_positive_float(rec.get("teacher_fair_price_man"))
-        pred = _to_positive_float(rec.get("ml_predicted_price_man"))
-        if not ptype or fair is None or pred is None:
-            continue
-        ratio = fair / pred
-        if not (0.15 <= ratio <= 3.0):
-            continue
-        by_ptype.setdefault(ptype, []).append(ratio)
-        area_key = _extract_record_area_key(rec)
-        if area_key:
-            by_ptype_area.setdefault(ptype, {}).setdefault(area_key, []).append(ratio)
+    ref_date = reference_date or datetime.datetime.now(datetime.UTC).date()
+    by_ptype, by_ptype_area = _collect_teacher_bias_buckets(
+        teacher_records,
+        normalize_ptype=normalize_ptype,
+        use_time_decay=use_time_decay,
+        half_life_days=half_life_days,
+        ref_date=ref_date,
+        use_clean_ml_weight=use_clean_ml_weight,
+    )
 
     result: dict[str, dict[str, Any]] = {}
-    for ptype, ratios in by_ptype.items():
-        if len(ratios) < min_samples:
+    for ptype, pairs in by_ptype.items():
+        if len(pairs) < min_samples:
             continue
-        raw_med = float(np.median(ratios))
-        n = float(len(ratios))
-        smoothed = (n * raw_med + shrinkage * 1.0) / (n + shrinkage)
+        ratios = [p[0] for p in pairs]
+        ws = [p[1] for p in pairs]
+        raw_med = _weighted_median(ratios, ws)
+        eff_n = float(sum(ws))
+        smoothed = (eff_n * raw_med + shrinkage * 1.0) / (eff_n + shrinkage)
         factor = round(float(np.clip(smoothed, lo, hi)), 4)
         areas = _compute_teacher_area_bias(
             by_ptype_area.get(ptype, {}),
@@ -369,6 +466,7 @@ def compute_teacher_price_bias_table(
             "global": factor,
             "areas": areas,
             "sample_count": len(ratios),
+            "effective_sample_count": round(eff_n, 2),
             "raw_median_ratio": round(raw_med, 4),
         }
     return result
@@ -379,19 +477,39 @@ def build_teacher_hard_negative_error_map(
     *,
     min_rel_error: float = 0.20,
 ) -> dict[str, float]:
-    """教師妥当価格と ML 予測価格の乖離が大きい URL をハードネガティブ重み付けマップへ変換する。"""
+    """教師妥当価格と最新予測価格の乖離が大きい URL を、連続クリーン重み減衰付きでマップへ変換する。"""
     error_map: dict[str, float] = {}
+    ref_date = datetime.datetime.now(datetime.UTC).date()
     for rec in teacher_records:
         url = str(rec.get("property_url") or "").strip()
         fair = _to_positive_float(rec.get("teacher_fair_price_man"))
-        pred = _to_positive_float(rec.get("ml_predicted_price_man"))
+        pred = _to_positive_float(rec.get("latest_ml_predicted_price_man")) or _to_positive_float(
+            rec.get("ml_predicted_price_man")
+        )
         if not url or fair is None or pred is None:
             continue
         rel_err = abs(pred - fair) / pred
-        if rel_err >= min_rel_error:
+        has_quality_hint = bool(
+            rec.get("clean_ml_weight") is not None
+            or rec.get("reason_tags")
+            or str(rec.get("failure_layer") or "").strip().upper() == "PARSER"
+        )
+        clean_w = (
+            _compute_teacher_record_weight(
+                rec,
+                use_time_decay=False,
+                half_life_days=90.0,
+                reference_date=ref_date,
+                use_clean_ml_weight=True,
+            )
+            if has_quality_hint
+            else 1.0
+        )
+        weighted_err = rel_err * clean_w
+        if weighted_err >= min_rel_error:
             prev = error_map.get(url, 0.0)
-            if rel_err > prev:
-                error_map[url] = round(float(rel_err), 4)
+            if weighted_err > prev:
+                error_map[url] = round(float(weighted_err), 4)
     return error_map
 
 
@@ -408,39 +526,79 @@ def apply_teacher_overestimate_dampening(
     return float(asking_price + (predicted_price - asking_price) * teacher_factor)
 
 
-def _resolve_teacher_area_keys_by_url(
+def _record_area_key(area_map: dict[str, str], url: Any, pref: Any, city: Any) -> None:
+    pref_s = str(pref or "").strip()
+    city_s = str(city or "").strip()
+    if url and pref_s and city_s:
+        area_map[str(url)] = f"{pref_s}_{city_s}"
+
+
+def _fill_eval_meta_by_ids(
+    model_cls: Any,
+    eval_ids: list[int],
+    step: int,
+    area_map: dict[str, str],
+    latest_pred_map: dict[int, tuple[float | None, str]],
+) -> None:
+    unique_eids = list(dict.fromkeys(int(eid) for eid in eval_ids if eid is not None))
+    for i in range(0, len(unique_eids), step):
+        chunk = unique_eids[i : i + step]
+        rows = model_cls.objects.filter(id__in=chunk).values_list(
+            "id",
+            "property_url",
+            "prefecture",
+            "city",
+            "first_stage_predicted_price",
+            "second_stage_predicted_price",
+            "analysis_status",
+        )
+        for eid, url, pref, city, p1, p2, status in rows:
+            _record_area_key(area_map, url, pref, city)
+            p2_val = _to_positive_float(p2)
+            is_s2 = str(status or "").strip().lower() == "completed" and p2_val is not None
+            latest_pred_map[int(eid)] = (p2_val, "stage2") if is_s2 else (_to_positive_float(p1), "stage1")
+
+
+def _fill_missing_areas_by_urls(
+    model_cls: Any,
+    urls: list[str],
+    step: int,
+    area_map: dict[str, str],
+) -> None:
+    missing_urls = [u for u in dict.fromkeys(urls) if u and u not in area_map]
+    for i in range(0, len(missing_urls), step):
+        chunk = missing_urls[i : i + step]
+        rows = model_cls.objects.filter(property_url__in=chunk).values_list(
+            "property_url", "prefecture", "city"
+        )
+        for url, pref, city in rows:
+            _record_area_key(area_map, url, pref, city)
+
+
+def _resolve_teacher_eval_meta(
+    eval_ids: list[int],
     urls: list[str],
     chunk_size: int = 500,
-) -> dict[str, str]:
-    """URL 群から PropertyEvaluation.prefecture/city をバッチ照合し {url: '都道府県_市区町村'} を返す。"""
-    unique_urls = list(dict.fromkeys(u for u in urls if u))
-    if not unique_urls:
-        return {}
+) -> tuple[dict[str, str], dict[int, tuple[float | None, str]]]:
+    """PropertyEvaluation から area_key マップと最新有効予測価格・ステージをバッチ照合する。"""
     area_map: dict[str, str] = {}
+    latest_pred_map: dict[int, tuple[float | None, str]] = {}
     try:
         from package.models.evaluation import PropertyEvaluation
 
         step = max(1, int(chunk_size))
-        for i in range(0, len(unique_urls), step):
-            chunk = unique_urls[i : i + step]
-            rows = PropertyEvaluation.objects.filter(property_url__in=chunk).values_list(
-                "property_url", "prefecture", "city"
-            )
-            for url, pref, city in rows:
-                pref_s = str(pref or "").strip()
-                city_s = str(city or "").strip()
-                if url and pref_s and city_s:
-                    area_map[str(url)] = f"{pref_s}_{city_s}"
+        _fill_eval_meta_by_ids(PropertyEvaluation, eval_ids, step, area_map, latest_pred_map)
+        _fill_missing_areas_by_urls(PropertyEvaluation, urls, step, area_map)
     except Exception as exc:  # noqa: BLE001
-        logger.debug("Teacher area_key resolution skipped: %s", exc)
-    return area_map
+        logger.debug("Teacher eval metadata resolution skipped: %s", exc)
+    return area_map, latest_pred_map
 
 
 def load_teacher_feedback_records(
     ptype: str | None = None,
     lookback_days: int = 180,
 ) -> list[dict[str, Any]]:
-    """DB の PickupTeacherFeedback から教師フィードバックレコードを読み込む（失敗時は警告して空配列）。"""
+    """DB の PickupTeacherFeedback から教師フィードバックレコードを読み込み、最新有効予測価格を付与する。"""
     try:
         from django.utils import timezone
         from package.models.evaluation import PickupTeacherFeedback
@@ -455,6 +613,8 @@ def load_teacher_feedback_records(
             qs = qs.filter(property_type__in=aliases)
         raw_rows = list(
             qs.values_list(
+                "evaluation_id",
+                "exported_date",
                 "property_type",
                 "property_url",
                 "asking_price_man",
@@ -462,22 +622,40 @@ def load_teacher_feedback_records(
                 "teacher_fair_price_man",
                 "teacher_verdict",
                 "failure_layer",
+                "reason_tags",
+                "teacher_summary",
+                "suggested_rule",
             )
         )
-        area_map = _resolve_teacher_area_keys_by_url([str(row[1] or "").strip() for row in raw_rows])
-        return [
-            {
-                "property_type": pt,
-                "property_url": url,
-                "asking_price_man": asking,
-                "ml_predicted_price_man": ml_pred,
-                "teacher_fair_price_man": fair,
-                "teacher_verdict": verdict,
-                "failure_layer": layer,
-                "area_key": area_map.get(str(url or "").strip(), ""),
-            }
-            for pt, url, asking, ml_pred, fair, verdict, layer in raw_rows
-        ]
+        area_map, latest_map = _resolve_teacher_eval_meta(
+            [int(r[0]) for r in raw_rows if r[0] is not None],
+            [str(r[3] or "").strip() for r in raw_rows],
+        )
+        records: list[dict[str, Any]] = []
+        for (
+            eid, exp_date, pt, url, asking, ml_pred, fair, verdict, layer, tags, summary, rule
+        ) in raw_rows:
+            latest_pred, latest_stage = latest_map.get(int(eid), (None, "stage1")) if eid is not None else (None, "stage1")
+            records.append(
+                {
+                    "evaluation_id": int(eid) if eid is not None else None,
+                    "exported_date": str(exp_date or ""),
+                    "property_type": pt,
+                    "property_url": url,
+                    "asking_price_man": asking,
+                    "ml_predicted_price_man": ml_pred,
+                    "latest_ml_predicted_price_man": latest_pred,
+                    "latest_eval_stage": latest_stage,
+                    "teacher_fair_price_man": fair,
+                    "teacher_verdict": verdict,
+                    "failure_layer": layer,
+                    "reason_tags": list(tags or []),
+                    "teacher_summary": str(summary or ""),
+                    "suggested_rule": str(rule or ""),
+                    "area_key": area_map.get(str(url or "").strip(), ""),
+                }
+            )
+        return records
     except Exception as exc:  # noqa: BLE001
         logger.warning("Failed to load teacher feedback records (ptype=%s): %s", ptype, exc)
         return []

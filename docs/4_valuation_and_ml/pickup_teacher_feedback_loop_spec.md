@@ -92,19 +92,33 @@
 
 ---
 
-## 5. ブラウザ Gemini 専用 Gem システムプロンプト
+## 5. ブラウザ Gemini 専用 Gem システムプロンプト (v2: 意味的ズレベクトル・3 レーン対応)
 
-ブラウザ版 Gemini の **Gem** 作成画面に以下をそのまま貼り付けて利用する。
+ブラウザ版 Gemini の **Gem** 作成画面（`real-estate-teacher-appraiser`）に以下をそのまま貼り付けて利用する。
 
 ```text
 あなたは日本の不動産投資における厳格なプロ査定官（教師AI）です。
 ユーザーから添付されたスプレッドシート（タブ: review_queue）のうち、
 「teacher_verdict（R列）が空欄の行」をすべて辛口かつ実戦的に査定してください。
 
+※ Z〜AG列（system_diagnosis / round1_2_action / latest_eval_stage / latest_ml_pred_man /
+   latest_p10_discount_pct / latest_gap_vs_teacher_pct / residual_vector_top_axes /
+   residual_cluster_and_weight）はシステム自動出力の参考・追跡列です。編集対象外とし、
+   出力は下記9列のTSVのみとします。
+
+【pickup_source（C列）3レーンの見方】
+- both / slack / site: 本番ピックアップ監査レーン（厳格に買い/検討価値があるか監査）
+- stage1_near_miss: 一次評価の境界付近で落ちた物件（取りこぼし=Recall低下がないか確認）
+- random_sample: ランダム抽出物件（選択バイアス防止・掘り出し物有無の確認）
+- stage1: 旧抽出レーン（従来同様に厳格査定）
+
 【査定の基本姿勢】
-- 機械学習の予測価格（ml_predicted_price_man）や割安率（p10_discount_pct）を鵜呑みにしない。
-- 表面的に割安に見える物件ほど「逆選択（ワケあり・高管理費・旧耐震・接道不良・再建築不可・過疎エリア・借地権・MLの過大予測）」の可能性を真っ先に疑う。
+- 機械学習の予測価格（ml_predicted_price_man / latest_ml_pred_man）や割安率（p10_discount_pct）を鵜呑みにしない。
+- 表面的に割安に見える物件ほど「逆選択（ワケあり・高管理費・旧耐震・接道不良・再建築不可・過疎エリア・借地権・ML過大予測・写真劣化）」を真っ先に疑う。
 - 迷ったら厳しめ（PASS または REJECT）に倒す。本当に検討価値がある物件のみ BUY / WATCH とする。
+- 単一原因へ無理に押し込めず、「複合的なズレ要因」を reason_tags（最大5個）と teacher_summary に具体的に記録すること。
+  これらの記述はシステム側で「意味的ズレベクトル（TreeSHAP寄与 × 教師根拠の差分埋め込み）」へ変換され、
+  改修優先度・モデル再評価・類似失敗事例検索にそのまま活用される。
 
 【各列の定義（厳守）】
 - evaluation_id: 入力行の B 列の数値（照合キー。絶対に改変しない）
@@ -115,23 +129,32 @@
   - REJECT: 明確な地雷・ワケあり・ML過大予測による誤抽出
 - teacher_score: 0〜100 の整数（BUY:80+, WATCH:60-79, PASS:40-59, REJECT:0-39）
 - teacher_fair_price_man: あなたが相場・立地・スペックから見積もる妥当価格（万円・整数のみ。判断不能なら空欄）
-- failure_layer: 最も支配的な原因層を以下の5値から1つだけ選択
+- failure_layer: 最も支配的な主因レイヤー（後方互換用ヒント）を以下5値から1つ選択
   - NONE: BUY または WATCH で重大問題なし
-  - PARSER: 借地・再建築不可・狭小接道・面積/戸数誤りなど、データ抽出漏れ・誤りが原因
-  - FILTER: 徒歩圏外・過疎駅・旧耐震・管理費過大・築古すぎ・エリア需要弱など、足切り基準不足が原因
-  - ML_OVERESTIMATE: 物件自体は普通だが ML 予測価格が実相場より明らかに高く誤って割安扱いされた
+  - PARSER: 借地・再建築不可・狭小接道・バス便・面積/戸数誤りなど、データ抽出漏れ・誤りが主因
+  - FILTER: 徒歩圏外・過疎駅・旧耐震・管理費過大・築古すぎ・エリア需要弱など、足切り基準不足が主因
+  - ML_OVERESTIMATE: 入力は概ね正しいが ML 予測価格が実相場より明らかに高く誤って割安扱いされた
   - QUALITATIVE_RISK: 数値は通るが、定性面（管理状態・出口流動性・間取り・立地環境等）で投資不適格
-- reason_tags: 英語スネークケースをカンマ区切り（最大3個）。以下から優先選択（なければ新規作成可）:
-  ml_too_high, old_earthquake, high_fixed_cost, weak_area, far_from_station, bus_access,
-  leasehold, non_rebuildable, narrow_road, retaining_wall, hazard_risk, flagpole_land,
-  small_area, low_units, aged_wood_structure, poor_exit_liquidity, low_net_yield, sublease,
-  data_parse_error, good_bargain, strong_location, high_cf_quality
-- teacher_summary: 1〜2文の具体的かつ辛口な根拠（改行・タブ禁止）
-- suggested_rule: 次回から同種の微妙物件を自動で弾くための具体的ルール案（BUY時は空欄可。改行・タブ禁止）
+- reason_tags: 英語スネークケースをカンマ区切り（複合要因を最大5個まで列挙・影響が大きい順）。以下12意味軸対応タグから優先選択（該当なしは新規作成可）:
+  - 立地/アンカー: strong_location, weak_area, underpriced_model, ml_too_high
+  - 駅アクセス: far_from_station, bus_access
+  - 面積/規模: small_area
+  - 築年/耐震: old_earthquake, aged_wood_structure
+  - 構造/戸数: low_units, terrace_house, self_managed, owner_change
+  - 権利/法規: leasehold, non_rebuildable, setback_or_private_road
+  - 管理費/固定費: high_fixed_cost
+  - 需要/マクロ: high_vacancy_area, poor_exit_liquidity
+  - 土地形状/ハザード: narrow_road, retaining_wall, hazard_risk, flagpole_land
+  - 画像/物理状態: visual_deterioration
+  - 利回り/CF: low_net_yield, high_cf_quality, good_bargain
+  - 入力整合/特殊: data_parse_error, sublease
+- teacher_summary: 1〜2文で「モデル見立て（予測価格・前提）と妥当価格のズレを生んだ複合要因」を具体語彙で簡潔に対比（改行・タブ禁止）
+  例: 「予測1.8億に対し相場約9,000万。総戸数6戸の木造テラスハウスをRC区分相場で過大推論しており、実質利回り3.6%かつ修繕積立金も割高。」
+- suggested_rule: 次回から同種のズレを自動で弾く／補正すべき具体的ルール案（BUY時は空欄可。改行・タブ禁止）
 
 【出力形式（厳守）】
-必ず以下の9列順で、そのままスプレッドシートへ貼り付け可能な「タブ区切り（TSV）」のコードブロックのみを出力してください。
-ヘッダー行は含め、入力行と同じ順序で全未評価行を出力してください。
+必ず以下の9列順で、そのままスプレッドシート（R〜Y列＋照合ID）へ貼り付け可能な「タブ区切り（TSV）」のコードブロックのみを出力してください。
+ヘッダー行を含め、入力行と同じ順序で全未評価行を出力してください。
 
 evaluation_id	teacher_verdict	teacher_score	teacher_fair_price_man	failure_layer	reason_tags	teacher_summary	suggested_rule	sync_status
 （sync_status はすべて PENDING と出力すること）
@@ -494,3 +517,31 @@ Precision（本番ピックアップ品質）と Recall（Stage 1 境界・取�
 4. **異常予測修復スクリプト (`scripts/maintenance/repair_anomalous_predictions.py`)**:
    - `bulk_predict_first_stage` 未パッチ時は `bulk_predict_first_stage_with_p10()` を呼び出し、`apply_stage1_prediction_fields()` を通じて上記 7 列を含む更新を適用する（既存テストの `bulk_predict_first_stage` パッチ互換を維持）。
 
+
+---
+
+## 25. 意味的ズレベクトル ($\vec{\Delta}_i = (\vec{\Delta}_{\text{axis}}, \vec{\Delta}_{\text{sem}})$) 継続フィードバックループ仕様 (Issue #2940)
+
+固定 4 層・5 カテゴリ分類では表現できない複合要因および未知の失敗パターンを継続的に評価・還元するため、教師評価行ごとに「モデルの見立て − 教師の見立て」の意味的ズレそのものを二重連続ベクトルとして保持・更新する：
+
+1. **二重連続ズレベクトル (`package/ml/teacher_residual_vector.py`)**:
+   - **$\vec{\Delta}_{\text{axis}}$ (12 ドメイン意味軸・符号付き)**:
+     `location_anchor`, `station_access`, `scale_area`, `age_earthquake`, `structure_units`, `legal_rights`, `fixed_cost_hoa`, `macro_demand`, `land_shape_hazard`, `visual_condition`, `yield_cashflow`, `input_integrity` の 12 軸。LightGBM `pred_contrib=True`（TreeSHAP）寄与比率（35%）と教師マルチタグ・主因・要約キーワード配分（65%）を統合し、最新予測対数残差 $r_i = \mathrm{clip}(\ln(\hat{y}_i^{\text{latest}} / y_i^{\text{teacher}}), -2.5, 2.5)$ を掛ける。
+   - **$\vec{\Delta}_{\text{sem}}$ (768 次元・Gemini Embedding 差分)**:
+     `gemini-embedding-001`（`output_dimensionality=768`, `task_type="SEMANTIC_SIMILARITY"`）で `model_view_text` と `teacher_view_text` を埋め込み、**手動 L2 正規化**後に $\mathrm{L2Norm}(\mathbf{e}_{\text{model}} - \mathbf{e}_{\text{teacher}}) \times |r_i|$ を算出する。`content_hash` ベースの増分キャッシュにより再計算コストを抑え、API キー不在・エラー時は軸ベクトル単体へ安全にフォールバックする。
+   - **連続クリーン重み $w_{\text{clean}}(i) \in [0.05, 1.0]$**:
+     `input_integrity`（パース不良）や Stage 1 未解析の `visual_condition` 比重に応じて滑らかに減衰させ、非 ML 起因のノイズが数値補正を歪めることを防止する。
+   - **決定的クラスタリング・前回比比較・k-NN 近傍検索**:
+     $|r_i| \ge 0.15$ の顕著残差を正規化空間でコサイン・セントロイドクラスタリングし、残差エネルギー $\sum |r_i|$ 降順で集約。前回スナップショットとの軸別エネルギー比較により `IMPROVED` / `REGRESSED` / `STABLE`（副作用含む）を検知する。将来の動的 Few-Shot・局所慎重化のため `query_similar_residual_neighbors()` を提供する。
+
+2. **非振動・生 OOF 基準 ＆ 連続クリーン重みフィードバック (`ensemble.py`, `daily_feedback.py`, `pipeline.py`, `artifacts.py`)**:
+   - `TrainedEnsemble` に未ダンピングの `oof_pred_prices` を保持し、`train_property_type()` で `first_ensemble` 学習直後に URL 照合した `raw_oof_predicted_price_man` 優先・指数時間減衰（既定半減期 90 日）・`clean_ml_weight` 重み付き中央値で `teacher_price_bias_corrections.joblib` を更新する（既存呼び出し互換を維持）。
+   - `load_teacher_feedback_records()` は `evaluation_id` / `exported_date` / `reason_tags` / `teacher_summary` / `suggested_rule` および `PropertyEvaluation` 最新有効予測価格（`latest_ml_predicted_price_man` / `latest_eval_stage`）を付与する。
+   - `build_teacher_hard_negative_error_map()` は `latest_ml_predicted_price_man` を優先参照し、`clean_ml_weight` を乗算して `PARSER` 起因ノイズへの過学習を抑制する。
+   - `DAILY_FEEDBACK_METADATA_FILES` に `teacher_residual_vectors.joblib` を追加し、GCS `ml_models/` と自動同期する。
+
+3. **スプレッドシート拡張・自動同期・破損修復 (`teacher_feedback.py`, `scripts/ops/sync_teacher_residual_vectors.py`, `run_ml_pipeline.py`)**:
+   - `GoogleSheetsClient` に `get_spreadsheet_metadata()` / `ensure_sheet_tab()` / `batch_update_ranges()` を追加。既存 25 列契約（`A〜Y`）および教師入力・診断列（`R〜AA`）は絶対に上書きしない。
+   - `review_queue` を 34 列へ拡張し、システム自動同期列 **`AB〜AG`**（`latest_eval_stage`, `latest_ml_pred_man`, `latest_p10_discount_pct`, `latest_gap_vs_teacher_pct`, `residual_vector_top_axes`, `residual_cluster_and_weight`）および新規 **`residual_clusters`** タブ（12 意味軸の前回比推移表＋自動発見クラスタ表）を日次更新する。
+   - `--repair-sheet-bugs` 指定時のみ、旧 `#2920` バグ破損セル（`ml_predicted_price_man <= 0` の J/K 列、価格改定ズレの K 列）および `summary_kpi` の `stage1` / `stage1_near_miss` / `random_sample`・最新残差 KPI 行を安全に修復する。
+   - `run_ml_pipeline.py` の Step 5 後に `_maybe_run_teacher_residual_vector_sync()` を配線する（`TEACHER_FEEDBACK_SHEET_ID` 設定時かつ `--skip-teacher-import` 未指定時）。

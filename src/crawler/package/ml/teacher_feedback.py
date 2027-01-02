@@ -743,3 +743,77 @@ class GoogleSheetsClient:
             for row_num in row_numbers
         ]
         return self._request_json("POST", url, {"valueInputOption": "RAW", "data": data})
+
+    def get_spreadsheet_metadata(self, fields: str = "properties.title,sheets.properties") -> dict[str, Any]:
+        """スプレッドシートのメタデータ（タブ名・sheetId・行数/列数）を取得する。"""
+        encoded = urllib.parse.quote(fields, safe=",().")
+        url = f"{SHEETS_API_BASE_URL}/{self.spreadsheet_id}?fields={encoded}"
+        return self._request_json("GET", url)
+
+    def ensure_sheet_tab(
+        self,
+        sheet_name: str,
+        *,
+        min_rows: int = 1000,
+        min_cols: int = 34,
+    ) -> int:
+        """タブ未存在時は新規作成し、グリッドサイズ不足時は拡張して sheetId を返す。"""
+        meta = self.get_spreadsheet_metadata()
+        for sheet in meta.get("sheets") or []:
+            props = sheet.get("properties") or {}
+            if props.get("title") != sheet_name:
+                continue
+            sheet_id = int(props["sheetId"])
+            grid = props.get("gridProperties") or {}
+            cur_rows = int(grid.get("rowCount") or 0)
+            cur_cols = int(grid.get("columnCount") or 0)
+            if cur_rows < min_rows or cur_cols < min_cols:
+                req = {
+                    "updateSheetProperties": {
+                        "properties": {
+                            "sheetId": sheet_id,
+                            "gridProperties": {
+                                "rowCount": max(cur_rows, min_rows),
+                                "columnCount": max(cur_cols, min_cols),
+                            },
+                        },
+                        "fields": "gridProperties(rowCount,columnCount)",
+                    }
+                }
+                self._request_json("POST", f"{SHEETS_API_BASE_URL}/{self.spreadsheet_id}:batchUpdate", {"requests": [req]})
+            return sheet_id
+
+        add_req = {
+            "addSheet": {
+                "properties": {
+                    "title": sheet_name,
+                    "gridProperties": {"rowCount": min_rows, "columnCount": min_cols},
+                }
+            }
+        }
+        resp = self._request_json(
+            "POST", f"{SHEETS_API_BASE_URL}/{self.spreadsheet_id}:batchUpdate", {"requests": [add_req]}
+        )
+        replies = resp.get("replies") or [{}]
+        return int((replies[0].get("addSheet") or {}).get("properties", {}).get("sheetId", 0))
+
+    def batch_update_ranges(
+        self,
+        updates: list[tuple[str, list[list[Any]]]],
+        *,
+        value_input_option: str = "USER_ENTERED",
+        chunk_size: int = 500,
+    ) -> dict[str, Any]:
+        """複数レンジの値を 500 件チャンク単位で batchUpdate する。"""
+        if not updates:
+            return {"totalUpdatedCells": 0}
+        total_cells = 0
+        url = f"{SHEETS_API_BASE_URL}/{self.spreadsheet_id}/values:batchUpdate"
+        step = max(1, int(chunk_size))
+        for start in range(0, len(updates), step):
+            chunk = updates[start : start + step]
+            data = [{"range": rng, "values": vals} for rng, vals in chunk]
+            resp = self._request_json("POST", url, {"valueInputOption": value_input_option, "data": data})
+            total_cells += int(resp.get("totalUpdatedCells") or 0)
+        return {"totalUpdatedCells": total_cells}
+

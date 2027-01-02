@@ -23,6 +23,7 @@ DAILY_FEEDBACK_METADATA_FILES: tuple[str, ...] = (
     "residual_bias_corrections.joblib",
     "daily_error_history.joblib",
     "teacher_price_bias_corrections.joblib",
+    "teacher_residual_vectors.joblib",
 )
 
 
