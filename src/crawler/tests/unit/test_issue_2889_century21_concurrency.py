@@ -5,7 +5,7 @@ from package.api import century21
 
 
 def test_century21_parallel_limit_constants():
-    assert century21.DETAIL_PARALLEL_LIMIT == 4
+    assert century21.DETAIL_PARALLEL_LIMIT == 8
     assert century21.MIDDLE_PARALLEL_LIMIT == 1
 
 
@@ -25,8 +25,8 @@ def test_century21_detail_and_middle_api_limits():
     )
     for cls in detail_classes:
         api_obj = cls.__new__(cls)
-        assert api_obj._getLocalPararellLimit() == 4
-        assert api_obj._getCloudPararellLimit() == 4
+        assert api_obj._getLocalPararellLimit() == 8
+        assert api_obj._getCloudPararellLimit() == 8
     for cls in middle_classes:
         api_obj = cls.__new__(cls)
         assert api_obj._getLocalPararellLimit() == 1
