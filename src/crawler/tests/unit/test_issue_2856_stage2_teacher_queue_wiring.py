@@ -108,6 +108,8 @@ def test_export_pickups_main_ensures_proxysql_ready_and_parses_limits():
     with (
         patch("scripts.ops.export_pickups_to_sheet.ensure_cloud_proxysql_ready") as mock_ready,
         patch("scripts.ops.export_pickups_to_sheet._fetch_pickup_candidates", return_value=[]),
+        patch("scripts.ops.export_pickups_to_sheet._fetch_near_miss_candidates", return_value=[]),
+        patch("scripts.ops.export_pickups_to_sheet._fetch_random_sample_candidates", return_value=[]),
     ):
         rc = export_pickups_to_sheet.main(["--dry-run"])
         assert rc == 0
