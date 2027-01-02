@@ -140,6 +140,40 @@ def _check_first_stage_passed(
     )
 
 
+def _evaluate_anomaly_for_eval(ev: Any, prop: Any | None) -> bool:
+    if prop is not None:
+        from package.ml.anomaly_detector import evaluate_property_anomaly
+
+        is_anom, reason = evaluate_property_anomaly(prop, ev)
+        ev.is_anomaly = bool(is_anom)
+        ev.anomaly_reason = reason or ""
+        return bool(is_anom)
+    return bool(getattr(ev, "is_anomaly", False))
+
+
+def apply_stage1_prediction_fields(
+    ev: Any,
+    asking_price_man: float,
+    price_stage1: float,
+    p10_stage1: float | None = None,
+    prop: Any | None = None,
+) -> bool:
+    """一次予測値・P10・不確実性・割引率・異常値・一次合否フラグを SSOT 規約どおり反映する。"""
+    from package.ml.viewer_field_helpers import _compute_p10_discount_pct
+
+    ev.first_stage_predicted_price = price_stage1
+    p10_dec, unc_ratio = _resolve_p10_and_uncertainty(price_stage1, p10_stage1)
+    ev.first_stage_p10_price = p10_dec
+    ev.prediction_uncertainty_ratio = unc_ratio
+    p10_man = float(p10_dec) if p10_dec is not None else None
+    ask_int = round(asking_price_man) if asking_price_man > 0 else 0
+    ev.p10_discount_pct = _compute_p10_discount_pct(ask_int, p10_man)
+    is_anom = _evaluate_anomaly_for_eval(ev, prop)
+    is_passed = False if is_anom else _check_first_stage_passed(asking_price_man, price_stage1, p10_dec)
+    ev.is_first_stage_passed = is_passed
+    return is_passed
+
+
 def _resolve_next_analysis_status(existing: Any) -> str:
     return "completed" if getattr(existing, "analysis_status", None) == "completed" else "pending"
 
