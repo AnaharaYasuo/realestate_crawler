@@ -209,6 +209,7 @@ OOF深層残差分析により判明した大面積帯（268㎡超）の単価�
 Cloud Run Service（`realestate-api-prod`）および Cloud Run Job（各社クローラー・`realestate-ml-pipeline-prod`）のローカルディスクはコンテナ再起動ごとに初期化されるため、JSON キャッシュ3種（`gsi_geocode_cache.json`, `gsi_dem_terrain_cache.json`, `mlit_transaction_benchmarks.json`）は以下の通り GCS（`STORAGE_BUCKET` 配下 `ml_reference_data/`）と自動同期します。
 1. **初回参照時の自動プル (`ensure_local_cache_from_storage`)**: ローカル `data/` にファイルが存在しない場合、ストレージマネージャ経由で `ml_reference_data/<filename>` を自動ダウンロードしてからメモリへ展開する。
 2. **バッチ更新完了時の自動プッシュ (`upload_cache_to_storage`)**: `sync_mlit_open_geo_and_transactions.py` 実行完了時に更新済み3ファイルを `ml_reference_data/` へアップロードし、全コンテナ間で単一の最新キャッシュを共有する。
+3. **学習バッチ実行時のオンデマンド外部 GSI HTTP 遮断 (`ALLOW_ONDEMAND_OPEN_GEO=0`, Issue #2911)**: `run_training()`（`package/ml/training/pipeline.py`）は `run_bulk_ml_evaluation.py` および `viewer_active_sync.py` と同様に、種別学習ループ（特徴量抽出）中は `_suppress_ondemand_open_geo()` で `ALLOW_ONDEMAND_OPEN_GEO=0` を強制し終了時（例外時含む）に元の値へ復元する。これにより学習・推論間の特徴量スキューと同期 GSI HTTP（ハザードタイル・標高DEM・ジオコーディング）連打による長時間停滞を防止する。
 
 ### 4.4 今後クロールされる新規物件へのリアルタイム完全伝播保証
 新しくクロールされた物件レコード（詳細ページ保存直後のインライン査定 [`_perform_inline_ml_evaluation`](../../src/crawler/package/api/api.py)、URL指定オンデマンド査定 `/api/evaluation/predict-by-url`、および日次バルク推論 [`run_bulk_ml_evaluation.py`](../../src/crawler/scripts/ops/run_bulk_ml_evaluation.py)）のすべてで同一の特徴量・評価品質を保証します：
