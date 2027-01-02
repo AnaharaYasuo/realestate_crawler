@@ -545,3 +545,9 @@ Precision（本番ピックアップ品質）と Recall（Stage 1 境界・取�
    - `review_queue` を 34 列へ拡張し、システム自動同期列 **`AB〜AG`**（`latest_eval_stage`, `latest_ml_pred_man`, `latest_p10_discount_pct`, `latest_gap_vs_teacher_pct`, `residual_vector_top_axes`, `residual_cluster_and_weight`）および新規 **`residual_clusters`** タブ（12 意味軸の前回比推移表＋自動発見クラスタ表）を日次更新する。
    - `--repair-sheet-bugs` 指定時のみ、旧 `#2920` バグ破損セル（`ml_predicted_price_man <= 0` の J/K 列、価格改定ズレの K 列）および `summary_kpi` の `stage1` / `stage1_near_miss` / `random_sample`・最新残差 KPI 行を安全に修復する。
    - `run_ml_pipeline.py` の Step 5 後に `_maybe_run_teacher_residual_vector_sync()` を配線する（`TEACHER_FEEDBACK_SHEET_ID` 設定時かつ `--skip-teacher-import` 未指定時）。
+
+4. **実運用ハードニング (Issue #2944)**:
+   - **TreeSHAP アンラップとジオコーディング抑制**: `AnchorResidualEstimator` は `pred_contrib=True` 非対応のため、`_fill_group_shap()` では `base_estimator` をアンラップして呼び出す（`align_features` 失敗時も `base_est` へフォールバック）。あわせて `_compute_lgbm_shap_axis_map()` 実行中は `ALLOW_ONDEMAND_OPEN_GEO="0"` を一時適用して `try/finally` で復元する。
+   - **Gemini 埋め込みペーシングと部分キャッシュ保持**: Free Tier 制限（100 テキスト/分）に合わせ、高残差優先ソート・45 件（90 テキスト）/62 秒チャンク間ペーシング・`retryDelay` / `retry in Xs` 解析による 429 待機（最大 4 回）・`--max-new-embeddings`（既定 90、`0` で無制限）・`--embedding-batch-interval-sec`（既定 62.0）を備える。途中エラー時も成功済みチャンクの `unit_diff_cache` を保持して返却し、GCS 上の既存 `teacher_residual_vectors.joblib` を事前同期して増分蓄積する。
+   - **`summary_kpi` 数式シフト防止・自動修復**: `GoogleSheetsClient.read_values()` に `value_render_option` を追加。`_apply_sheet_updates()` では `repair_sheet_bugs` より先に `ensure_sheet_tab("review_queue", min_cols=34)` を実行し、`_build_summary_kpi_repair_updates()` は `value_render_option="FORMULA"` で既存数式を検証して `AL2:AL` 等へシフトした行を `review_queue!AE2:AE` へ修復する。
+
