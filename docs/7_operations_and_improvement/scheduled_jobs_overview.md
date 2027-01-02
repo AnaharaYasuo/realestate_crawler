@@ -11,8 +11,8 @@ flowchart TD
     subgraph CloudNight["Google Cloud (深夜〜早朝)"]
         C1["01:00 JST<br/>realestate-crawler-daily-prod<br/>(Cloud Workflows → crawler_pipeline_job)"]
         C2["05:10 JST<br/>realestate-ml-pipeline-daily-prod<br/>(train.py / Stage1・Stage2 推論 / リコメンド)"]
-        C3["06:00 JST [推奨追加]<br/>教師シート出力 (export_pickups_to_sheet.py)<br/>上位200件 → EstateScope_Pickup_Teacher_Loop"]
-        C4["07:30 JST<br/>stage2_image_batch_job<br/>(Cloudサイト画像取得 + Gemini 無料枠/Batch API解析)"]
+        C3["07:30 JST<br/>教師シート出力 (export_pickups_to_sheet.py)<br/>上位200件 → EstateScope_Pickup_Teacher_Loop"]
+        C4["07:40 JST<br/>stage2_image_batch_job<br/>(Cloudサイト画像取得 + Gemini 無料枠/Batch API解析)"]
         C5["毎時 :00<br/>realestate-safety-net-daily-prod<br/>(ProxySQL / NAT 停止監視)"]
         C6["5分毎<br/>realestate-api-healthcheck-prod<br/>(/health OIDC監視)"]
     end
@@ -54,8 +54,8 @@ flowchart TD
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **01:00** | `0 16 * * *` (UTC) | `realestate-crawler-daily-prod` (`terraform/scheduler.tf`) | Cloud Workflows → Cloud Run Job | 日次クロール（クラウド可能サイト） | ProxySQL 起動 |
 | **05:10** | `10 20 * * *` (UTC) | `realestate-ml-pipeline-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`ml_pipeline_job`) | 学習 (`train.py`)・Stage 1/2 バルク推論 (`bulk_predict_second_stage` 配線済)・Stage 2 完了ゲート付きリコメンド配信・Stage 2 GCS 候補キュー日次生成 (`--build-queue`) | 01:00 クロール完了（最大4h上限） |
-| **06:00** | `0 21 * * *` (UTC) | `realestate-teacher-sheet-export-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`teacher_sheet_export_job`) | Stage 1 通過上位200件（`--slack-limit 40 --site-limit 160`、Stage 2 完了優先）を `review_queue` へ出力（ProxySQL オンデマンド起動対応） | 05:10 `ml_pipeline_job` 完了 |
-| **07:30** | `30 22 * * *` (UTC) | `realestate-stage2-image-batch-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`stage2_image_batch_job`) | Cloud サイト画像取得（GCS 候補キュー＋会社別分割フォールバック）+ Gemini 無料枠優先 & Batch API (50% OFF) 解析 + 実土地面積 OpenCV 補正 + `bulk_predict_second_stage` 推論反映（ProxySQL オンデマンド起動対応） | 05:10 Stage 1 確定・キュー生成 / 07:00 ローカル画像保存 |
+| **07:30** | `30 22 * * *` (UTC) | `realestate-teacher-sheet-export-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`teacher_sheet_export_job`) | Stage 1 通過上位200件（`--slack-limit 40 --site-limit 160`、Stage 2 完了優先）を `review_queue` へ出力（ProxySQL オンデマンド起動対応） | 05:10 `ml_pipeline_job` 完了（実測 〜07:13 JST） |
+| **07:40** | `40 22 * * *` (UTC) | `realestate-stage2-image-batch-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job (`stage2_image_batch_job`) | Cloud サイト画像取得（GCS 候補キュー＋会社別分割フォールバック）+ Gemini 無料枠優先 & Batch API (50% OFF) 解析 + 実土地面積 OpenCV 補正 + `bulk_predict_second_stage` 推論反映（ProxySQL オンデマンド起動対応） | 05:10 Stage 1 確定・キュー生成 / 07:00 ローカル画像保存 / 07:30 教師出力 |
 | **毎時 :00** | `0 * * * *` (UTC) | `realestate-safety-net-daily-prod` (`terraform/scheduler.tf`) | Cloud Run Job | 無稼働時の ProxySQL / NAT 自動停止 | 常時監視 |
 | **5分毎** | `*/5 * * * *` (Asia/Tokyo) | `realestate-api-healthcheck-prod` (`terraform/scheduler.tf`) | Cloud Run Service (`/health`) | `realestate-api` の OIDC 死活監視 | なし |
 
@@ -180,3 +180,21 @@ flowchart TD
   - ローカル Sidecar `daily-local-stage2-image-fetch` も `--use-queue` を指定して同キューを共有する。
 - **残 4 サイト実 HTML 確認状況（2027-01-02 時点）**:
   - `keio` / `smtrc` / `sumai1` / `mizuho` は 2027-01-02 時点でサイト側年末年始メンテナンス画面または 503 応答であることを Playwright 含め一次証跡で確認済み（メンテナンス解除後に実 URL 再検証対象）。
+
+---
+
+## 10. Stage 2 バッチ耐障害化・Gemini v1 統一・スケジュール衝突解消（Issue #2864）
+
+- **スケジュール再配置**:
+  - `realestate-teacher-sheet-export-daily-prod`: `06:00 JST` → **`07:30 JST`（`30 22 * * *` UTC）**（実測 〜07:13 JST 完了の `ml_pipeline_job` の後段に配置）。
+  - `realestate-stage2-image-batch-daily-prod`: `07:30 JST` → **`07:40 JST`（`40 22 * * *` UTC）**（ローカル 07:00 取得・07:30 教師出力の後段）。
+- **Terraform `ignore_changes` 補強**:
+  - `crawler_pipeline_job` / `resource_safety_net_job` / `recrawl_anomalies_job` / `stage2_image_batch_job` / `teacher_sheet_export_job` の `lifecycle.ignore_changes` に `template[0].template[0].containers[0].args` を追加し、デプロイ時の引数ドリフトを防止。
+- **Gemini v1 プライマリモデル統一**:
+  - `gemini_rate_limiter.py` / `image_labeler.py` の既定モデルを `gemini-3.5-flash-lite`（フォールバック: `gemini-3.1-flash-lite`, `gemini-3.8-flash`）へ統一し、v1 API で 404 となる `gemini-flash-lite-latest` / `gemini-flash-latest` を既定チェーンから除外。
+- **Stage 2 画像バッチ・取得の耐障害化**:
+  - `run_stage2_image_batch.py`: `JOB_STATE_FAILED` / `JOB_STATE_CANCELLED` / `JOB_STATE_EXPIRED` を終端失敗 (`status="FAILED"`) として状態更新し詰まりを解消。進行中 `SUBMITTED` バッチの `submitted_eval_ids` を除外し重複投入・状態上書きを防止。`_load_pending_evaluations_with_images()` を `Exists(OuterRef("pk"))` 化し、無料枠で取得済みの画像バイト列を `_apply_results_to_db()` へ再利用して二重ダウンロードを排除。
+  - `batch_image_pipeline.py`: `apply_stage2_combined_result()` で空/不正 JSON の誤完了を防止し `analyzed_at` を更新。`submit_gemini_batch_job()` で `submitted_eval_ids` を保存。
+  - `models/evaluation.py`: `PropertyEvaluation.update_from_gemini()` で非 NULL 文字列保証・Decimal 範囲クランプ・`visual_extended_attributes` 既存キーマージ保護を実装。
+  - `fetch_stage2_property_images.py`: 画像ダウンロード時に `Referer` ヘッダを付与。キャッシュ画像が全件 404/410 の場合は元詳細 URL の生存確認を行い、404/410 なら `delisted`（`is_published=False`）へ遷移。`mark_evaluation_no_images_completed()` は `analyzed_at` を更新する。
+

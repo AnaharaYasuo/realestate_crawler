@@ -19,7 +19,9 @@ from package.ml.constants import COMPANIES
 from package.ml.features import build_features_batch
 from package.ml.features.image_features import (
     STAGE2_IMAGE_EVAL_DB_COLUMNS,
+    STAGE2_IMAGE_FULL_FEATURES,
     extract_stage2_image_features,
+    has_observed_stage2_image_analysis,
 )
 from package.models.evaluation import PropertyEvaluation
 from package.utils.converter import parse_price
@@ -87,6 +89,7 @@ def _fetch_eval_cache_chunk(
             "data_quality_issue",
             "heal_status",
             *STAGE2_IMAGE_EVAL_DB_COLUMNS,
+            "analysis_status",
         )[:chunk_size]
     )
 
@@ -112,6 +115,8 @@ def _accumulate_eval_cache_rows(
     invalid_urls: set[str],
 ) -> int:
     last_pk = 0
+    img_col_count = len(STAGE2_IMAGE_EVAL_DB_COLUMNS)
+    nan_image_features = {col: float("nan") for col in STAGE2_IMAGE_FULL_FEATURES}
     for row in rows:
         (
             pk,
@@ -129,9 +134,16 @@ def _accumulate_eval_cache_rows(
             continue
         int_val = float(int_score) if int_score is not None else float("nan")
         lay_val = float(lay_score) if lay_score is not None else float("nan")
-        if len(row) >= 9 + len(STAGE2_IMAGE_EVAL_DB_COLUMNS):
-            img_raw = dict(zip(STAGE2_IMAGE_EVAL_DB_COLUMNS, row[9 : 9 + len(STAGE2_IMAGE_EVAL_DB_COLUMNS)]))
-            eval_map[prop_url] = (int_val, lay_val, extract_stage2_image_features(image_analysis=img_raw))
+        if len(row) >= 9 + img_col_count:
+            img_raw = dict(zip(STAGE2_IMAGE_EVAL_DB_COLUMNS, row[9 : 9 + img_col_count]))
+            analysis_status = row[9 + img_col_count] if len(row) > 9 + img_col_count else None
+            if has_observed_stage2_image_analysis(
+                analysis_status, img_raw.get("visual_extended_attributes")
+            ):
+                img_feats = extract_stage2_image_features(image_analysis=img_raw)
+            else:
+                img_feats = dict(nan_image_features)
+            eval_map[prop_url] = (int_val, lay_val, img_feats)
         else:
             eval_map[prop_url] = (int_val, lay_val)
         if dup_id is not None:

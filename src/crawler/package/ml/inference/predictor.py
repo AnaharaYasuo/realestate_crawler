@@ -212,6 +212,52 @@ def _resolve_weights_and_smearing(
     return weights, smearing_factor
 
 
+def _extract_area_key(prop: Any) -> str:
+    pref = prop.get("prefecture") if isinstance(prop, dict) else getattr(prop, "prefecture", "")
+    city = prop.get("city") if isinstance(prop, dict) else getattr(prop, "city", "")
+    pref_s = str(pref or "").strip()
+    city_s = str(city or "").strip()
+    return f"{pref_s}_{city_s}" if (pref_s and city_s) else ""
+
+
+def _apply_bias_and_teacher_calibration(
+    preds_arr: np.ndarray,
+    ptype: str,
+    reg: ModelRegistry,
+    sub_props: list[Any] | None = None,
+) -> np.ndarray:
+    """残差バイアス補正（全体）および教師過大評価ダンピング（pred > asking のみ）を適用する。"""
+    from package.ml.training.daily_feedback import apply_teacher_overestimate_dampening
+
+    calibrated = np.asarray(preds_arr, dtype=np.float64).copy()
+    has_residual = hasattr(reg, "residual_bias_factor")
+    has_teacher = hasattr(reg, "teacher_bias_factor")
+    if not has_residual and not has_teacher:
+        return calibrated
+
+    if sub_props is None or len(sub_props) != len(calibrated):
+        if has_residual:
+            bias_factor = float(reg.residual_bias_factor(ptype))
+            if not np.isclose(bias_factor, 1.0):
+                calibrated = calibrated * bias_factor
+        return calibrated
+
+    for i, prop in enumerate(sub_props):
+        area_key = _extract_area_key(prop)
+        val = float(calibrated[i])
+        if has_residual:
+            bias_factor = float(reg.residual_bias_factor(ptype, area_key=area_key))
+            if not np.isclose(bias_factor, 1.0):
+                val *= bias_factor
+        if has_teacher:
+            teacher_factor = float(reg.teacher_bias_factor(ptype, area_key=area_key))
+            if 0.0 < teacher_factor < 1.0:
+                asking_man = _extract_asking_price_man(prop)
+                val = apply_teacher_overestimate_dampening(val, asking_man, teacher_factor)
+        calibrated[i] = val
+    return calibrated
+
+
 def _predict_single_type_group(
     reg: ModelRegistry,
     ptype: str,
@@ -251,9 +297,7 @@ def _predict_single_type_group(
     )
 
     preds_arr = predict_batch_ensemble(models, weights, smearing_factor, df)
-    bias_factor = reg.residual_bias_factor(ptype) if hasattr(reg, "residual_bias_factor") else 1.0
-    if not np.isclose(bias_factor, 1.0):
-        preds_arr = preds_arr * bias_factor
+    preds_arr = _apply_bias_and_teacher_calibration(preds_arr, ptype, reg, sub_props=sub_props)
     for i, val in enumerate(preds_arr):
         final_results[sub_indices[i]] = int(max(0, val))
 
@@ -408,10 +452,13 @@ def bulk_predict_with_p10(
         p10_m = reg.p10_model(ptype, stage_key)
         p10_off = reg.p10_conformal_offset(ptype, stage_key)
         pts, p10s = predict_batch_ensemble_with_p10(models, weights, sf, df, p10_model=p10_m, p10_conformal_offset=p10_off)
-        _log_prediction_anomalies(sub_props, ptype, stage_key, raw_df, pts, p10s)
+        pts_cal = _apply_bias_and_teacher_calibration(pts, ptype, reg, sub_props=sub_props)
+        ratios = np.where(pts > 0.0, pts_cal / np.maximum(pts, 1e-6), 1.0)
+        p10s_cal = np.minimum(pts_cal, np.maximum(0.0, np.asarray(p10s, dtype=np.float64) * ratios))
+        _log_prediction_anomalies(sub_props, ptype, stage_key, raw_df, pts_cal, p10s_cal)
         for i, idx in enumerate(sub_indices):
-            pt_int = int(max(0, pts[i]))
-            p10_int = min(pt_int, int(max(0, p10s[i])))
+            pt_int = int(max(0, pts_cal[i]))
+            p10_int = min(pt_int, int(max(0, p10s_cal[i])))
             point_results[idx] = pt_int
             p10_results[idx] = p10_int
 
@@ -427,6 +474,7 @@ def _predict_stage_from_raw_features(
     models_provider: Any,
     dynamic_weights: Any,
     smearing_factors: Any,
+    sub_props: list[Any] | None = None,
 ) -> list[int]:
     if not models_dict:
         return [0] * len(raw_features)
@@ -436,7 +484,8 @@ def _predict_stage_from_raw_features(
     df_feat = prepare_df_features(raw_df, cols)
     weights, sf = _resolve_weights_and_smearing(reg, ptype, stage, dynamic_weights, smearing_factors)
     preds = predict_batch_ensemble(models_dict, weights, sf, df_feat)
-    return [int(max(0, val)) for val in preds]
+    preds_cal = _apply_bias_and_teacher_calibration(preds, ptype, reg, sub_props=sub_props)
+    return [int(max(0, val)) for val in preds_cal]
 
 
 def predict_both_stages(
@@ -471,7 +520,15 @@ def predict_both_stages(
 
         # 一次推論
         p1_list = _predict_stage_from_raw_features(
-            base_features, ptype, "first", models_first, reg, models_provider, dynamic_weights, smearing_factors
+            base_features,
+            ptype,
+            "first",
+            models_first,
+            reg,
+            models_provider,
+            dynamic_weights,
+            smearing_factors,
+            sub_props=sub_props,
         )
 
         # 二次推論（室内・間取りスコアを付与）
@@ -480,7 +537,15 @@ def predict_both_stages(
             feat2 = [dict(f) for f in base_features]
             attach_image_scores(feat2, sub_indices, interior_scores, layout_scores)
             p2_list = _predict_stage_from_raw_features(
-                feat2, ptype, "second", models_second, reg, models_provider, dynamic_weights, smearing_factors
+                feat2,
+                ptype,
+                "second",
+                models_second,
+                reg,
+                models_provider,
+                dynamic_weights,
+                smearing_factors,
+                sub_props=sub_props,
             )
 
         for i, idx in enumerate(sub_indices):

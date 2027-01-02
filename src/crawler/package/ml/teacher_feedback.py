@@ -282,12 +282,21 @@ def _row_sort_score(row: Any) -> float:
     return p10 * 2.0 + net_y * 2.0 + total * 0.5
 
 
+def _is_stage2_completed(row: Any) -> int:
+    return 1 if bool(_get_attr(row, "_stage2_completed", False)) else 0
+
+
+def _row_sort_key(row: Any) -> tuple[int, float]:
+    return (_is_stage2_completed(row), _row_sort_score(row))
+
+
 def _partition_pickup_candidates(
     rows: list[Any],
     seen: set[int],
-) -> tuple[list[Any], dict[str, list[Any]]]:
+) -> tuple[list[Any], dict[str, list[Any]], list[Any]]:
     slack_rows: list[Any] = []
     site_by_track: dict[str, list[Any]] = defaultdict(list)
+    fallback_stage1_rows: list[Any] = []
 
     for row in rows:
         eid = _to_int_or_none(_get_attr(row, "evaluation_id", None))
@@ -300,11 +309,14 @@ def _partition_pickup_candidates(
         ):
             track = str(_get_attr(row, "primary_pickup_track", "") or "other").strip() or "other"
             site_by_track[track].append(row)
+        else:
+            fallback_stage1_rows.append(row)
 
-    slack_rows.sort(key=_row_sort_score, reverse=True)
+    slack_rows.sort(key=_row_sort_key, reverse=True)
     for track_rows in site_by_track.values():
-        track_rows.sort(key=_row_sort_score, reverse=True)
-    return slack_rows, site_by_track
+        track_rows.sort(key=_row_sort_key, reverse=True)
+    fallback_stage1_rows.sort(key=_row_sort_key, reverse=True)
+    return slack_rows, site_by_track, fallback_stage1_rows
 
 
 def _pop_next_unseen(bucket: list[Any], cursor: int, seen: set[int]) -> tuple[Any | None, int]:
@@ -352,9 +364,10 @@ def select_pickup_rows_for_export(
     """
     未エクスポートのピックアップ物件から、Slack 通知済みを優先しつつ
     サイトピックアップ上位をトラック別ラウンドロビンでバランス選抜する。
+    件数が site_limit 未満の場合は純粋 Stage 1 通過候補で補完する。
     """
     seen: set[int] = set(existing_eval_ids or ())
-    slack_rows, site_by_track = _partition_pickup_candidates(rows, seen)
+    slack_rows, site_by_track, fallback_stage1_rows = _partition_pickup_candidates(rows, seen)
 
     selected: list[Any] = []
     for row in slack_rows[: max(0, slack_limit)]:
@@ -363,7 +376,19 @@ def select_pickup_rows_for_export(
             seen.add(eid)
             selected.append(row)
 
-    selected.extend(_pick_site_round_robin(site_by_track, seen, site_limit))
+    site_picked = _pick_site_round_robin(site_by_track, seen, site_limit)
+    selected.extend(site_picked)
+
+    remaining = max(0, site_limit - len(site_picked))
+    if remaining > 0 and fallback_stage1_rows:
+        for row in fallback_stage1_rows:
+            if remaining <= 0:
+                break
+            eid = _to_int_or_none(_get_attr(row, "evaluation_id", None))
+            if eid is not None and eid not in seen:
+                seen.add(eid)
+                selected.append(row)
+                remaining -= 1
     return selected
 
 

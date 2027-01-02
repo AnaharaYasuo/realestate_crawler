@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Issue #1782: 全Gemini呼び出しの gemini-flash-lite-latest プライマリ＋段階的フォールバック統一テスト"""
+"""Issue #1782 / #2864: 全Gemini呼び出しの gemini-3.5-flash-lite プライマリ＋段階的フォールバック統一テスト"""
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -10,23 +10,21 @@ from package.utils import gemini_rate_limiter as grl
 
 
 def test_default_gemini_model_chain_and_deprecated_filtering():
-    assert grl.DEFAULT_GEMINI_PRIMARY_MODEL == "gemini-flash-lite-latest"
+    assert grl.DEFAULT_GEMINI_PRIMARY_MODEL == "gemini-3.5-flash-lite"
     assert grl.DEFAULT_GEMINI_FALLBACK_MODELS == (
-        "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
-        "gemini-flash-latest",
         "gemini-3.8-flash",
     )
-    # 廃止モデルが渡されても自動除外され、gemini-flash-lite-latest から開始する
+    # 廃止・v1非対応エイリアスが渡されても自動除外され、gemini-3.5-flash-lite から開始する
     chain = grl.resolve_gemini_model_chain("gemini-2.5-flash")
-    assert chain[0] == "gemini-flash-lite-latest"
+    assert chain[0] == "gemini-3.5-flash-lite"
     assert "gemini-2.5-flash" not in chain
     assert "gemini-2.5-flash-lite" not in chain
+    assert "gemini-flash-lite-latest" not in chain
+    assert "gemini-flash-latest" not in chain
     assert chain == [
-        "gemini-flash-lite-latest",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
-        "gemini-flash-latest",
         "gemini-3.8-flash",
     ]
 
@@ -38,9 +36,9 @@ def test_generate_content_with_fallback_steps_down_on_error():
     class FakeModels:
         def generate_content(self, *, model, contents, **kwargs):
             called_models.append(model)
-            if model == "gemini-flash-lite-latest":
-                raise RuntimeError("503 UNAVAILABLE")
             if model == "gemini-3.5-flash-lite":
+                raise RuntimeError("503 UNAVAILABLE")
+            if model == "gemini-3.1-flash-lite":
                 raise RuntimeError("503 UNAVAILABLE")
             resp = MagicMock()
             resp.text = '{"ok": true}'
@@ -51,14 +49,14 @@ def test_generate_content_with_fallback_steps_down_on_error():
     resp, used_model = grl.generate_content_with_fallback(
         fake_client,
         "hello",
-        primary_model="gemini-flash-lite-latest",
+        primary_model="gemini-3.5-flash-lite",
     )
     assert resp.text == '{"ok": true}'
-    assert used_model == "gemini-3.1-flash-lite"
+    assert used_model == "gemini-3.8-flash"
     assert called_models == [
-        "gemini-flash-lite-latest",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
+        "gemini-3.8-flash",
     ]
 
 
@@ -74,31 +72,31 @@ def test_generate_content_with_fallback_raises_last_error_when_all_fail():
 
 
 def test_report_generator_uses_unified_primary_and_fallback_and_filters_deprecated():
-    assert rg.DEFAULT_RECOMMEND_MODEL == "gemini-flash-lite-latest"
+    assert rg.DEFAULT_RECOMMEND_MODEL == "gemini-3.5-flash-lite"
     assert rg.FALLBACK_MODELS == grl.DEFAULT_GEMINI_FALLBACK_MODELS
     called: list[str] = []
 
     def fake_call(model_name, api_key, prompt):
         called.append(model_name)
-        if model_name == "gemini-3.5-flash-lite":
+        if model_name == "gemini-3.1-flash-lite":
             return {"investment_rating": "AA"}
         return None
 
     with patch.object(rg, "_call_gemini_api", side_effect=fake_call):
         res = rg._execute_gemini_report_call("prompt", "key", "gemini-2.5-flash")
     assert res == {"investment_rating": "AA"}
-    assert called == ["gemini-flash-lite-latest", "gemini-3.5-flash-lite"]
+    assert called == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
 
 
 def test_unified_property_extractor_defaults_to_flash_lite_latest_and_falls_back():
     ext = SingleUnifiedPropertyExtractor()
-    assert ext.model_name == "gemini-flash-lite-latest"
+    assert ext.model_name == "gemini-3.5-flash-lite"
     called: list[str] = []
 
     class FakeModels:
         def generate_content(self, *, model, contents, **kwargs):
             called.append(model)
-            if model == "gemini-flash-lite-latest":
+            if model == "gemini-3.5-flash-lite":
                 raise RuntimeError("503 UNAVAILABLE")
             resp = MagicMock()
             resp.text = '{"property_overview": {"property_type": "mansion"}}'
@@ -116,4 +114,4 @@ def test_unified_property_extractor_defaults_to_flash_lite_latest_and_falls_back
     ):
         res = ext.extract({"title": "テストマンション", "property_type": "mansion"})
     assert res.property_overview.property_type == "mansion"
-    assert called == ["gemini-flash-lite-latest", "gemini-3.5-flash-lite"]
+    assert called == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]

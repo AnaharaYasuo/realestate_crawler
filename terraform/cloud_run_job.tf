@@ -237,7 +237,8 @@ resource "google_cloud_run_v2_job" "crawler_pipeline_job" {
       client,
       client_version,
       template[0].template[0].containers[0].image,
-      template[0].template[0].containers[0].command
+      template[0].template[0].containers[0].command,
+      template[0].template[0].containers[0].args
     ]
   }
 }
@@ -419,7 +420,8 @@ resource "google_cloud_run_v2_job" "resource_safety_net_job" {
       client,
       client_version,
       template[0].template[0].containers[0].image,
-      template[0].template[0].containers[0].command
+      template[0].template[0].containers[0].command,
+      template[0].template[0].containers[0].args
     ]
   }
 }
@@ -579,7 +581,8 @@ resource "google_cloud_run_v2_job" "crawler_dispatcher_job" {
       client,
       client_version,
       template[0].template[0].containers[0].image,
-      template[0].template[0].containers[0].command
+      template[0].template[0].containers[0].command,
+      template[0].template[0].containers[0].args
     ]
   }
 }
@@ -821,7 +824,8 @@ resource "google_cloud_run_v2_job" "ml_pipeline_job" {
       client,
       client_version,
       template[0].template[0].containers[0].image,
-      template[0].template[0].containers[0].command
+      template[0].template[0].containers[0].command,
+      template[0].template[0].containers[0].args
     ]
   }
 }
@@ -993,7 +997,8 @@ resource "google_cloud_run_v2_job" "recrawl_anomalies_job" {
       client,
       client_version,
       template[0].template[0].containers[0].image,
-      template[0].template[0].containers[0].command
+      template[0].template[0].containers[0].command,
+      template[0].template[0].containers[0].args
     ]
   }
 }
@@ -1139,7 +1144,8 @@ resource "google_cloud_run_v2_job" "stage2_image_batch_job" {
       client,
       client_version,
       template[0].template[0].containers[0].image,
-      template[0].template[0].containers[0].command
+      template[0].template[0].containers[0].command,
+      template[0].template[0].containers[0].args
     ]
   }
 }
@@ -1252,7 +1258,8 @@ resource "google_cloud_run_v2_job" "teacher_sheet_export_job" {
       client,
       client_version,
       template[0].template[0].containers[0].image,
-      template[0].template[0].containers[0].command
+      template[0].template[0].containers[0].command,
+      template[0].template[0].containers[0].args
     ]
   }
 }
