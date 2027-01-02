@@ -42,11 +42,12 @@
 * **FR-04 (Release PR の自動作成・同期)**: `master` へのプッシュ時に、`production` 向けのオープンなPRが存在しない場合は自動作成し、タイトル・コミット差分サマリー・Issue番号を記載すること。既存PRがある場合は自動で追従・更新されること。
 * **FR-05 (Auto-merge 自動設定)**: 自動作成されたRelease PRに対して GitHub Auto-merge を有効化し、必要なチェックが通過次第自動マージすること。
 * **FR-05a (auto-merge 後の本番デプロイ起動保証, Issue #546)**: `GITHUB_TOKEN` による auto-merge（マージ実行者 `github-actions`）の push では `deploy-production.yml` の `push` トリガーが発火しないため、`auto-release-pr.yml` は Release PR のマージを有限時間（最大 60 分）待機し、マージ後の `production` HEAD に対する `deploy-production.yml` の実行が猶予時間内に作成されない場合に限り `workflow_dispatch`（`--ref production`）で起動すること。人間によるマージ時は `push` トリガーの実行が存在するため dispatch せず、二重デプロイしないこと。また起動時、オープンな Release PR がない場合、および定期（3 時間ごと）に `production` HEAD が未デプロイであれば dispatch し、取りこぼしを回収すること。`deploy-production.yml` は `workflow_dispatch` を受け付け、concurrency で直列化すること。
+* **FR-05b (bot 起票 Release PR の action_required 詰まり防止, Issue #2899)**: `GITHUB_TOKEN` で起票した PR に対する `production-gate.yml` が `action_required`（チェックラン未生成）で停止するのを防ぐため、`auto-release-pr.yml` は `push` (`refs/heads/master`) イベント内で `Verify Source Branch is master` ジョブ (`verify-master-source`) を先行実行し、`create-or-update-release-pr` の `needs` とすること。
 * **FR-06 (Dependabot のグループ集約)**: 各パッケージエコシステム（pip, github-actions, terraform, docker）で `groups` を設定し、単体パッケージ別PRの乱発を週1回の集約PRに統合すること。
 * **FR-07 (SonarCloudのProduction除外)**: `.github/workflows/sonar.yml` の `pull_request.branches` は `[main, master]` のみとし、`production` へのPRでSonarCloudスキャンおよびDockerビルドを実行しないこと。
 
 ## 4. 非機能要件 (Non-Functional Requirements)
 
 * **NFR-01 (速度と効率性)**: `master` マージから `production` マージ完了までの所要時間を 2分以内（Terraform Plan等の必要最小限のチェックのみ実行）に短縮すること。
-* **NFR-02 (安全性とトレーサビリティ)**: `production-gate.yml`（`head_ref` が `master` であることの厳格な検証）は維持し、作業ブランチからの直接マージ防止ルールを堅持すること。
+* **NFR-02 (安全性とトレーサビリティ)**: `production-gate.yml`（`head_ref` が `master` であることの厳格な検証・非 `master` PR の自動クローズ）は維持し、作業ブランチからの直接マージ防止ルールを堅持すること。
 * **NFR-03 (リソース保全)**: Dependabot によるCI並列実行数を90%削減し、開発作業時のGitHub Actionsキュー詰まりを防止すること。

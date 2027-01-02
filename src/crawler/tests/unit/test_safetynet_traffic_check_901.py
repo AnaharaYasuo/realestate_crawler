@@ -67,12 +67,12 @@ def test_low_traffic_triggers_stop(mock_deps):
 
 
 def test_default_max_uptime_covers_full_daily_crawl_window():
-    """DEFAULT_MAX_UPTIME_SEC は日次フルクロール窓 (--stop-time=21:30 JST) をカバーする 20時間 (72,000s) であること (#2216)"""
-    assert DEFAULT_MAX_UPTIME_SEC == 72_000.0
+    """DEFAULT_MAX_UPTIME_SEC は複数日跨ぎのクロール/バッチ窓をカバーする 48時間 (172,800s) であること (#2216, #2899)"""
+    assert DEFAULT_MAX_UPTIME_SEC == 172_800.0
 
 
 def test_long_running_crawl_over_8h_with_active_traffic_skips_stop(mock_deps):
-    """稼働時間が8時間超（例: 9時間 = 32,400s）でも20時間上限内かつアクティブ通信中なら誤停止しない (#2216)"""
+    """稼働時間が8時間超（例: 9時間 = 32,400s）でも48時間上限内かつアクティブ通信中なら誤停止しない (#2216, #2899)"""
     mock_deps["info"].return_value = ("RUNNING", "", 32_400.0)  # 9時間稼働 (2026-12-15 事象再現)
     mock_deps["active"].return_value = ([], "")
     mock_deps["traffic"].return_value = (2 * 1024 * 1024, "")  # 2 MB 受信
@@ -110,8 +110,8 @@ def test_long_running_crawl_over_8h_with_low_traffic_triggers_stop(mock_deps):
 
 
 def test_max_uptime_exceeded_forces_stop(mock_deps):
-    """稼働時間が20時間上限を超過した場合は、トラフィックがあってもハング防止のため強制停止する"""
-    mock_deps["info"].return_value = ("RUNNING", "", DEFAULT_MAX_UPTIME_SEC + 100.0)  # 20時間超
+    """稼働時間が48時間上限を超過した場合は、トラフィックがあってもハング防止のため強制停止する"""
+    mock_deps["info"].return_value = ("RUNNING", "", DEFAULT_MAX_UPTIME_SEC + 100.0)  # 48時間超
     mock_deps["active"].return_value = ([], "")
     mock_deps["stop"].return_value = ""
 
