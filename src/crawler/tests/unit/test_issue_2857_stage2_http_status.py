@@ -16,7 +16,7 @@ from scripts.ops import fetch_stage2_property_images as fetch_mod
 class _FakeEval:
     def __init__(self, prop_url: str = "https://example.com/prop/1") -> None:
         self.id = 1
-        self.company = "smtrc"
+        self.company = "reguide"
         self.property_type = "kodate"
         self.property_url = prop_url
         self.is_published = True

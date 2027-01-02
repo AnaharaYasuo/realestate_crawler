@@ -42,7 +42,11 @@ from PIL import Image
 
 from package.models.evaluation import PropertyEvaluation, PropertyImage, PropertyImageSource
 from package.utils.batch_image_pipeline import DELIVERABLE_ANALYSIS_STATUS
-from package.utils.crawl_jobs import LOCAL_IMAGE_FETCH_COMPANIES, is_local_image_fetch_company
+from package.utils.crawl_jobs import (
+    LOCAL_IMAGE_FETCH_COMPANIES,
+    is_cache_only_image_fetch_company,
+    is_local_image_fetch_company,
+)
 from package.utils.image_handler import verify_image_bytes
 from package.utils.image_source_cache import extract_clean_image_candidates, save_property_image_source
 from package.utils.stage2_candidate_queue import (
@@ -219,15 +223,42 @@ def _call_html_fetcher(fetcher: Any, url: str) -> FetchResult:
     return _call_fetcher(fetcher, url)
 
 
+def _fetch_html_with_playwright(url: str) -> FetchResult:
+    """キャッシュ未登録時のオンデマンド Playwright HTML 取得（--playwright-fallback 指定時のみ実行）。"""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:
+        logger.warning("Playwright not installed; cannot fallback fetch (%s): %s", url, exc)
+        return FetchResult(data=None, error="playwright_not_installed")
+    try:
+        from package.utils.playwright_utils import build_chromium_launch_kwargs
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(**build_chromium_launch_kwargs(p.chromium, headless=True))
+            try:
+                page = browser.new_page(user_agent=_USER_AGENT)
+                resp = page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                page.wait_for_timeout(1500)
+                status = resp.status if resp is not None else 200
+                html = page.content().encode("utf-8")
+                return FetchResult(data=html, status_code=status)
+            finally:
+                browser.close()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Playwright fallback fetch error (%s): %s", url, exc)
+        return FetchResult(data=None, error=f"playwright_{type(exc).__name__}")
+
+
 def _resolve_image_candidates_with_status(
     eval_obj: PropertyEvaluation,
     *,
     max_images: int = DEFAULT_MAX_IMAGES_PER_PROPERTY,
     html_fetcher: Any = _http_get_bytes,
+    allow_playwright_fallback: bool = False,
 ) -> tuple[list[dict[str, str]], str, str]:
     """(画像候補リスト, ステータス, エラー理由) を返す。
 
-    ステータス: 'ok' | 'no_images' | 'delisted' | 'fetch_failed'
+    ステータス: 'ok' | 'no_images' | 'delisted' | 'fetch_failed' | 'awaiting_cache'
     """
     prop_url = (eval_obj.property_url or "").strip()
     if not prop_url:
@@ -237,7 +268,12 @@ def _resolve_image_candidates_with_status(
         cands = [c for c in cached.image_urls[:max_images] if isinstance(c, dict) and c.get("url")]
         return cands, ("ok" if cands else "no_images"), ""
 
-    result = _call_html_fetcher(html_fetcher, prop_url)
+    if is_cache_only_image_fetch_company(getattr(eval_obj, "company", None)):
+        if not allow_playwright_fallback:
+            return [], "awaiting_cache", "awaiting_crawl_cache"
+        result = _fetch_html_with_playwright(prop_url)
+    else:
+        result = _call_html_fetcher(html_fetcher, prop_url)
     if result.status_code in _DELISTED_HTTP_STATUSES:
         return [], "delisted", result.error or f"http_{result.status_code}"
     if not result.data:
@@ -372,13 +408,20 @@ def fetch_and_store_images_for_evaluation(
     quality: int = DEFAULT_JPEG_QUALITY,
     http_fetcher: Any = _http_get_bytes,
     dry_run: bool = False,
+    allow_playwright_fallback: bool = False,
 ) -> int:
     """1 物件分の画像を 512px JPEG 圧縮して GCS 保存＆PropertyImage 登録し、保存件数を返す。"""
     candidates, status, err = _resolve_image_candidates_with_status(
-        eval_obj, max_images=max_images, html_fetcher=http_fetcher
+        eval_obj,
+        max_images=max_images,
+        html_fetcher=http_fetcher,
+        allow_playwright_fallback=allow_playwright_fallback,
     )
     if status == "delisted":
         mark_evaluation_delisted(eval_obj, reason=err)
+        return 0
+    if status == "awaiting_cache":
+        mark_evaluation_awaiting_cache(eval_obj, reason=err)
         return 0
     if status == "fetch_failed":
         mark_evaluation_fetch_failed(eval_obj, reason=err)
@@ -424,6 +467,16 @@ def mark_evaluation_delisted(eval_obj: PropertyEvaluation, *, reason: str = "") 
     eval_obj.delisted_at = timezone.now()
     if hasattr(eval_obj, "save"):
         eval_obj.save(update_fields=["visual_extended_attributes", "is_published", "delisted_at"])
+
+
+def mark_evaluation_awaiting_cache(eval_obj: PropertyEvaluation, *, reason: str = "awaiting_crawl_cache") -> None:
+    """Playwright/通常クロールでの PropertyImageSource キャッシュ登録待ちとして pending を維持する。"""
+    _update_visual_ext(
+        eval_obj,
+        {"image_fetch_status": "awaiting_cache", "image_fetch_error": reason[:200]},
+    )
+    if hasattr(eval_obj, "save"):
+        eval_obj.save(update_fields=["visual_extended_attributes"])
 
 
 def mark_evaluation_fetch_failed(eval_obj: PropertyEvaluation, *, reason: str = "") -> None:
@@ -675,6 +728,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_STAGE2_CANDIDATE_QUEUE_KEY,
         help="候補キュー JSON の GCS キー",
     )
+    parser.add_argument(
+        "--playwright-fallback",
+        action="store_true",
+        help="athome/homes/smtrc 等で PropertyImageSource キャッシュ未登録時に Playwright でオンデマンド取得する",
+    )
     return parser.parse_args(argv)
 
 
@@ -770,6 +828,7 @@ def main(argv: list[str] | None = None) -> int:
             max_images=args.max_images_per_property,
             max_side=args.max_side,
             dry_run=args.dry_run,
+            allow_playwright_fallback=args.playwright_fallback,
         )
         total_saved += count
     logger.info("Finished image fetch: properties=%d, images=%d", len(targets), total_saved)
