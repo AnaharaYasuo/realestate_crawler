@@ -97,15 +97,15 @@ def _get_local_worker_concurrency() -> int:
     from package.utils.crawl_jobs import is_cloud_environment
 
     if is_cloud_environment():
-        env_val = os.getenv("CLOUD_CRAWLER_LOCAL_WORKER_CONCURRENCY") or os.getenv("CRAWLER_LOCAL_WORKER_CONCURRENCY", "3")
+        env_val = os.getenv("CLOUD_CRAWLER_LOCAL_WORKER_CONCURRENCY") or os.getenv("CRAWLER_LOCAL_WORKER_CONCURRENCY", "8")
     else:
-        env_val = os.getenv("LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY") or os.getenv("CRAWLER_LOCAL_WORKER_CONCURRENCY", "3")
+        env_val = os.getenv("LOCAL_CRAWLER_LOCAL_WORKER_CONCURRENCY") or os.getenv("CRAWLER_LOCAL_WORKER_CONCURRENCY", "8")
 
     try:
-        val = int(env_val or "3")
-        return val if val > 0 else 3
+        val = int(env_val or "8")
+        return val if val > 0 else 8
     except (ValueError, TypeError):
-        return 3
+        return 8
 
 
 def _get_local_worker_semaphore() -> threading.Semaphore:
@@ -1798,24 +1798,11 @@ class ApiAsyncProcBase(metaclass=ABCMeta):
         if not isinstance(self, ParseDetailPageAsyncBase):
             return pararell_limit
 
-        if os.getenv('IS_CLOUD', ''):
-            custom_cloud_limit = os.getenv('CLOUD_DETAIL_CONCURRENCY')
-            if custom_cloud_limit and custom_cloud_limit.isdigit():
-                limit = int(custom_cloud_limit)
-                if company:
-                    cap = AdaptiveConcurrencyController.SITE_CONCURRENCY_CAPS.get(company)
-                    if cap is not None:
-                        limit = min(limit, cap)
-                return limit
-            return AdaptiveConcurrencyController.get_effective_concurrency(company=company)
-
-        # Apply WAF caps locally as well if applicable
-        if company:
-            cap = AdaptiveConcurrencyController.SITE_CONCURRENCY_CAPS.get(company)
-            if cap is not None:
-                pararell_limit = min(pararell_limit, cap)
-
-        return pararell_limit
+        # 詳細ページは全環境（Cloud / リモート VM / ローカルホスト）・全サイト共通で
+        # AdaptiveConcurrencyController を適用する (Issue #2901)。
+        # 環境変数オーバーライド (CLOUD_DETAIL_CONCURRENCY / LOCAL_DETAIL_CONCURRENCY / DETAIL_CONCURRENCY)
+        # およびサイト別上限 (SITE_CONCURRENCY_CAPS) は Controller 内で一元解決される。
+        return AdaptiveConcurrencyController.get_effective_concurrency(company=company)
 
     @abstractmethod
     def _generateParser(self)->ParserBase:

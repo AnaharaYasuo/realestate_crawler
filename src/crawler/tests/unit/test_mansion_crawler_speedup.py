@@ -27,9 +27,9 @@ class TestMansionCrawlerSpeedup(unittest.TestCase):
         self.assertEqual(ParseTokyuMansionStartAsync()._getLocalPararellLimit(), 3)
 
     def test_waf_concurrency_caps_and_delays(self):
-        """三井および野村のWAFキャップ（3）とダウンロードディレイ（0.5s）を検証"""
-        self.assertEqual(AdaptiveConcurrencyController.SITE_CONCURRENCY_CAPS.get("mitsui"), 3)
-        self.assertEqual(AdaptiveConcurrencyController.SITE_CONCURRENCY_CAPS.get("nomura"), 3)
+        """三井および野村の実測キャップ（8）・SMTRCキャップ（2）とダウンロードディレイを検証"""
+        self.assertEqual(AdaptiveConcurrencyController.SITE_CONCURRENCY_CAPS.get("mitsui"), 8)
+        self.assertEqual(AdaptiveConcurrencyController.SITE_CONCURRENCY_CAPS.get("nomura"), 8)
         self.assertEqual(AdaptiveConcurrencyController.SITE_CONCURRENCY_CAPS.get("smtrc"), 2)
 
         self.assertEqual(ParseDetailPageAsyncBase.SITE_DOWNLOAD_DELAYS.get("mitsui"), 0.5)

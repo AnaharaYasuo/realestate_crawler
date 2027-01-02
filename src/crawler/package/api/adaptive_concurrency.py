@@ -107,8 +107,15 @@ class AdaptiveConcurrencyController:
         return (cls._get_current_time() - last_time) < cls.DEFAULT_THROTTLE_SECONDS
 
     SITE_CONCURRENCY_CAPS: ClassVar[dict[str, int]] = {
-        "nomura": 3,
-        "mitsui": 3,
+        "mitsui": 8,
+        "nomura": 8,
+        "sumifu": 8,
+        "century21": 8,
+        "mec": 6,
+        "daikyo": 6,
+        "tokyu": 4,
+        "fukuya": 4,
+        "totate": 4,
         "smtrc": 2,
         "kenbiya": 1,
     }

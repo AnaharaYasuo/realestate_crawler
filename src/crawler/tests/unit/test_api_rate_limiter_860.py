@@ -20,6 +20,9 @@ class DummyDetailApi(ParseDetailPageAsyncBase):
     def _getCloudPararellLimit(self) -> int:
         return 1
 
+    def _getPararellLimit(self) -> int:
+        return 1
+
     def _getTimeOutSecond(self) -> int:
         return 30
 
