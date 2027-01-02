@@ -173,17 +173,27 @@ def is_bot_challenge_html(raw_html: bytes) -> bool:
     return any(marker.lower() in text for marker in _BOT_CHALLENGE_MARKERS)
 
 
+_KENBIYA_FETCH_TIMEOUT_SEC = 120.0
+
+
 async def _async_fetch_kenbiya_via_parser(url: str) -> bytes:
-    """KenbiyaParserBase._getContent を直接共用して HTML を取得する。"""
+    """KenbiyaParserBase._getContent を直接共用して HTML を取得し、共有セッションを確実に解放する。"""
     import aiohttp
 
+    from package.parser.kenbiyaParser import KenbiyaParserBase
     from package.utils.url_router import UrlRouter
 
     parser = UrlRouter.create_parser(url)
     if parser is None:
         raise RuntimeError(f"No parser registered for Kenbiya URL: {url}")
-    async with aiohttp.ClientSession() as session:
-        return await parser._getContent(session, url)  # noqa: SLF001
+    try:
+        async with aiohttp.ClientSession() as session:
+            return await asyncio.wait_for(
+                parser._getContent(session, url),  # noqa: SLF001
+                timeout=_KENBIYA_FETCH_TIMEOUT_SEC,
+            )
+    finally:
+        await KenbiyaParserBase.close_shared_cffi_sessions()
 
 
 def _fetch_kenbiya_html_via_parser(url: str) -> FetchResult:
