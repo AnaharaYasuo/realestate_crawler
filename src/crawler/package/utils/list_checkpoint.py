@@ -11,7 +11,9 @@ import json
 import logging
 import os
 import re
+import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -109,12 +111,20 @@ class ListCrawlCheckpoint:
             "pending_detail_urls": pending,
             "updated_ts": time.time(),
         }
+        tmp_path: Path | None = None
         try:
             self.checkpoint_dir.mkdir(parents=True, exist_ok=True)
-            tmp_path = self.path.with_suffix(f".json.tmp.{os.getpid()}")
+            tmp_path = self.path.with_suffix(
+                f".json.tmp.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}"
+            )
             tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             os.replace(tmp_path, self.path)
         except Exception as exc:  # noqa: BLE001
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
             logger.warning("[ListCheckpoint] Failed to save %s: %s", self.path, exc)
 
     def clear(self) -> None:

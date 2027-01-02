@@ -2325,6 +2325,21 @@ class ParserBase(metaclass=ABCMeta):
             }
         return None
 
+    _UNRENTED_INVESTMENT_STATUS_TOKENS: tuple[str, ...] = (
+        "自己使用",
+        "居住中",
+        "空家",
+        "空室",
+        "更地",
+    )
+
+    @classmethod
+    def _is_unrented_investment_item(cls, item: models.Model) -> bool:
+        status_text = (
+            f"{getattr(item, 'currentStatus', '') or ''} {getattr(item, 'genkyo', '') or ''}"
+        )
+        return any(tok in status_text for tok in cls._UNRENTED_INVESTMENT_STATUS_TOKENS)
+
     def validate_extracted_fields(self, item: models.Model) -> list[dict]:
         """
         全サイト全項目のスクレイピング抽出結果検証 (Issue #209)
@@ -2336,7 +2351,10 @@ class ParserBase(metaclass=ABCMeta):
             self.EXPECTED_SPEC_FIELDS_BY_TYPE.get(prop_type, ["price", "address"])
         )
         switched_from = getattr(item, "_switched_from_property_type", None)
-        if switched_from and switched_from in ("kodate", "mansion", "tochi") and prop_type == "investment":
+        if (
+            (switched_from and switched_from in ("kodate", "mansion", "tochi") and prop_type == "investment")
+            or (prop_type == "investment" and self._is_unrented_investment_item(item))
+        ):
             expected_fields = [f for f in expected_fields if f not in ("grossYield", "annualRent")]
         errors: list[dict] = []
         for field in expected_fields:
@@ -2873,6 +2891,7 @@ class ParserBase(metaclass=ABCMeta):
             raise IncompatiblePropertyTypeException(
                 f"{log_prefix} but detected '{detected_type}', and no suitable parser exists."
             )
+        target_parser._reject_non_property_url(url)
         logging.info(
             f"{log_prefix} ({self.__class__.__name__}) -> detected '{detected_type}' ({target_parser.__class__.__name__})"
         )

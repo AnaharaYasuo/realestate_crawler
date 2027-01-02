@@ -115,7 +115,7 @@ class MecBaseParser(ParserBase):
         specs: dict[str, str] = {}
         self._extract_table_specs(response, specs)
         self._extract_dl_specs(response, specs)
-        response._cached_specs = specs
+        setattr(response, "_cached_specs", specs)
         return specs
 
     def _parsePropertyName(self, response: BeautifulSoup, specs=None) -> str:
@@ -246,7 +246,7 @@ class MecBaseParser(ParserBase):
 _SPEC_BALCONY_AREA = "バルコニー面積"
 
 
-class MecMansionParser(MecBaseParser, MansionParserBase):
+class MecMansionParser(MecBaseParser, MansionParserBase):  # type: ignore[misc]
     DETAIL_PATH_PATTERN = r"^(?:https?://(?:www\.)?mec-h\.com)?/mansion/detail/[A-Za-z0-9_-]+"
 
     def createEntity(self):
@@ -288,14 +288,16 @@ class MecMansionParser(MecBaseParser, MansionParserBase):
             return converter.parse_menseki(raw)
         return None
 
-    def _reject_non_property_url(self, url: str) -> None:
-        super()._reject_non_property_url(url)
+    @staticmethod
+    def _reject_non_property_url(url: str) -> None:
+        ParserBase._reject_non_property_url(url)
         page_url = str(url or "")
         if "/house/" in page_url or "/land/" in page_url or "/biz/" in page_url:
             raise SkipPropertyException(f"MecMansion: Non-mansion URL skipped: {page_url}", permanent=True)
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         page_url = str(getattr(item, "pageUrl", "") or "")
+        self._reject_non_property_url(page_url)
         check_mec_listing_ended(response, page_url)
         specs = self._get_specs(response)
         self._populate_common_fields(item, response, specs)
@@ -315,7 +317,7 @@ class MecMansionParser(MecBaseParser, MansionParserBase):
         return item
 
 
-class MecKodateParser(MecBaseParser, KodateParserBase):
+class MecKodateParser(MecBaseParser, KodateParserBase):  # type: ignore[misc]
     DETAIL_PATH_PATTERN = r"^(?:https?://(?:www\.)?mec-h\.com)?/house/detail/[A-Za-z0-9_-]+"
 
     def createEntity(self):
@@ -331,14 +333,16 @@ class MecKodateParser(MecBaseParser, KodateParserBase):
         raw = specs.get("建物面積", "") or specs.get("延床面積", "")
         return converter.parse_menseki(raw) if raw else None
 
-    def _reject_non_property_url(self, url: str) -> None:
-        super()._reject_non_property_url(url)
+    @staticmethod
+    def _reject_non_property_url(url: str) -> None:
+        ParserBase._reject_non_property_url(url)
         page_url = str(url or "")
         if "/mansion/" in page_url or "/land/" in page_url:
             raise SkipPropertyException(f"MecKodate: Non-kodate URL skipped: {page_url}", permanent=True)
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         page_url = str(getattr(item, "pageUrl", "") or "")
+        self._reject_non_property_url(page_url)
         check_mec_listing_ended(response, page_url)
         specs = self._get_specs(response)
         self._populate_common_fields(item, response, specs)
@@ -354,7 +358,7 @@ class MecKodateParser(MecBaseParser, KodateParserBase):
         return item
 
 
-class MecTochiParser(MecBaseParser, TochiParserBase):
+class MecTochiParser(MecBaseParser, TochiParserBase):  # type: ignore[misc]
     DETAIL_PATH_PATTERN = r"^(?:https?://(?:www\.)?mec-h\.com)?/land/detail/[A-Za-z0-9_-]+"
 
     def createEntity(self):
@@ -383,14 +387,16 @@ class MecTochiParser(MecBaseParser, TochiParserBase):
             return "私道"
         return ""
 
-    def _reject_non_property_url(self, url: str) -> None:
-        super()._reject_non_property_url(url)
+    @staticmethod
+    def _reject_non_property_url(url: str) -> None:
+        ParserBase._reject_non_property_url(url)
         page_url = str(url or "")
         if "/mansion/" in page_url or "/house/" in page_url:
             raise SkipPropertyException(f"MecTochi: Non-tochi URL skipped: {page_url}", permanent=True)
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         page_url = str(getattr(item, "pageUrl", "") or "")
+        self._reject_non_property_url(page_url)
         check_mec_listing_ended(response, page_url)
         specs = self._get_specs(response)
         self._populate_common_fields(item, response, specs)
@@ -457,6 +463,7 @@ class MecInvestmentParser(MecBaseParser, InvestmentParserBase):
 
     def _parsePropertyDetailPage(self, item, response: BeautifulSoup):
         page_url = str(getattr(item, "pageUrl", "") or "")
+        self._reject_non_property_url(page_url)
         check_mec_listing_ended(response, page_url)
         specs = self._get_specs(response)
         self._populate_common_fields(item, response, specs)

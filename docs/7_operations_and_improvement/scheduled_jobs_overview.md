@@ -143,3 +143,13 @@ flowchart TD
   - `--build-queue`: 既存インデックスの `index_merge (company, duplicate_of_id, is_published)` を活かす**会社別分割クエリ**で候補 ID を抽出し、GCS JSON キューを作成・保存（初回バックフィル用。実測: ローカル 10 社合計 18.41 秒、タイムアウトなし）。
   - `--use-queue`: GCS JSON 候補キューから対象 ID を読み込み、DB は `id__in` のみで取得（キュー未存在時は会社別分割クエリへ自動フォールバック）。
   - `--queue-gcs-key`: キューの GCS キーを指定（既定: `monitoring/stage2_candidate_queue.json`）。
+
+---
+
+## 8. Gemini v1 API 互換化・Batch Files API 化および Cloud Run 再クロール WAF 除外（Issue #2849, #2850）
+
+- **`realestate-stage2-image-batch-prod`（Issue #2849）**:
+  - `google-genai>=3.0` のデフォルト API バージョン `v1` に対応するため、`DEFAULT_FREE_TIER_MODEL` および `DEFAULT_BATCH_MODEL` を `gemini-3.5-flash-lite`（404 フォールバック: `gemini-3.1-flash-lite`）へ統一する。
+  - Gemini Developer API (`genai.Client(api_key=...)`) では `batches.create(src="gs://...")` および private GCS `fileData.fileUri` が非対応のため、Batch 用 JSONL はリサイズ済み JPEG の base64 `inlineData` 形式で生成し、GCS へアーカイブ保存した上で Gemini Files API (`client.files.upload`) へアップロードし、返却された `uploaded_file.name` を `batches.create(src=...)` へ渡す（Vertex AI 利用時のみ `gs://` URI を直接渡す）。
+- **`realestate-recrawl-anomalies-prod`（Issue #2850）**:
+  - Cloud Run 実行時（`CLOUD_RUN_JOB` / `CLOUD_RUN_EXECUTION` 設定かつ `--company`・`--urls`・`--model` 未指定時）は、GCP IP から WAF ブロックとなるローカル専用サイト群（`LOCAL_IMAGE_FETCH_COMPANIES`: `PORTAL_COMPANIES | LOCAL_PHASE3_WAF_SITES | UNCRAWLED_COMPANIES`）を自動除外し、ローカル端末側の再クロールバッチに委譲する。

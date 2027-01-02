@@ -12,11 +12,13 @@
 
 from __future__ import annotations
 
+import base64
 import datetime
 import io
 import json
 import logging
 import os
+import tempfile
 import time
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -38,8 +40,9 @@ from PIL import Image
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_BATCH_MODEL = "gemini-2.5-flash-lite"
-DEFAULT_FREE_TIER_MODEL = "gemini-flash-lite-latest"
+DEFAULT_BATCH_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_FREE_TIER_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_FREE_TIER_FALLBACK_MODEL = "gemini-3.1-flash-lite"
 DEFAULT_FREE_TIER_DAILY_LIMIT = 850
 DEFAULT_FREE_TIER_MIN_INTERVAL_SEC = 5.0
 DEFAULT_MAX_IMAGES_PER_PROPERTY = 10
@@ -152,19 +155,48 @@ def build_gcs_uri(bucket_name: str, storage_path: str) -> str:
     return f"gs://{clean_bucket}/{clean_key}"
 
 
+def _encode_jpeg_thumbnail_b64(raw_bytes: bytes, max_side: int = DEFAULT_THUMBNAIL_MAX_SIDE) -> str:
+    thumb = prepare_thumbnail_image(raw_bytes, max_side=max_side)
+    if thumb is not None:
+        buf = io.BytesIO()
+        thumb.convert("RGB").save(buf, format="JPEG", quality=80)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+    return base64.b64encode(raw_bytes).decode("ascii") if raw_bytes else ""
+
+
+def _build_batch_media_parts(
+    gcs_uris: Sequence[str],
+    image_bytes_list: Sequence[bytes] | None,
+    mime_type: str,
+    max_side: int,
+) -> list[dict[str, Any]]:
+    if image_bytes_list:
+        parts: list[dict[str, Any]] = []
+        for raw in image_bytes_list:
+            b64 = _encode_jpeg_thumbnail_b64(raw, max_side=max_side) if raw else ""
+            if b64:
+                parts.append({"inlineData": {"mimeType": mime_type, "data": b64}})
+        return parts
+    return [
+        {"fileData": {"fileUri": uri, "mimeType": mime_type}}
+        for uri in gcs_uris
+        if isinstance(uri, str) and uri.startswith("gs://")
+    ]
+
+
 def build_batch_request_entry(
     evaluation_id: int,
-    gcs_uris: Sequence[str],
+    gcs_uris: Sequence[str] = (),
     *,
+    image_bytes_list: Sequence[bytes] | None = None,
     prompt: str | None = None,
     mime_type: str = "image/jpeg",
+    max_side: int = DEFAULT_THUMBNAIL_MAX_SIDE,
 ) -> dict[str, Any]:
     """Gemini Batch API (50% OFF) 用の 1 物件 = 1 リクエスト JSONL エントリを生成する。"""
-    valid_uris = [u for u in gcs_uris if isinstance(u, str) and u.startswith("gs://")]
-    prompt_text = prompt or build_combined_stage2_prompt(len(valid_uris))
-    parts: list[dict[str, Any]] = [{"text": prompt_text}]
-    for uri in valid_uris:
-        parts.append({"fileData": {"fileUri": uri, "mimeType": mime_type}})
+    media_parts = _build_batch_media_parts(gcs_uris, image_bytes_list, mime_type, max_side)
+    prompt_text = prompt or build_combined_stage2_prompt(len(media_parts))
+    parts: list[dict[str, Any]] = [{"text": prompt_text}, *media_parts]
     return {
         "key": f"eval-{int(evaluation_id)}",
         "request": {
@@ -255,6 +287,11 @@ def _build_free_tier_client(api_key: str) -> Any:
     return genai.Client(api_key=api_key)
 
 
+def _is_model_not_found_error(exc: Exception) -> bool:
+    msg = f"{type(exc).__name__}: {exc}".lower()
+    return "404" in msg or "not_found" in msg or "is not found" in msg
+
+
 def _invoke_free_tier_single_item(
     genai_client: Any,
     model: str,
@@ -271,9 +308,31 @@ def _invoke_free_tier_single_item(
     try:
         response = genai_client.models.generate_content(model=model, contents=contents)
         return str(getattr(response, "text", "") or "").strip(), True, False
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001  # noqa: BLE001
         if is_quota_exhausted_error(exc):
             return "", False, True
+        if _is_model_not_found_error(exc) and model != DEFAULT_FREE_TIER_FALLBACK_MODEL:
+            logger.warning(
+                "Free-tier model %s not found for eval_id=%s; retrying with %s",
+                model,
+                item.get("evaluation_id"),
+                DEFAULT_FREE_TIER_FALLBACK_MODEL,
+            )
+            try:
+                response = genai_client.models.generate_content(
+                    model=DEFAULT_FREE_TIER_FALLBACK_MODEL,
+                    contents=contents,
+                )
+                return str(getattr(response, "text", "") or "").strip(), True, False
+            except Exception as fb_exc:  # noqa: BLE001
+                if is_quota_exhausted_error(fb_exc):
+                    return "", False, True
+                logger.warning(
+                    "Free-tier fallback call failed for eval_id=%s: %s",
+                    item.get("evaluation_id"),
+                    fb_exc,
+                )
+                return "", False, False
         logger.warning("Free-tier call failed for eval_id=%s: %s", item.get("evaluation_id"), exc)
         return "", False, False
 
@@ -445,6 +504,35 @@ def apply_stage2_combined_result(
     }
 
 
+def _upload_batch_jsonl_to_gemini_files(genai_client: Any, jsonl_bytes: bytes, tag: str) -> str:
+    tmp_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(mode="wb", suffix=".jsonl", delete=False) as tf:
+            tf.write(jsonl_bytes)
+            tmp_path = tf.name
+        display_name = f"estatescope-stage2-{tag}"
+        try:
+            uploaded = genai_client.files.upload(
+                file=tmp_path,
+                config={"mime_type": "application/jsonl", "display_name": display_name},
+            )
+        except Exception as exc:
+            if "mime" not in str(exc).lower():
+                raise
+            logger.warning("files.upload rejected application/jsonl (%s); retrying with text/plain", exc)
+            uploaded = genai_client.files.upload(
+                file=tmp_path,
+                config={"mime_type": "text/plain", "display_name": display_name},
+            )
+        file_name = str(getattr(uploaded, "name", "") or "").strip()
+        if not file_name:
+            raise RuntimeError("Gemini Files API upload returned empty file name")
+        return file_name
+    finally:
+        if tmp_path:
+            Path(tmp_path).unlink(missing_ok=True)
+
+
 def submit_gemini_batch_job(
     entries: Sequence[dict[str, Any]],
     *,
@@ -455,6 +543,7 @@ def submit_gemini_batch_job(
 ) -> dict[str, Any]:
     """
     Batch JSONL をアーティファクト GCS バケットへ保存し、Gemini Batch API (50% OFF) ジョブを投入する。
+    Gemini Developer API は gs:// 非対応のため Files API へアップロードした file_name を src に渡す。
     """
     if not entries:
         return {"submitted": False, "count": 0, "job_name": ""}
@@ -476,9 +565,16 @@ def submit_gemini_batch_job(
             raise RuntimeError("GEMINI_API_KEY is not configured for paid Batch API submission")
         genai_client = genai.Client(api_key=api_key)
 
+    if getattr(genai_client, "vertexai", False):
+        batch_src = input_uri
+        input_file_name = ""
+    else:
+        input_file_name = _upload_batch_jsonl_to_gemini_files(genai_client, jsonl_bytes, tag)
+        batch_src = input_file_name
+
     batch_job = genai_client.batches.create(
         model=model,
-        src=input_uri,
+        src=batch_src,
         config={"display_name": f"estatescope-stage2-{tag}"},
     )
     job_name = str(getattr(batch_job, "name", "") or "")
@@ -486,6 +582,7 @@ def submit_gemini_batch_job(
         "job_name": job_name,
         "model": model,
         "input_gcs_uri": input_uri,
+        "input_file_name": input_file_name,
         "request_count": len(entries),
         "submitted_at_utc": tag,
         "status": "SUBMITTED",
@@ -495,4 +592,10 @@ def submit_gemini_batch_job(
         BATCH_STATE_GCS_KEY,
         content_type="application/json",
     )
-    return {"submitted": True, "count": len(entries), "job_name": job_name, "input_gcs_uri": input_uri}
+    return {
+        "submitted": True,
+        "count": len(entries),
+        "job_name": job_name,
+        "input_gcs_uri": input_uri,
+        "input_file_name": input_file_name,
+    }

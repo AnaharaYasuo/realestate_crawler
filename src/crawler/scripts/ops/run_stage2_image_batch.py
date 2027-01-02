@@ -285,10 +285,21 @@ def run_free_tier_and_submit_step(
         bucket_name = getattr(image_storage, "bucket_name", "")
         entries = []
         for item in remaining_items:
-            uris = [build_gcs_uri(bucket_name, _get_image_storage_path(img)) for img in item["images"]]
-            uris = [u for u in uris if u]
-            if uris:
-                entries.append(build_batch_request_entry(int(item["evaluation_id"]), uris))
+            if args.dry_run:
+                uris = [build_gcs_uri(bucket_name, _get_image_storage_path(img)) for img in item["images"]]
+                uris = [u for u in uris if u]
+                if uris:
+                    entries.append(build_batch_request_entry(int(item["evaluation_id"]), uris))
+            else:
+                img_bytes = item.get("image_bytes_list") or _download_images_bytes(image_storage, item["images"])
+                valid_bytes = [b for b in img_bytes if b]
+                if valid_bytes:
+                    entries.append(
+                        build_batch_request_entry(
+                            int(item["evaluation_id"]),
+                            image_bytes_list=valid_bytes,
+                        )
+                    )
         if args.dry_run:
             logger.info("[dry-run] Would submit %d requests to Gemini Batch API (50%% OFF).", len(entries))
             batch_submitted = len(entries)
